@@ -1,7 +1,7 @@
 # 🗂️ Gemio 設計書・技術ドキュメント一覧（インデックス）
 
 **作成日:** 2026年11月17日  
-**最終更新日:** 2026年11月24日  
+**最終更新日:** 2026年11月25日  
 **ステータス:** 運用中  
 **対象範囲:** `docs/` 配下の設計書（`design/`）、技術調査資料（`tech_docs/`）、運用ルール、および開発履歴サマリー  
 
@@ -55,6 +55,7 @@
 | **#016** | **[016_agent_delegated_web_search.md](./design/016_agent_delegated_web_search.md)**<br>作業エージェント連携型Web検索と検索スイッチ | 2026-11-23 | Core / App / TUI | 📦 置換済み<br>(Superseded by `#017`) | `ChatAgent` からステートレス `SearchAgent` を呼ぶ旧Google Search Grounding連携（※規約レビューにより `#017` へ置換）。 |
 | **#017** | **[017_human_assisted_web_search.md](./design/017_human_assisted_web_search.md)**<br>人間介在型 Web 検索支援と作業前提資料管理 | 2026-11-24 | Core / App / TUI | 📦 置換済み<br>(Superseded by `#018`) | `UserSearchModal`・`+WEB`/`-WEB`・`/web`・`/materials` による人間介在型検索支援（※実用検証によりWeb機能は `#018` で廃止、`/materials` のみ継続）。 |
 | **#018** | **[018_remove_web_search_features.md](./design/018_remove_web_search_features.md)**<br>Web検索支援機能の全面廃止と `/materials` 手動専用化 | 2026-11-24 | Core / App / TUI / CLI | ✅ **実装完了（現行）** | Web検索支援関連（`request_user_search`, `UserSearchModal`, `+WEB`/`-WEB`, `/web`, `--no-web-search`, `core/search.py`）を全面廃止し、`/materials` と入力診断を `core/context/materials.py` へ統合維持。 |
+| **#019** | **[019_tools_governance_and_external_extensions.md](./design/019_tools_governance_and_external_extensions.md)**<br>Tools ガバナンス基盤強化および外部拡張基盤 | 2026-11-25 | Core / Project / App / TUI | 📋 設計完了（実装準備中） | Tools への承認機構・AI制御・統一サーキットブレーカー・`ToolRuntimeContext`・TOFU信頼検証・`~/.gemio/` ロード・オンデマンドシークレット・クォータ制御・`/tools` UI・`examples/tools/`（Tavily/Parallel）導入基盤。 |
 
 ---
 
@@ -91,3 +92,4 @@
 | 2026-11-24 | AI Agent | 運用中 | `#017`（`017_human_assisted_web_search.md`）および議事録（`docs/tech_docs/web_search_design_minutes.md`）の作成に伴い一覧表を更新。 |
 | 2026-11-24 | AI Agent | 運用中 | `#017` の実装完了に伴い、`#017` を `実装完了（現行）`、`#016` を `置換済み（Superseded by #017）` へ更新。 |
 | 2026-11-24 | AI Agent | 運用中 | `#018`（`018_remove_web_search_features.md`）の作成・実装完了に伴い、`#018` を `実装完了（現行）`、`#017` を `置換済み（Superseded by #018）` へ更新。 |
+| 2026-11-25 | AI Agent | 運用中 | `#019`（`019_tools_governance_and_external_extensions.md`）の作成（ステータス: `設計完了（実装準備中）`）に伴い一覧表を更新。 |
