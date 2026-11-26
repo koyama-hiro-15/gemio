@@ -65,6 +65,12 @@ class SystemPromptComposer:
                 sections.append(text.strip())
 
         if self.tool_provider is not None:
+            get_tool_inst = getattr(self.tool_provider, "get_tool_instructions", None)
+            if callable(get_tool_inst):
+                for tool_inst in get_tool_inst() or []:
+                    if isinstance(tool_inst, str) and tool_inst.strip():
+                        sections.append(tool_inst.strip())
+
             tool_catalog = self.tool_provider.get_catalog_prompt().strip()
             if tool_catalog:
                 sections.append(tool_catalog)

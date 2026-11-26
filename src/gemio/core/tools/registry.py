@@ -6,7 +6,19 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 import inspect
-from typing import Any, Callable
+import threading
+from typing import Any, Callable, Literal
+
+from gemio.core.tools.context import (
+    ToolRuntimeContext,
+    bind_tool_context,
+    get_current_tool_context,
+    reset_tool_context,
+)
+from gemio.core.tools.guard import ToolExecutionGuard
+from gemio.core.tools.policy import ApprovalRequirement, ToolPolicy
+
+TrustOrigin = Literal["builtin", "user_global", "project_local"]
 
 
 def extract_tool_summary(func: Callable) -> str:
@@ -24,12 +36,13 @@ def extract_tool_summary(func: Callable) -> str:
 
 @dataclass
 class ToolSpec:
-    """単一ツールの関数実体と論理メタデータを保持するデータクラス（物理パス非保持）。"""
+    """単一ツールの関数実体と論理メタデータ・ポリシーを保持するデータクラス（物理パス非保持）。"""
 
     func: Callable
     name: str
     summary: str = ""
     toolset: str = "default"
+    policy: ToolPolicy | None = None
 
     @classmethod
     def from_callable(
@@ -37,6 +50,7 @@ class ToolSpec:
         func: Callable,
         toolset: str = "default",
         summary: str | None = None,
+        policy: ToolPolicy | None = None,
     ) -> "ToolSpec":
         fname = getattr(func, "__name__", "").strip()
         if not fname:
@@ -49,6 +63,7 @@ class ToolSpec:
             name=fname,
             summary=resolved_summary,
             toolset=toolset,
+            policy=policy,
         )
 
 
@@ -61,6 +76,22 @@ class Toolset:
     tools: list[ToolSpec] = field(default_factory=list)
     always_active: bool = False
     enabled: bool = True
+    default_policy: ToolPolicy | None = None
+    system_instruction: str = ""
+    required_secrets: tuple[str, ...] = ()
+    self_managed_guard: bool = False
+    trust_origin: TrustOrigin = "builtin"
+
+    def get_effective_policy(self, spec: ToolSpec) -> ToolPolicy:
+        """
+        ツール単体の `policy`、ツールセットの `default_policy`、
+        いずれも未指定の場合は安全側の標準（WRITE_LOCAL）を解決して返します。
+        """
+        if spec.policy is not None:
+            return spec.policy
+        if self.default_policy is not None:
+            return self.default_policy
+        return ToolPolicy(approval=ApprovalRequirement.WRITE_LOCAL)
 
     @classmethod
     def from_callables(
@@ -71,14 +102,35 @@ class Toolset:
         *,
         always_active: bool = False,
         enabled: bool = True,
+        default_policy: ToolPolicy | None = None,
+        system_instruction: str = "",
+        required_secrets: tuple[str, ...] = (),
+        self_managed_guard: bool = False,
+        trust_origin: TrustOrigin = "builtin",
+        tool_policies: dict[str, ToolPolicy] | None = None,
     ) -> "Toolset":
-        specs = [ToolSpec.from_callable(f, toolset=name) for f in funcs]
+        policy_map = tool_policies or {}
+        specs = []
+        for f in funcs:
+            fname = getattr(f, "__name__", "").strip()
+            specs.append(
+                ToolSpec.from_callable(
+                    f,
+                    toolset=name,
+                    policy=policy_map.get(fname),
+                )
+            )
         return cls(
             name=name,
             description=description.strip(),
             tools=specs,
             always_active=always_active,
             enabled=enabled,
+            default_policy=default_policy,
+            system_instruction=system_instruction.strip(),
+            required_secrets=tuple(required_secrets),
+            self_managed_guard=self_managed_guard,
+            trust_origin=trust_origin,
         )
 
 
@@ -114,6 +166,11 @@ class ToolRegistry:
         description: str = "標準ツールセット",
         *,
         always_active: bool = False,
+        default_policy: ToolPolicy | None = None,
+        system_instruction: str = "",
+        required_secrets: tuple[str, ...] = (),
+        self_managed_guard: bool = False,
+        trust_origin: TrustOrigin = "builtin",
     ) -> Toolset:
         """関数リストから Toolset を構築して登録します。"""
         ts = Toolset.from_callables(
@@ -121,6 +178,11 @@ class ToolRegistry:
             description=description,
             funcs=funcs,
             always_active=always_active,
+            default_policy=default_policy,
+            system_instruction=system_instruction,
+            required_secrets=required_secrets,
+            self_managed_guard=self_managed_guard,
+            trust_origin=trust_origin,
         )
         self.register_toolset(ts)
         return ts
@@ -148,8 +210,14 @@ class ToolProvider(ABC):
     ツール呼び出しを安全に解決・実行する抽象基底クラス。
     """
 
-    def __init__(self, registry: ToolRegistry | None = None) -> None:
+    def __init__(
+        self,
+        registry: ToolRegistry | None = None,
+        *,
+        guard: ToolExecutionGuard | None = None,
+    ) -> None:
         self.registry: ToolRegistry = registry or ToolRegistry()
+        self.guard: ToolExecutionGuard | None = guard
         self._extra_tools: dict[str, Callable] = {}
 
     def register_extra_tools(self, funcs: list[Callable]) -> None:
@@ -169,6 +237,26 @@ class ToolProvider(ABC):
     def get_catalog_prompt(self) -> str:
         """システムプロンプトへ付加するツールカタログ文字列を返します（標準では空文字列）。"""
         return ""
+
+    def get_tool_instructions(self) -> list[str]:
+        """
+        現在有効な Toolset が持つ固有のシステムインストラクション一覧を返します。
+        """
+        instructions: list[str] = []
+        for ts in self.registry.list_toolsets():
+            if ts.enabled and ts.system_instruction and ts.system_instruction.strip():
+                instructions.append(ts.system_instruction.strip())
+        return instructions
+
+    def on_prompt_start(self) -> None:
+        """プロンプト処理開始時のライフサイクルフック（ガード状態のターン初期化）。"""
+        if self.guard is not None:
+            self.guard.on_prompt_start()
+
+    def on_prompt_end(self) -> None:
+        """プロンプト処理終了時のライフサイクルフック（ガード状態の保留解除）。"""
+        if self.guard is not None:
+            self.guard.on_prompt_end()
 
     def _build_unavailable_tool_message(self, name: str) -> str:
         """未知または未有効なツールが呼び出された際の案内メッセージを構築します。"""
@@ -195,10 +283,14 @@ class ToolProvider(ABC):
         name: str,
         args: dict[str, Any] | None = None,
         executor: Callable | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
+        on_log_append: Callable | None = None,
     ) -> Any:
         """
         現在有効なツールの中から `name` を検索して実行します。
-        未登録または未有効なツールが指定された場合はクラッシュさせずエラー案内文字列を返します。
+        `self.guard` が設定されている場合（かつ `self_managed_guard=False` の通常ツール）は、
+        サーキットブレーカー・クォータ・プリフライト・シークレット・承認確認・出力保護を経由して実行します。
         """
         active_map = {
             getattr(fn, "__name__", ""): fn for fn in self.get_active_tools()
@@ -207,10 +299,59 @@ class ToolProvider(ABC):
         if target_fn is None:
             return self._build_unavailable_tool_message(name)
 
-        call_args = args or {}
-        if executor is not None:
-            return executor(target_fn, **call_args)
-        return target_fn(**call_args)
+        parent_ctx = get_current_tool_context()
+        eff_cancel = cancel_event if cancel_event is not None else parent_ctx.cancel_event
+        eff_log = on_log_append if on_log_append is not None else parent_ctx._log_callback
+
+        call_args = dict(args or {})
+        is_extra_tool = name in self._extra_tools or name == "request_tools"
+        spec = None if is_extra_tool else self.registry.get_tool(name)
+        toolset = (
+            self.registry.get_toolset(spec.toolset) if spec is not None else None
+        )
+
+        if self.guard is not None:
+            if (
+                not is_extra_tool
+                and spec is not None
+                and toolset is not None
+                and not toolset.self_managed_guard
+            ):
+                policy = toolset.get_effective_policy(spec)
+                return self.guard.execute_guarded(
+                    tool_name=spec.name,
+                    toolset_name=toolset.name,
+                    target_fn=target_fn,
+                    call_args=call_args,
+                    policy=policy,
+                    required_secrets=toolset.required_secrets,
+                    executor=executor,
+                    cancel_event=eff_cancel,
+                    on_log_append=eff_log,
+                )
+
+            ctx = self.guard.build_runtime_context(
+                tool_name=name,
+                toolset_name=toolset.name if toolset is not None else "",
+                allowed_secrets=toolset.required_secrets if toolset is not None else (),
+                cancel_event=eff_cancel,
+                on_log_append=eff_log,
+            )
+        else:
+            ctx = ToolRuntimeContext(
+                tool_name=name,
+                toolset_name=toolset.name if toolset is not None else "",
+                cancel_event=eff_cancel,
+                _log_callback=eff_log,
+            )
+
+        token = bind_tool_context(ctx)
+        try:
+            if executor is not None:
+                return executor(target_fn, **call_args)
+            return target_fn(**call_args)
+        finally:
+            reset_tool_context(token)
 
 
 class StaticToolProvider(ToolProvider):
@@ -219,7 +360,12 @@ class StaticToolProvider(ToolProvider):
     """
 
     @classmethod
-    def from_functions(cls, funcs: list[Callable]) -> "StaticToolProvider":
+    def from_functions(
+        cls,
+        funcs: list[Callable],
+        *,
+        guard: ToolExecutionGuard | None = None,
+    ) -> "StaticToolProvider":
         registry = ToolRegistry()
         if funcs:
             registry.register_functions(
@@ -227,8 +373,9 @@ class StaticToolProvider(ToolProvider):
                 toolset_name="default",
                 description="登録ツール群",
                 always_active=True,
+                self_managed_guard=True,
             )
-        return cls(registry=registry)
+        return cls(registry=registry, guard=guard)
 
     def get_active_tools(self) -> list[Callable]:
         seen: set[str] = set()

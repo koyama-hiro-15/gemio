@@ -4,6 +4,7 @@ Gemio 標準組み込みツール定義モジュール。
 
 import datetime
 
+from gemio.core.tools.policy import ApprovalRequirement, ToolPolicy
 from gemio.core.tools.registry import Toolset
 
 BUILTIN_TOOLSET_NAME = "datetime"
@@ -38,10 +39,16 @@ agent_tools = [
 
 
 def get_builtin_toolset() -> Toolset:
-    """標準の日時取得ツールセット（常時有効）を生成して返します。"""
+    """標準の日時取得ツールセット（常時有効・読み取り専用ポリシー）を生成して返します。"""
     return Toolset.from_callables(
         name=BUILTIN_TOOLSET_NAME,
         description="現在の日付および時刻を取得する標準ユーティリティツールセット",
         funcs=agent_tools,
         always_active=True,
+        default_policy=ToolPolicy(
+            approval=ApprovalRequirement.READ_ONLY,
+            triggers_circuit_breaker=False,
+            blocked_when_rejection_pending=False,
+        ),
+        trust_origin="builtin",
     )

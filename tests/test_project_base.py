@@ -388,3 +388,89 @@ def test_project_get_system_instruction_contains_project_rules_only(temp_project
     assert "get_structure" in inst and "[省略通知]" in inst
     assert "run_sandbox_command" not in inst
     assert "/search" not in inst
+
+
+def test_shared_circuit_breaker_between_project_and_tool_guard(tmp_path):
+    """
+    Project と ToolExecutionGuard が同一の CircuitBreaker を共有するとき:
+    1. Project の書き込み拒否直後に拡張ツールを呼ぶとサーキットブレーカーで遮断されること
+    2. 拡張ツールの拒否直後に Project.write_file() を呼ぶとサーキットブレーカーで遮断されること
+    3. 拒否後に Project.ask_user() を呼ぶと両者のサーキットブレーカーが解除されること
+    4. Project 由来の Toolset は self_managed_guard=True により二重承認されないこと
+    """
+    from gemio.core.tools import (
+        ApprovalRequirement,
+        CircuitBreaker,
+        StaticToolProvider,
+        ToolExecutionGuard,
+        ToolPolicy,
+        ToolRegistry,
+        Toolset,
+    )
+
+    cb = CircuitBreaker()
+    decisions = iter(["n", "n", "y", "y"])
+    approval_calls: list[str] = []
+
+    def mock_approval(desc: str) -> str:
+        approval_calls.append(desc)
+        return next(decisions)
+
+    proj = Project(
+        str(tmp_path),
+        approval_mode=APPROVAL_MODE_NORMAL,
+        approval_callback=mock_approval,
+        ask_user_callback=lambda q, opts, ctx: "相談しました",
+        circuit_breaker=cb,
+    )
+
+    def ext_action(msg: str) -> str:
+        """拡張変更ツール"""
+        return f"ext:{msg}"
+
+    registry = ToolRegistry()
+    for ts in proj.agent_toolsets():
+        assert ts.self_managed_guard is True
+        registry.register_toolset(ts)
+    registry.register_toolset(
+        Toolset.from_callables(
+            name="ext_mod",
+            description="外部拡張",
+            funcs=[ext_action],
+            default_policy=ToolPolicy(approval=ApprovalRequirement.WRITE_LOCAL),
+        )
+    )
+
+    guard = ToolExecutionGuard(
+        circuit_breaker=cb,
+        approval_mode_provider=lambda: proj.approval_mode,
+        approval_callback=mock_approval,
+        ask_user_callback=proj.ask_user,
+    )
+    provider = StaticToolProvider(registry=registry, guard=guard)
+
+    # 1. Project 側の write_file が拒否 ('n') -> 拡張ツール ext_action が CB で遮断されること
+    res_proj_rej = provider.execute("write_file", {"file_path": "a.txt", "content": "x"})
+    assert "拒否" in res_proj_rej
+    assert len(approval_calls) == 1  # self_managed_guard=True のため二重確認されない
+    assert cb.pending is True
+
+    with pytest.raises(AgentExecutionAborted):
+        provider.execute("ext_action", {"msg": "bypass"})
+    assert cb.pending is False
+
+    # 2. 拡張ツール ext_action が拒否 ('n') -> Project の write_file が CB で遮断されること
+    res_ext_rej = provider.execute("ext_action", {"msg": "try1"})
+    assert "拒否" in res_ext_rej
+    assert cb.pending is True
+
+    with pytest.raises(AgentExecutionAborted):
+        provider.execute("write_file", {"file_path": "b.txt", "content": "y"})
+    assert cb.pending is False
+
+    # 3. 拡張ツール拒否後でも Project.ask_user() で相談すれば、その後の write_file と ext_action が通ること
+    cb.trip("ext_action")
+    assert provider.execute("ask_user", {"question": "進めてよいですか？"}) == "相談しました"
+    assert cb.pending is False
+    assert "成功" in provider.execute("write_file", {"file_path": "c.txt", "content": "ok"})
+    assert provider.execute("ext_action", {"msg": "ok"}) == "ext:ok"

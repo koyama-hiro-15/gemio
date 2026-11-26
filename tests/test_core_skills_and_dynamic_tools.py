@@ -97,7 +97,7 @@ def test_skill_loader_fixed_directories_override_and_path_privacy(tmp_path):
         pass
 
     with patch("gemio.core.skills.loader.BUILTIN_SKILLS_DIR", fake_builtin_root):
-        specs = SkillLoader.load_all(project_root=proj_root)
+        specs = SkillLoader.load_all(project_root=proj_root, include_user_skills=False)
 
     by_name = {s.name: s for s in specs}
     assert set(by_name.keys()) == {"doc-style", "vanish-skill"}
@@ -247,3 +247,37 @@ def test_dynamic_toolset_provider_and_skill_mid_loop_activation(tmp_path):
     assert "write_file" not in [fn.__name__ for fn in provider.get_active_tools()]
     disabled_exec = provider.execute("write_file", {"file_path": "x.py", "content": "1"})
     assert "無効化" in disabled_exec
+
+
+def test_skill_loader_three_tier_override_with_user_skills_dir(tmp_path):
+    """
+    SkillLoader.load_all が builtin -> ~/.gemio/skills -> <project>/.gemio/skills の3階層で読み込み、
+    後勝ち上書きとシンボリックリンク除外・物理パス非露出を守ること
+    """
+    fake_builtin = tmp_path / "builtin_skills"
+    (fake_builtin / "s1").mkdir(parents=True)
+    (fake_builtin / "s1" / "SKILL.md").write_text("---\nname: shared\n---\nbuiltin", encoding="utf-8")
+
+    fake_user_skills = tmp_path / "home" / ".gemio" / "skills"
+    (fake_user_skills / "shared").mkdir(parents=True)
+    (fake_user_skills / "shared" / "SKILL.md").write_text("---\nname: shared\n---\nuser_global", encoding="utf-8")
+    (fake_user_skills / "global-only").mkdir(parents=True)
+    (fake_user_skills / "global-only" / "SKILL.md").write_text("---\nname: global-only\n---\nglobal_body", encoding="utf-8")
+
+    proj_root = tmp_path / "proj"
+    (proj_root / ".gemio" / "skills" / "shared").mkdir(parents=True)
+    (proj_root / ".gemio" / "skills" / "shared" / "SKILL.md").write_text(
+        "---\nname: shared\n---\nproject_local",
+        encoding="utf-8",
+    )
+
+    with patch("gemio.core.skills.loader.BUILTIN_SKILLS_DIR", fake_builtin):
+        specs = SkillLoader.load_all(
+            project_root=proj_root,
+            user_skills_dir=fake_user_skills,
+        )
+
+    by_name = {s.name: s for s in specs}
+    assert set(by_name.keys()) == {"shared", "global-only"}
+    assert by_name["shared"].load_body() == "project_local"
+    assert by_name["global-only"].load_body() == "global_body"

@@ -7,6 +7,7 @@
 
 from typing import Callable
 
+from gemio.core.tools.guard import ToolExecutionGuard
 from gemio.core.tools.registry import ToolProvider, ToolRegistry
 
 
@@ -19,10 +20,11 @@ class DynamicToolsetProvider(ToolProvider):
         self,
         registry: ToolRegistry | None = None,
         *,
+        guard: ToolExecutionGuard | None = None,
         initial_active_toolsets: list[str] | None = None,
         initial_active_tools: list[str] | None = None,
     ) -> None:
-        super().__init__(registry=registry)
+        super().__init__(registry=registry, guard=guard)
         self._initial_toolsets: set[str] = set(initial_active_toolsets or [])
         self._initial_tools: set[str] = set(initial_active_tools or [])
         self._active_toolsets: set[str] = set(self._initial_toolsets)
@@ -187,6 +189,21 @@ class DynamicToolsetProvider(ToolProvider):
                         active.append(spec.func)
 
         return active
+
+    def get_tool_instructions(self) -> list[str]:
+        """現在有効化されている（常時有効またはリクエスト済み）Toolset の固有ルールのみを返します。"""
+        instructions: list[str] = []
+        for ts in self.registry.list_toolsets():
+            if not ts.enabled or not ts.system_instruction or not ts.system_instruction.strip():
+                continue
+            is_active = (
+                ts.always_active
+                or (ts.name in self._active_toolsets)
+                or any(spec.name in self._active_tools for spec in ts.tools)
+            )
+            if is_active:
+                instructions.append(ts.system_instruction.strip())
+        return instructions
 
     def get_catalog_prompt(self) -> str:
         if not self._has_on_demand_tools():

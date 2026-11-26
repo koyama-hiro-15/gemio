@@ -2,7 +2,7 @@
 
 **作成日:** 2026年11月25日  
 **最終更新日:** 2026年11月25日  
-**ステータス:** 設計完了（実装準備中）  
+**ステータス:** 実装中（Phase 1 完了）  
 **対象システム:** `src/gemio/core/` (`tools/`, `skills/`, `agent.py`, `prompts.py`), `src/gemio/project/` (`base.py`, `developer.py`), `src/gemio/app/` (`commands.py`, `callbacks.py`, `controller.py`, `state.py`), `src/gemio/tui/` (`app.py`, `bridge.py`, `commands_palette.py`, `screens/`), `examples/tools/`, `manuals/`, `tests/`  
 
 ### 【要約】
@@ -361,3 +361,4 @@ Gemini API SDK は関数の型ヒント・引数定義をそのまま Function C
 | 日付 | 更新者 | ステータス | 変更内容の要約 |
 | :--- | :--- | :--- | :--- |
 | 2026-11-25 | AI Agent | 設計完了（実装準備中） | 初版作成。Tools への承認機構・AI制御・統一サーキットブレーカー・`ToolRuntimeContext`・TOFU信頼検証・`~/.gemio/` グローバルロード・オンデマンドシークレット・クォータ制御・`/tools` UI・`examples/tools/`（Tavily/Parallel）導入基盤の設計を策定。 |
+| 2026-11-25 | AI Agent | 実装中（Phase 1 完了） | Phase 1（Core 層ガバナンス基盤、`~/.gemio/{tools,skills}/`、未実行スキャン、`Project` 共有 `CircuitBreaker` 統合）を実装し、全95件の単体テスト合格を確認。 |
