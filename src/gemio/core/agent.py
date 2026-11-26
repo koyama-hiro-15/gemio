@@ -393,9 +393,7 @@ class ChatAgent:
         """
         ユーザーからのプロンプトを同期的に処理し、1つの ChatTurn として対話履歴に確定記録します。
         """
-        tp_start = getattr(self.tool_provider, "on_prompt_start", None)
-        if callable(tp_start):
-            tp_start()
+        self.tool_provider.on_prompt_start()
 
         if self.on_prompt_start is not None:
             self.on_prompt_start()
@@ -516,9 +514,7 @@ class ChatAgent:
                 aborted=aborted,
             )
         finally:
-            tp_end = getattr(self.tool_provider, "on_prompt_end", None)
-            if callable(tp_end):
-                tp_end()
+            self.tool_provider.on_prompt_end()
             if self.on_prompt_end is not None:
                 self.on_prompt_end()
 

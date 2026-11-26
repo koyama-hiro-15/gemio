@@ -314,7 +314,6 @@ class ToolExecutionGuard:
         quota_manager: ToolQuotaManager | None = None,
         approval_mode_provider: Callable[[], str] | None = None,
         approval_callback: Callable[[str], bool | str] | None = None,
-        ask_user_callback: Callable[[str, list[str] | None, str], str] | None = None,
         secret_resolver: Callable[[str], str | None] | None = None,
         secret_requester: Callable[[str, str], str | None] | None = None,
         quota_confirm_callback: Callable[[str, str, int, int], tuple[bool, int | None]]
@@ -327,7 +326,6 @@ class ToolExecutionGuard:
             approval_mode_provider or (lambda: "normal")
         )
         self.approval_callback = approval_callback
-        self.ask_user_callback = ask_user_callback
         self.secret_resolver = secret_resolver
         self.secret_requester = secret_requester
         self.quota_confirm_callback = quota_confirm_callback
@@ -358,9 +356,7 @@ class ToolExecutionGuard:
             cancel_event=cancel_event,
             allowed_secrets=frozenset(allowed_secrets),
             _secret_resolver=self.secret_resolver,
-            _ask_user_callback=self.ask_user_callback,
             _log_callback=on_log_append,
-            _circuit_breaker=self.circuit_breaker,
         )
 
     def _confirm_execution(

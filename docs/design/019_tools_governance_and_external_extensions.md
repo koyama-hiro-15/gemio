@@ -6,7 +6,7 @@
 **対象システム:** `src/gemio/core/` (`tools/`, `skills/`, `agent.py`, `prompts.py`), `src/gemio/project/` (`base.py`, `developer.py`), `src/gemio/app/` (`commands.py`, `callbacks.py`, `controller.py`, `state.py`), `src/gemio/tui/` (`app.py`, `bridge.py`, `commands_palette.py`, `screens/`), `examples/tools/`, `manuals/`, `tests/`  
 
 ### 【要約】
-Google検索グラウンディングおよび人間介在型Web検索支援の廃止（[`#018`](./018_remove_web_search_features.md)）を受け、サードパーティの外部検索API（Tavily / Parallel 等）を Gemio コア非汚染のまま拡張ツール（Tools）として安全に導入・運用するための基盤を整備します。現行の Tools 基盤に不足していた **Human-in-the-loop 承認機構、3段階承認モード連動、統一サーキットブレーカー、実行コンテキスト連携（`cancel_event` / `ask_user` / スコープ限定シークレット）、呼び出し回数上限、出力無害化・Spotlighting（非信頼データ境界）、プロジェクトローカルツールのロード時信頼検証（TOFU）、`~/.gemio/` グローバル拡張ロード（Tools / Skills 共通）、および `/tools` 管理 UI** を統合設計します。
+Google検索グラウンディングおよび人間介在型Web検索支援の廃止（[`#018`](./018_remove_web_search_features.md)）を受け、サードパーティの外部検索API（Tavily / Parallel 等）を Gemio コア非汚染のまま拡張ツール（Tools）として安全に導入・運用するための基盤を整備します。現行の Tools 基盤に不足していた **Human-in-the-loop 承認機構、3段階承認モード連動、統一サーキットブレーカー、実行コンテキスト連携（`cancel_event` / ログ送出 / スコープ限定シークレット）、呼び出し回数上限、出力無害化・Spotlighting（非信頼データ境界）、プロジェクトローカルツールのロード時信頼検証（TOFU）、`~/.gemio/` グローバル拡張ロード（Tools / Skills 共通）、および `/tools` 管理 UI** を統合設計します。
 
 ---
 
@@ -209,8 +209,8 @@ Gemini API SDK は関数の型ヒント・引数定義をそのまま Function C
 * **ツール関数側からの参照 API (`get_current_tool_context()`)**:
   * `is_cancelled() -> bool` / `check_cancelled() -> None`（キャンセル時は `AgentExecutionAborted` を送出）
   * `emit_log(message: str, category: str = AgentLogCategory.TOOL) -> None`（実行中タイムラインの `ActivityGroup` へ経過追記）
-  * `ask_user(question: str, options: list[str] | None = None, context: str = "") -> str`（ユーザー確認の呼び出しと CB リセット連動）
   * `get_secret(key_name: str) -> str | None`（**現在実行中の `Toolset.required_secrets` に含まれるキーのみ取得許可**。未宣言キーへのアクセスは `PermissionError` で遮断）
+  * *(※ツール実行中に追加の確認・質問が必要になった場合は、ツール側が直接質問 UI を出さず、案内文字列を返して AI に `Project.ask_user()` ツールを呼び出させることで、対話文脈の分断を防ぐ設計とする)*
 * **`ChatAgent` からの伝播**:
   * `ChatAgent._execute_agent_loop()` が `tool_provider.execute(..., cancel_event=cancel_event, on_log_append=on_log_append)` 経由で最新の `cancel_event` とログコールバックをコンテキストへ束縛して実行する。
 
@@ -335,7 +335,7 @@ Gemini API SDK は関数の型ヒント・引数定義をそのまま Function C
 1. **Core 層単体テスト (`tests/test_core_tools_and_prompts.py`, `tests/test_core_skills_and_dynamic_tools.py`)**:
    * `ToolPolicy` の 4 段階（`READ_ONLY`, `WRITE_LOCAL`, `HIGH_RISK`, `EXTERNAL_EGRESS`）× 3 承認モード（`NORMAL`, `EDIT`, `TRUST`）の完全マトリクス検証（拡張デフォルト `WRITE_LOCAL`、および `EXTERNAL_EGRESS` が `TRUST` でも確認されること）。
    * 統一 `CircuitBreaker` の発火・遮断・`ask_user` / ターン境界でのリセット検証（`Project` と拡張ツール間の相互遮断含む）。
-   * `ToolRuntimeContext`（`ContextVar`）経由の `cancel_event`・`ask_user`・スコープ限定 `get_secret()` 検証、および `google-genai` 関数スキーマ生成時に余計な引数が露出しないことの確認。
+   * `ToolRuntimeContext`（`ContextVar`）経由の `cancel_event`・ログ送出・スコープ限定 `get_secret()` 検証、および `google-genai` 関数スキーマ生成時に余計な引数が露出しないことの確認。
    * 出力無害化・トランケート・汎用 Spotlighting タグ付与の検証。
    * `~/.gemio/tools/`・`~/.gemio/skills/` のロードおよび優先上書き順序、物理パス非露出、プロジェクトローカル `.gemio/tools/*.py` の未実行スキャン（トップレベルコードが承認前に実行されないこと）の検証。
 2. **App / TUI 層テスト (`tests/test_app_controller_and_commands.py`, `tests/test_tui_app.py`, `tests/test_tui_modals.py`)**:
@@ -361,4 +361,4 @@ Gemini API SDK は関数の型ヒント・引数定義をそのまま Function C
 | 日付 | 更新者 | ステータス | 変更内容の要約 |
 | :--- | :--- | :--- | :--- |
 | 2026-11-25 | AI Agent | 設計完了（実装準備中） | 初版作成。Tools への承認機構・AI制御・統一サーキットブレーカー・`ToolRuntimeContext`・TOFU信頼検証・`~/.gemio/` グローバルロード・オンデマンドシークレット・クォータ制御・`/tools` UI・`examples/tools/`（Tavily/Parallel）導入基盤の設計を策定。 |
-| 2026-11-25 | AI Agent | 実装中（Phase 1 完了） | Phase 1（Core 層ガバナンス基盤、`~/.gemio/{tools,skills}/`、未実行スキャン、`Project` 共有 `CircuitBreaker` 統合）を実装し、全95件の単体テスト合格を確認。 |
+| 2026-11-25 | AI Agent | 実装中（Phase 1 完了） | Phase 1（Core 層ガバナンス基盤、`~/.gemio/{tools,skills}/`、未実行スキャン、`Project` 共有 `CircuitBreaker` 統合）を実装。レビューに基づき `getattr` 呼び出しの直接呼び出し化および過剰機能だった `ToolRuntimeContext.ask_user()` の削除を反映し、全95件の単体テスト合格を確認。 |

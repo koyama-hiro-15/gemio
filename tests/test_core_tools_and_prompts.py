@@ -357,10 +357,10 @@ def test_tool_policy_approval_matrix_and_guard_pipeline():
     assert cb.pending is False
 
 
-def test_tool_quota_manager_and_runtime_context_cancel_and_ask_user():
+def test_tool_quota_manager_and_runtime_context_cancel():
     """
     ToolQuotaManager のデフォルト制限・追加許可・打ち切り・ターンリセット、
-    および ToolRuntimeContext によるキャンセル伝播と ask_user による CB リセットを検証
+    および ToolRuntimeContext によるキャンセル伝播とログ送出を検証
     """
     import inspect
     import threading
@@ -381,11 +381,6 @@ def test_tool_quota_manager_and_runtime_context_cancel_and_ask_user():
         ctx.emit_log(f"running:{val}")
         return f"done:{val}"
 
-    def interactive_tool() -> str:
-        """ユーザーへ相談するツール"""
-        ctx = get_current_tool_context()
-        return ctx.ask_user("続けますか？", options=["はい"])
-
     # APIスキーマに内部コンテキスト引数が露出しないこと
     assert list(inspect.signature(quota_tool).parameters.keys()) == ["val"]
 
@@ -394,7 +389,7 @@ def test_tool_quota_manager_and_runtime_context_cancel_and_ask_user():
         Toolset.from_callables(
             name="quota_ts",
             description="クォータテスト",
-            funcs=[quota_tool, interactive_tool],
+            funcs=[quota_tool],
             default_policy=ToolPolicy(
                 approval=ApprovalRequirement.READ_ONLY,
                 default_max_calls_per_turn=2,
@@ -412,7 +407,6 @@ def test_tool_quota_manager_and_runtime_context_cancel_and_ask_user():
     guard = ToolExecutionGuard(
         circuit_breaker=cb,
         quota_manager=qm,
-        ask_user_callback=lambda q, opts, ctx: f"ans:{q}",
         quota_confirm_callback=lambda name, scope, cur, lim: next(quota_decisions),
     )
     provider = StaticToolProvider(registry=registry, guard=guard)
@@ -431,12 +425,6 @@ def test_tool_quota_manager_and_runtime_context_cancel_and_ask_user():
     # on_prompt_start() でターンカウントがリセットされること
     provider.on_prompt_start()
     assert qm.get_counts("quota_tool")[0] == 0
-
-    # ask_user ツール内部呼び出しで CB がリセットされること
-    cb.trip("other_tool")
-    assert cb.pending is True
-    assert provider.execute("interactive_tool", {}) == "ans:続けますか？"
-    assert cb.pending is False
 
     # cancel_event がセットされている場合は check_cancelled() / ガード冒頭で即時中断すること
     ev = threading.Event()

@@ -445,7 +445,6 @@ def test_shared_circuit_breaker_between_project_and_tool_guard(tmp_path):
         circuit_breaker=cb,
         approval_mode_provider=lambda: proj.approval_mode,
         approval_callback=mock_approval,
-        ask_user_callback=proj.ask_user,
     )
     provider = StaticToolProvider(registry=registry, guard=guard)
 

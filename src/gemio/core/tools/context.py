@@ -3,14 +3,14 @@
 
 Gemini API の Function Calling スキーマ生成（Python 関数の引数・型ヒント解析）に
 内部制御オブジェクトを露出させないため、`contextvars.ContextVar` を通じて
-キャンセルイベント・ユーザー対話・ログ送出・スコープ限定シークレット取得を提供します。
+キャンセルイベント・ログ送出・スコープ限定シークレット取得を提供します。
 """
 
 import contextvars
 from dataclasses import dataclass, field
 import inspect
 import threading
-from typing import Any, Callable
+from typing import Callable
 
 from gemio.core.exceptions import AgentExecutionAborted
 from gemio.core.models import AgentLogCategory
@@ -53,13 +53,7 @@ class ToolRuntimeContext:
     _secret_resolver: Callable[[str], str | None] | None = field(
         default=None, repr=False, compare=False
     )
-    _ask_user_callback: Callable[[str, list[str] | None, str], str] | None = field(
-        default=None, repr=False, compare=False
-    )
     _log_callback: Callable | None = field(
-        default=None, repr=False, compare=False
-    )
-    _circuit_breaker: Any | None = field(
         default=None, repr=False, compare=False
     )
 
@@ -81,27 +75,6 @@ class ToolRuntimeContext:
     ) -> None:
         """実行中のツール経過ログをエージェントのログタイムラインへ送出します。"""
         _dispatch_log_callback(self._log_callback, message, category)
-
-    def ask_user(
-        self,
-        question: str,
-        options: list[str] | None = None,
-        context: str = "",
-    ) -> str:
-        """
-        ツール実行中に対話的なユーザー確認・質問を行い、回答文字列を返します。
-        実行時には共有サーキットブレーカーの保留状態も解除されます。
-        """
-        if self._circuit_breaker is not None:
-            reset_fn = getattr(self._circuit_breaker, "reset", None)
-            if callable(reset_fn):
-                reset_fn()
-
-        if self._ask_user_callback is None:
-            raise RuntimeError(
-                "現在この実行環境では ask_user コールバックが利用できません。"
-            )
-        return self._ask_user_callback(question, options, context)
 
     def get_secret(self, key_name: str) -> str | None:
         """
