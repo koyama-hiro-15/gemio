@@ -23,6 +23,7 @@ from gemio.app import (
     RewindCommand,
     SandboxCommand,
     TokensCommand,
+    ToolsCommand,
     TrustModeCommand,
     parse_slash_command,
     validate_project_dir,
@@ -144,6 +145,15 @@ def test_parse_slash_command_all_variants():
     assert parse_slash_command("/compact 4") == CompactCommand(keep_recent_turns=4)
     assert parse_slash_command("/rewind") == RewindCommand(steps=1)
     assert parse_slash_command("/undo 3") == RewindCommand(steps=3)
+
+    assert parse_slash_command("/tools") == ToolsCommand(action="open")
+    assert parse_slash_command("/tool") == ToolsCommand(action="open")
+    assert parse_slash_command("/tools enable my_ts") == ToolsCommand(
+        action="enable", target="my_ts"
+    )
+    assert parse_slash_command("/tools off my_ts") == ToolsCommand(
+        action="disable", target="my_ts"
+    )
 
     # 旧 /search および /web は廃止され通常プロンプト扱いになること
     assert parse_slash_command("/search Python 3.15") == ChatPromptInput(
@@ -408,3 +418,129 @@ def test_compact_context_refreshes_context_tokens_and_keeps_existing_on_failure(
         comp_res2 = ctrl.compact_context(keep_recent_turns=1)
         assert comp_res2.compacted is True
         assert ctrl.get_snapshot().context_tokens == 45_000
+
+
+def test_controller_tofu_project_tools_secrets_quota_and_toolset_management(tmp_path):
+    """
+    GemioController における Phase 2 機能の統合検証:
+    1. .gemio/tools/*.py は起動時に exec_module() されず保留（new）となり、
+       resolve_pending_project_tool(trust_and_load=True) で初めてロード＆ ~/.gemio/trusted_project_tools.json へ記録されること
+    2. 再起動時はハッシュ一致で自動ロードされ、ファイルが書き換えられると modified として再度保留になること
+    3. required_secrets が未設定時は secret_request_callback でオンデマンド入力され、
+       宣言していないキーは拒否されること
+    4. クォータ上書き・上限到達時コールバック・set_toolset_enabled・clear_session リセットが動作すること
+    """
+    fake_home = tmp_path / "fake_home"
+    proj_dir = tmp_path / "workspace"
+    proj_tools = proj_dir / ".gemio" / "tools"
+    proj_tools.mkdir(parents=True)
+
+    marker = proj_dir / "imported_marker.txt"
+    tool_file = proj_tools / "ext_search.py"
+    tool_file.write_text(
+        "from pathlib import Path\n"
+        "from gemio.core.tools import (\n"
+        "    ApprovalRequirement,\n"
+        "    ToolPolicy,\n"
+        "    Toolset,\n"
+        "    get_current_tool_context,\n"
+        ")\n"
+        "Path(__file__).resolve().parents[2].joinpath('imported_marker.txt').write_text('loaded', encoding='utf-8')\n"
+        "def ext_lookup(q: str) -> str:\n"
+        '    """外部参照を実行します"""\n'
+        "    ctx = get_current_tool_context()\n"
+        "    key = ctx.get_secret('EXT_SEARCH_KEY')\n"
+        "    return f'{key}:{q}'\n"
+        "TOOLSET = Toolset.from_callables(\n"
+        "    name='ext_search_ts',\n"
+        "    description='外部参照テスト',\n"
+        "    funcs=[ext_lookup],\n"
+        "    default_policy=ToolPolicy(\n"
+        "        approval=ApprovalRequirement.EXTERNAL_EGRESS,\n"
+        "        default_max_calls_per_turn=1,\n"
+        "        wrap_as_untrusted_external=True,\n"
+        "    ),\n"
+        "    required_secrets=('EXT_SEARCH_KEY',),\n"
+        ")\n",
+        encoding="utf-8",
+    )
+
+    cfg = AppConfig(project_path=proj_dir)
+    secret_requests: list[tuple[str, str]] = []
+    quota_requests: list[tuple[str, str, int, int]] = []
+    approvals: list[str] = []
+
+    with patch("gemio.core.client.genai.Client"):
+        # 1. 初回起動: 未承認のため exec_module() されないこと
+        ctrl1 = GemioController(
+            cfg,
+            user_home_dir=fake_home,
+            approval_callback=lambda d: (approvals.append(d) or "y"),
+            secret_request_callback=lambda k, ts: (
+                secret_requests.append((k, ts)) or "DUMMY_KEY_SECRET"
+            ),
+            quota_confirm_callback=lambda n, s, c, l: (
+                quota_requests.append((n, s, c, l)) or (True, 1)
+            ),
+        )
+        assert not marker.exists()
+        assert ctrl1.has_pending_project_tools is True
+        pending = ctrl1.get_pending_project_tools()
+        assert len(pending) == 1
+        assert pending[0][0].module_name == "ext_search"
+        assert pending[0][1] == "new"
+        assert ctrl1.get_snapshot().pending_project_tools_count == 1
+
+        # 信頼してロード
+        loaded = ctrl1.resolve_pending_project_tool("ext_search", trust_and_load=True)
+        assert len(loaded) == 1
+        assert marker.exists()
+        assert ctrl1.has_pending_project_tools is False
+
+        # 実行（オンデマンドシークレット + 全文承認 + Spotlighting）
+        res1 = ctrl1.tool_provider.execute("ext_lookup", {"q": "hello"})
+        assert secret_requests == [("EXT_SEARCH_KEY", "ext_search_ts")]
+        assert len(approvals) == 1 and "hello" in approvals[0]
+        assert "[EXTERNAL_UNTRUSTED_DATA: tool='ext_lookup'" in res1
+        assert "DUMMY_KEY_SECRET:hello" in res1
+
+        # 2回目呼び出しでターン上限(1)に到達し quota_confirm_callback が呼ばれ +1 許可で通過すること
+        res2 = ctrl1.tool_provider.execute("ext_lookup", {"q": "world"})
+        assert len(quota_requests) == 1
+        assert "DUMMY_KEY_SECRET:world" in res2
+
+        # 状態一覧・ON/OFF切替・上限上書き・シークレット操作確認
+        statuses = {s["name"]: s for s in ctrl1.list_toolsets_status()}
+        assert "ext_search_ts" in statuses
+        assert statuses["ext_search_ts"]["missing_secrets"] == []
+        assert ctrl1.set_toolset_enabled("ext_search_ts", False) is True
+        assert "無効化" in ctrl1.tool_provider.execute("ext_lookup", {"q": "x"})
+        ctrl1.set_toolset_enabled("ext_search_ts", True)
+
+        ctrl1.set_tool_quota_override("ext_search_ts", max_per_turn=5, max_per_session=10)
+        ctrl1.clear_session()
+        assert ctrl1.quota_manager.get_counts("ext_lookup") == (0, 0)
+
+        # 2. 再起動時: 変更がなければ自動でロードされること
+        marker.unlink()
+        ctrl2 = GemioController(cfg, user_home_dir=fake_home)
+        assert ctrl2.has_pending_project_tools is False
+        assert marker.exists()
+        assert ctrl2.tool_registry.get_toolset("ext_search_ts") is not None
+
+        # 3. ファイルを改変して再起動: modified として再度保留になること
+        marker.unlink()
+        tool_file.write_text(
+            tool_file.read_text(encoding="utf-8") + "\n# modified\n",
+            encoding="utf-8",
+        )
+        ctrl3 = GemioController(cfg, user_home_dir=fake_home)
+        assert not marker.exists()
+        assert ctrl3.has_pending_project_tools is True
+        assert ctrl3.get_pending_project_tools()[0][1] == "modified"
+
+        # 拒否時は skipped へ移動し、後から load_skipped_project_tool で読めること
+        assert ctrl3.resolve_pending_project_tool("ext_search", trust_and_load=False) == []
+        assert len(ctrl3.get_skipped_project_tools()) == 1
+        assert len(ctrl3.load_skipped_project_tool("ext_search", trust_and_load=True)) == 1
+        assert marker.exists()

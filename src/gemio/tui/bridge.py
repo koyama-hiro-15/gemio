@@ -36,12 +36,20 @@ class ThreadModalBridge:
             [], ModalScreen[tuple[bool, int]]
         ]
         | None = None,
+        secret_screen_factory: Callable[[str, str], ModalScreen[str | None]]
+        | None = None,
+        tool_quota_screen_factory: Callable[
+            [str, str, int, int], ModalScreen[tuple[bool, int | None]]
+        ]
+        | None = None,
         on_kill_requested: Callable[[], None] | None = None,
     ) -> None:
         self.app = app
         self.approval_screen_factory = approval_screen_factory
         self.ask_user_screen_factory = ask_user_screen_factory
         self.iteration_limit_screen_factory = iteration_limit_screen_factory
+        self.secret_screen_factory = secret_screen_factory
+        self.tool_quota_screen_factory = tool_quota_screen_factory
         self.on_kill_requested = on_kill_requested
 
         self._lock = threading.Lock()
@@ -185,6 +193,34 @@ class ThreadModalBridge:
         factory = self.iteration_limit_screen_factory
         return self.show_modal_and_wait(
             factory,
+            default_on_cancel=(False, 0),
+        )
+
+    def request_secret(self, secret_name: str, toolset_name: str) -> str | None:
+        """拡張ツール用シークレットのマスク入力モーダルを表示します。"""
+        if self.secret_screen_factory is None:
+            return None
+
+        factory = self.secret_screen_factory
+        return self.show_modal_and_wait(
+            lambda: factory(secret_name, toolset_name),
+            default_on_cancel=None,
+        )
+
+    def confirm_tool_quota(
+        self,
+        tool_name: str,
+        scope: str,
+        current_count: int,
+        limit: int,
+    ) -> tuple[bool, int | None]:
+        """ツール呼び出し回数上限到達時の確認モーダルを表示します。"""
+        if self.tool_quota_screen_factory is None:
+            return False, 0
+
+        factory = self.tool_quota_screen_factory
+        return self.show_modal_and_wait(
+            lambda: factory(tool_name, scope, current_count, limit),
             default_on_cancel=(False, 0),
         )
 

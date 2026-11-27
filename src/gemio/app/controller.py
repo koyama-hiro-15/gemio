@@ -2,8 +2,9 @@
 Gemio アプリケーション制御層の中核コントローラ（GemioController）モジュール。
 
 UI フレームワーク（Textual 等）に一切依存せず、Project / DeveloperProject、
-ToolRegistry / ToolProvider、SkillManager、SystemPromptComposer、GenAIClient、
-ChatSession、ChatAgent の結線および型付きユースケースAPIを提供します。
+ToolRegistry / ToolProvider / ToolExecutionGuard、SkillManager、SystemPromptComposer、
+GenAIClient、ChatSession、ChatAgent、SecretStore、TOFU 信頼ストアの結線および
+型付きユースケースAPIを提供します。
 """
 
 import os
@@ -14,6 +15,7 @@ from typing import Any, Callable
 from gemio.app.callbacks import InteractionHandler
 from gemio.app.config import AppConfig
 from gemio.app.prompts import APP_MATERIALS_GUIDANCE_INSTRUCTION
+from gemio.app.secrets import SecretStore, TrustStatus, TrustedProjectToolsStore
 from gemio.app.state import SessionSnapshot
 from gemio.core.agent import ChatAgent, ChatTurnResult
 from gemio.core.client import GenAIClient, TokenUsageTracker
@@ -32,12 +34,19 @@ from gemio.core.models import (
 from gemio.core.prompts import SystemPromptComposer
 from gemio.core.skills import SkillLoader, SkillManager, SkillSpec
 from gemio.core.tools import (
+    CircuitBreaker,
     DynamicToolsetProvider,
+    ProjectToolCandidate,
     StaticToolProvider,
+    ToolExecutionGuard,
     ToolProvider,
+    ToolQuotaManager,
     ToolRegistry,
+    Toolset,
     get_builtin_toolset,
-    load_project_toolsets,
+    load_tool_candidate,
+    load_user_toolsets,
+    scan_project_tool_candidates,
 )
 from gemio.project import (
     APPROVAL_MODE_EDIT,
@@ -45,6 +54,8 @@ from gemio.project import (
     DeveloperProject,
     Project,
 )
+
+_UNSET = object()
 
 
 def _has_env_gemini_api_key() -> bool:
@@ -57,7 +68,7 @@ def _has_env_gemini_api_key() -> bool:
 
 class GemioController:
     """
-    Gemio セッション全体の状態・エージェント実行・中断制御を統括するコントローラクラス。
+    Gemio セッション全体の状態・エージェント実行・ツールガバナンス・中断制御を統括するコントローラクラス。
     スラッシュコマンド実行と TUI メニュー/ショートカット操作の双方から共通利用されます。
     """
 
@@ -69,16 +80,25 @@ class GemioController:
         approval_callback: Callable[[str], str | bool] | None = None,
         ask_user_callback: Callable[[str, list[str] | None, str], str] | None = None,
         iteration_limit_callback: Callable[[], tuple[bool, int]] | None = None,
+        secret_request_callback: Callable[[str, str], str | None] | None = None,
+        quota_confirm_callback: Callable[[str, str, int, int], tuple[bool, int | None]]
+        | None = None,
         api_key: str | None = None,
+        user_home_dir: str | Path | None = None,
     ) -> None:
         self.config: AppConfig = config
         self.project_path = config.project_path
         self.current_model: str = config.resolved_initial_model
+        self._user_home_dir: Path | None = (
+            Path(user_home_dir).resolve() if user_home_dir is not None else None
+        )
 
         self._interaction_handler: InteractionHandler | None = interaction_handler
         self._approval_callback = approval_callback
         self._ask_user_callback = ask_user_callback
         self._iteration_limit_callback = iteration_limit_callback
+        self._secret_request_callback = secret_request_callback
+        self._quota_confirm_callback = quota_confirm_callback
 
         self.startup_warnings: list[str] = []
         self._trust_consent_resolved: bool = not config.requested_trust
@@ -86,11 +106,34 @@ class GemioController:
         self._exec_lock = threading.Lock()
         self._active_cancel_event: threading.Event | None = None
 
+        self.circuit_breaker = CircuitBreaker()
+        self.secret_store = SecretStore()
+        self.quota_manager = ToolQuotaManager()
+        trust_store_path = (
+            self._user_home_dir / ".gemio" / "trusted_project_tools.json"
+            if self._user_home_dir is not None
+            else None
+        )
+        self.trusted_tools_store = TrustedProjectToolsStore(store_path=trust_store_path)
+        self._pending_project_tools: list[tuple[ProjectToolCandidate, TrustStatus]] = []
+        self._skipped_project_tools: list[tuple[ProjectToolCandidate, TrustStatus]] = []
+
         # --trust 指定時は UI 上でユーザーの同意を得るまで安全側モードで初期化する
         safe_initial_mode = (
             APPROVAL_MODE_EDIT if config.requested_edit else APPROVAL_MODE_NORMAL
         )
         self.project: Project = self._create_project(safe_initial_mode)
+
+        self.tool_guard = ToolExecutionGuard(
+            circuit_breaker=self.circuit_breaker,
+            quota_manager=self.quota_manager,
+            approval_mode_provider=lambda: self.project.approval_mode,
+            approval_callback=self.on_approval,
+            secret_resolver=self.secret_store.get,
+            secret_requester=self.on_request_secret,
+            quota_confirm_callback=self.on_confirm_tool_quota,
+            on_kill_requested=self._on_guard_kill_requested,
+        )
 
         self.token_tracker = TokenUsageTracker()
         self.chat_session = ChatSession()
@@ -122,6 +165,7 @@ class GemioController:
                 ask_user_callback=self.on_ask_user,
                 container_name=self.config.container_name,
                 approval_mode=initial_approval_mode,
+                circuit_breaker=self.circuit_breaker,
             )
         return Project(
             self.project_path,
@@ -129,6 +173,7 @@ class GemioController:
             approval_callback=self.on_approval,
             ask_user_callback=self.on_ask_user,
             approval_mode=initial_approval_mode,
+            circuit_breaker=self.circuit_breaker,
         )
 
     def get_forbidden_paths_for_diagnosis(self) -> list[str]:
@@ -142,27 +187,60 @@ class GemioController:
             pass
         return paths
 
+    def _register_toolset_and_collect_secrets(self, ts: Toolset) -> None:
+        self.tool_registry.register_toolset(ts)
+        if ts.required_secrets:
+            self.secret_store.load_from_env(ts.required_secrets)
+
     def _setup_tools_skills_and_prompts(self) -> None:
         self.tool_registry = ToolRegistry()
         for ts in self.project.agent_toolsets():
-            self.tool_registry.register_toolset(ts)
-        self.tool_registry.register_toolset(get_builtin_toolset())
+            self._register_toolset_and_collect_secrets(ts)
+        self._register_toolset_and_collect_secrets(get_builtin_toolset())
 
-        for ext_ts in load_project_toolsets(
-            self.project_path,
+        # ユーザー共通拡張ツール (~/.gemio/tools/*.py)
+        for user_ts in load_user_toolsets(
+            home_dir=self._user_home_dir,
             on_warning=self.startup_warnings.append,
         ):
-            self.tool_registry.register_toolset(ext_ts)
+            self._register_toolset_and_collect_secrets(user_ts)
+
+        # プロジェクト固有拡張ツール (<project>/.gemio/tools/*.py): 未実行スキャン + TOFU 照合
+        candidates = scan_project_tool_candidates(
+            self.project_path,
+            on_warning=self.startup_warnings.append,
+        )
+        for cand in candidates:
+            status = self.trusted_tools_store.check_status(self.project_path, cand)
+            if status == "trusted":
+                for proj_ts in load_tool_candidate(
+                    cand,
+                    trust_origin="project_local",
+                    on_warning=self.startup_warnings.append,
+                ):
+                    self._register_toolset_and_collect_secrets(proj_ts)
+            else:
+                self._pending_project_tools.append((cand, status))
 
         if self.config.dynamic_tools:
             self.tool_provider: ToolProvider = DynamicToolsetProvider(
-                registry=self.tool_registry
+                registry=self.tool_registry,
+                guard=self.tool_guard,
             )
         else:
-            self.tool_provider = StaticToolProvider(registry=self.tool_registry)
+            self.tool_provider = StaticToolProvider(
+                registry=self.tool_registry,
+                guard=self.tool_guard,
+            )
 
+        user_skills_dir = (
+            self._user_home_dir / ".gemio" / "skills"
+            if self._user_home_dir is not None
+            else None
+        )
         loaded_skills = SkillLoader.load_all(
             project_root=self.project_path,
+            user_skills_dir=user_skills_dir,
             on_warning=self.startup_warnings.append,
         )
 
@@ -257,11 +335,16 @@ class GemioController:
             )
 
     # =====================================================================
-    # 2. Project / ChatAgent からの同期コールバック中継
+    # 2. Project / ToolExecutionGuard / ChatAgent からの同期コールバック中継
     # =====================================================================
 
+    def _on_guard_kill_requested(self) -> None:
+        """拡張ツール承認で 'k' (Kill) が選択された際のプロセス強制終了中継。"""
+        self.project.terminate_active_process()
+        self.close()
+
     def on_approval(self, action_description: str) -> str | bool:
-        """破壊的操作前の Human-in-the-loop 承認確認コールバック。"""
+        """破壊的操作・外部通信ツール実行前の Human-in-the-loop 承認確認コールバック。"""
         if self._interaction_handler is not None:
             return self._interaction_handler.request_approval(action_description)
         if self._approval_callback is not None:
@@ -289,8 +372,214 @@ class GemioController:
             return self._iteration_limit_callback()
         return False, 0
 
+    def on_request_secret(self, secret_name: str, toolset_name: str) -> str | None:
+        """拡張ツールが要求する未設定シークレットのオンデマンド入力コールバック。"""
+        entered: str | None = None
+        if self._interaction_handler is not None:
+            entered = self._interaction_handler.request_secret(
+                secret_name, toolset_name
+            )
+        elif self._secret_request_callback is not None:
+            entered = self._secret_request_callback(secret_name, toolset_name)
+
+        if entered and entered.strip():
+            self.secret_store.set(secret_name, entered)
+            return entered.strip()
+        return None
+
+    def on_confirm_tool_quota(
+        self,
+        tool_name: str,
+        scope: str,
+        current_count: int,
+        limit: int,
+    ) -> tuple[bool, int | None]:
+        """ツール呼び出し回数上限到達時の追加許可確認コールバック。"""
+        if self._interaction_handler is not None:
+            return self._interaction_handler.confirm_tool_quota(
+                tool_name, scope, current_count, limit
+            )
+        if self._quota_confirm_callback is not None:
+            return self._quota_confirm_callback(
+                tool_name, scope, current_count, limit
+            )
+        return False, 0
+
     # =====================================================================
-    # 3. 状態スナップショット・診断情報取得
+    # 3. 拡張ツール信頼検証（TOFU）・設定・シークレット・クォータ管理API
+    # =====================================================================
+
+    @property
+    def has_pending_project_tools(self) -> bool:
+        """未確認のプロジェクトローカル拡張ツール（.gemio/tools/*.py）が残っているかを返します。"""
+        return bool(self._pending_project_tools)
+
+    def get_pending_project_tools(self) -> list[tuple[ProjectToolCandidate, TrustStatus]]:
+        """未確認のプロジェクトローカル拡張ツール候補と状態一覧（コピー）を返します。"""
+        return list(self._pending_project_tools)
+
+    def get_skipped_project_tools(self) -> list[tuple[ProjectToolCandidate, TrustStatus]]:
+        """ユーザーが起動時に読み込みを見送ったプロジェクトローカル拡張ツール候補一覧を返します。"""
+        return list(self._skipped_project_tools)
+
+    def resolve_pending_project_tool(
+        self,
+        module_name: str,
+        *,
+        trust_and_load: bool,
+    ) -> list[Toolset]:
+        """
+        保留中のプロジェクトローカル拡張ツール1件について承認/拒否を確定します。
+        `trust_and_load=True` の場合は TOFU 記録を保存してロード・登録し、
+        `False` の場合はロードせずスキップ済みリストへ移動します。
+        """
+        target_idx = next(
+            (
+                i
+                for i, (cand, _) in enumerate(self._pending_project_tools)
+                if cand.module_name == module_name
+            ),
+            None,
+        )
+        if target_idx is None:
+            return []
+
+        cand, status = self._pending_project_tools.pop(target_idx)
+        if not trust_and_load:
+            self._skipped_project_tools.append((cand, status))
+            return []
+
+        self.trusted_tools_store.mark_trusted(self.project_path, cand)
+        loaded = load_tool_candidate(
+            cand,
+            trust_origin="project_local",
+            on_warning=self.startup_warnings.append,
+        )
+        for ts in loaded:
+            self._register_toolset_and_collect_secrets(ts)
+        return loaded
+
+    def load_skipped_project_tool(
+        self,
+        module_name: str,
+        *,
+        trust_and_load: bool = True,
+    ) -> list[Toolset]:
+        """
+        起動時にスキップしたプロジェクトローカル拡張ツールを後から承認・ロードします。
+        """
+        target_idx = next(
+            (
+                i
+                for i, (cand, _) in enumerate(self._skipped_project_tools)
+                if cand.module_name == module_name
+            ),
+            None,
+        )
+        if target_idx is None:
+            return []
+
+        cand, _ = self._skipped_project_tools[target_idx]
+        if not trust_and_load:
+            return []
+
+        self._skipped_project_tools.pop(target_idx)
+        self.trusted_tools_store.mark_trusted(self.project_path, cand)
+        loaded = load_tool_candidate(
+            cand,
+            trust_origin="project_local",
+            on_warning=self.startup_warnings.append,
+        )
+        for ts in loaded:
+            self._register_toolset_and_collect_secrets(ts)
+        return loaded
+
+    def list_toolsets_status(self) -> list[dict[str, Any]]:
+        """
+        登録されている全 Toolset の設定・シークレット状況・クォータ統計の構造化一覧を返します。
+        """
+        items: list[dict[str, Any]] = []
+        for ts in self.tool_registry.list_toolsets():
+            missing_secrets = [
+                k for k in ts.required_secrets if not self.secret_store.has(k)
+            ]
+            tools_info: list[dict[str, Any]] = []
+            for spec in ts.tools:
+                policy = ts.get_effective_policy(spec)
+                turn_lim, sess_lim = self.quota_manager.get_effective_limits(
+                    spec.name, ts.name, policy
+                )
+                turn_cnt, sess_cnt = self.quota_manager.get_counts(spec.name)
+                tools_info.append(
+                    {
+                        "name": spec.name,
+                        "summary": spec.summary,
+                        "approval": policy.approval.value,
+                        "turn_count": turn_cnt,
+                        "turn_limit": turn_lim,
+                        "session_count": sess_cnt,
+                        "session_limit": sess_lim,
+                        "default_turn_limit": policy.default_max_calls_per_turn,
+                        "default_session_limit": policy.default_max_calls_per_session,
+                    }
+                )
+
+            primary_approval = (
+                tools_info[0]["approval"] if tools_info else "read_only"
+            )
+            items.append(
+                {
+                    "name": ts.name,
+                    "description": ts.description,
+                    "enabled": ts.enabled,
+                    "always_active": ts.always_active,
+                    "self_managed_guard": ts.self_managed_guard,
+                    "trust_origin": ts.trust_origin,
+                    "primary_approval": primary_approval,
+                    "required_secrets": list(ts.required_secrets),
+                    "missing_secrets": missing_secrets,
+                    "tools": tools_info,
+                }
+            )
+        return items
+
+    def set_toolset_enabled(self, toolset_name: str, enabled: bool) -> bool:
+        """指定されたツールセットの有効・無効（enabled）を切り替えます。見つからない場合は False。"""
+        ts = self.tool_registry.get_toolset(toolset_name.strip())
+        if ts is None:
+            return False
+        ts.enabled = bool(enabled)
+        return True
+
+    def set_tool_secret(self, key_name: str, value: str) -> None:
+        """拡張ツール用シークレットをメモリ内ストアへ登録・更新します。"""
+        self.secret_store.set(key_name, value)
+
+    def clear_tool_secret(self, key_name: str) -> bool:
+        """拡張ツール用シークレットをメモリ内ストアから削除します。"""
+        return self.secret_store.remove(key_name)
+
+    def set_tool_quota_override(
+        self,
+        target_name: str,
+        *,
+        max_per_turn: int | None | object = _UNSET,
+        max_per_session: int | None | object = _UNSET,
+    ) -> None:
+        """ツールまたはツールセット単位で呼び出し回数上限を上書き設定します。"""
+        kwargs: dict[str, Any] = {}
+        if max_per_turn is not _UNSET:
+            kwargs["max_per_turn"] = max_per_turn
+        if max_per_session is not _UNSET:
+            kwargs["max_per_session"] = max_per_session
+        self.quota_manager.set_override(target_name, **kwargs)
+
+    def clear_tool_quota_override(self, target_name: str) -> None:
+        """指定ツール/ツールセットの上限上書きを解除し ToolPolicy 既定値へ戻します。"""
+        self.quota_manager.clear_override(target_name)
+
+    # =====================================================================
+    # 4. 状態スナップショット・診断情報取得
     # =====================================================================
 
     def get_token_usage(self) -> dict[str, int]:
@@ -325,6 +614,7 @@ class GemioController:
             dynamic_tools_enabled=isinstance(
                 self.tool_provider, DynamicToolsetProvider
             ),
+            pending_project_tools_count=len(self._pending_project_tools),
         )
 
     def inspect_sandbox(self) -> dict[str, Any]:
@@ -349,7 +639,7 @@ class GemioController:
         }
 
     # =====================================================================
-    # 4. 設定変更・セッション・作業前提資料操作API
+    # 5. 設定変更・セッション・作業前提資料操作API
     # =====================================================================
 
     def set_approval_mode(self, mode: str) -> tuple[str, bool]:
@@ -470,7 +760,8 @@ class GemioController:
 
     def clear_session(self, clear_materials: bool = False) -> dict[str, int]:
         """
-        対話履歴・トークン統計・有効スキル・動的ツール状態・拒否保留状態を一括リセットします。
+        対話履歴・トークン統計・有効スキル・動的ツール状態・拒否保留状態・
+        セッションクォータカウンタを一括リセットします。
         """
         reset_summary = self.chat_session.reset(
             clear_materials=clear_materials,
@@ -480,11 +771,14 @@ class GemioController:
         if isinstance(self.tool_provider, DynamicToolsetProvider):
             self.tool_provider.reset_active_tools()
         self.project.reset_rejection_state()
+        self.circuit_breaker.reset()
+        self.quota_manager.reset_session()
         return reset_summary
 
     def rewind_turns(self, steps: int = 1) -> list[ChatTurn]:
         """直近から指定ターン数だけ対話履歴を巻き戻し、取り消された ChatTurn リストを返します。"""
         self.project.reset_rejection_state()
+        self.circuit_breaker.reset()
         return self.chat_session.rewind(steps=steps)
 
     def _refresh_context_tokens_after_compaction(self) -> None:
@@ -530,7 +824,7 @@ class GemioController:
         return self.chat_session.history.get_last_prompt_text()
 
     # =====================================================================
-    # 5. AI対話実行および安全なターン中断制御
+    # 6. AI対話実行および安全なターン中断制御
     # =====================================================================
 
     @property

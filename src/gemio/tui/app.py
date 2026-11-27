@@ -28,6 +28,7 @@ from gemio.app import (
     RewindCommand,
     SandboxCommand,
     TokensCommand,
+    ToolsCommand,
     TrustModeCommand,
     parse_slash_command,
 )
@@ -54,8 +55,12 @@ from gemio.tui.screens import (
     IterationLimitModal,
     MaterialsModal,
     ModelSelectModal,
+    ProjectToolsTrustModal,
     SandboxStatusModal,
+    SecretInputModal,
     TokenUsageModal,
+    ToolQuotaModal,
+    ToolsModal,
     TrustConsentModal,
 )
 from gemio.tui.widgets import (
@@ -99,6 +104,12 @@ class GemioApp(App[int]):
             [], ModalScreen[tuple[bool, int]]
         ]
         | None = None,
+        secret_screen_factory: Callable[[str, str], ModalScreen[str | None]]
+        | None = None,
+        tool_quota_screen_factory: Callable[
+            [str, str, int, int], ModalScreen[tuple[bool, int | None]]
+        ]
+        | None = None,
         bind_bridge: bool = True,
         run_initial_sandbox_probe: bool = True,
     ) -> None:
@@ -112,6 +123,8 @@ class GemioApp(App[int]):
             iteration_limit_screen_factory=(
                 iteration_limit_screen_factory or IterationLimitModal
             ),
+            secret_screen_factory=secret_screen_factory or SecretInputModal,
+            tool_quota_screen_factory=tool_quota_screen_factory or ToolQuotaModal,
             on_kill_requested=self._handle_emergency_kill,
         )
         if bind_bridge:
@@ -152,7 +165,7 @@ class GemioApp(App[int]):
         self._run_startup_onboarding()
 
     def _run_startup_onboarding(self) -> None:
-        """起動直後に必要なモーダル（コンテナAPIキー入力 ➔ トラスト同意 ➔ サンドボックス検査）を順次実行します。"""
+        """起動直後に必要なモーダル（コンテナAPIキー入力 ➔ トラスト同意 ➔ 拡張ツールTOFU確認 ➔ サンドボックス検査）を順次実行します。"""
         if self.controller.needs_api_key_input:
             self.push_screen(
                 ApiKeyModal(),
@@ -178,7 +191,7 @@ class GemioApp(App[int]):
                 callback=self._on_startup_trust_consented,
             )
             return
-        self._continue_onboarding_sandbox_probe()
+        self._continue_onboarding_project_tools()
 
     def _on_startup_trust_consented(self, consented: bool | None) -> None:
         mode, fallback = self.controller.apply_initial_trust_consent(
@@ -198,7 +211,60 @@ class GemioApp(App[int]):
             self.notify(
                 "トラストモードをキャンセルし、通常承認モードで起動しました。"
             )
-        self._continue_onboarding_sandbox_probe()
+        self._continue_onboarding_project_tools()
+
+    def _continue_onboarding_project_tools(
+        self,
+        total_initial: int | None = None,
+    ) -> None:
+        pending = self.controller.get_pending_project_tools()
+        if not pending:
+            self._continue_onboarding_sandbox_probe()
+            return
+
+        total = total_initial if total_initial is not None else len(pending)
+        current_idx = max(1, total - len(pending) + 1)
+        cand, status = pending[0]
+
+        self.push_screen(
+            ProjectToolsTrustModal(
+                cand,
+                status=status,
+                index=current_idx,
+                total=total,
+            ),
+            callback=lambda trusted: self._on_project_tool_trust_decided(
+                cand.module_name,
+                bool(trusted),
+                total,
+            ),
+        )
+
+    def _on_project_tool_trust_decided(
+        self,
+        module_name: str,
+        trusted: bool,
+        total: int,
+    ) -> None:
+        loaded = self.controller.resolve_pending_project_tool(
+            module_name,
+            trust_and_load=trusted,
+        )
+        if trusted:
+            if loaded:
+                self.notify(f"プロジェクト拡張ツール '{module_name}' を読み込みました。")
+            else:
+                self.notify(
+                    f"プロジェクト拡張ツール '{module_name}' の読み込みを完了できませんでした。",
+                    severity="warning",
+                )
+        else:
+            self.notify(
+                f"プロジェクト拡張ツール '{module_name}' の読み込みをスキップしました（/tools から後で読込可）。",
+                severity="warning",
+            )
+        self.refresh_status()
+        self._continue_onboarding_project_tools(total_initial=total)
 
     def _continue_onboarding_sandbox_probe(self) -> None:
         self.composer.focus_editor()
@@ -320,6 +386,13 @@ class GemioApp(App[int]):
             self._execute_rewind(parsed.steps)
         elif isinstance(parsed, CompactCommand):
             self._start_compact_worker(parsed.keep_recent_turns)
+        elif isinstance(parsed, ToolsCommand):
+            if parsed.action == "enable":
+                self._set_toolset_enabled_action(parsed.target, True)
+            elif parsed.action == "disable":
+                self._set_toolset_enabled_action(parsed.target, False)
+            else:
+                self.action_show_tools()
         elif isinstance(parsed, MaterialsCommand):
             if parsed.action == "clear":
                 self._clear_materials_action()
@@ -646,6 +719,50 @@ class GemioApp(App[int]):
     def action_show_help(self) -> None:
         """ヘルプモーダルを開きます。"""
         self.push_screen(HelpModal())
+
+    def _set_toolset_enabled_action(self, target: str, enabled: bool) -> None:
+        if self.controller.is_busy:
+            self.notify("AI処理中はツール設定を変更できません。", severity="warning")
+            return
+        if not self.controller.set_toolset_enabled(target, enabled):
+            self.notify(
+                f"指定されたツールセット '{target}' が見つかりませんでした。",
+                severity="warning",
+            )
+            return
+        state_str = "有効 (ON)" if enabled else "無効 (OFF)"
+        self.notify(f"ツールセット '{target}' を {state_str} にしました。")
+
+    def action_show_tools(self) -> None:
+        """拡張ツール管理モーダルを開きます。"""
+        if self.controller.is_busy:
+            self.notify("AI処理中はツール管理を開けません。", severity="warning")
+            return
+        self.push_screen(
+            ToolsModal(
+                list_toolsets_callback=self.controller.list_toolsets_status,
+                toggle_toolset_callback=self.controller.set_toolset_enabled,
+                set_secret_callback=self.controller.set_tool_secret,
+                clear_secret_callback=self.controller.clear_tool_secret,
+                set_quota_callback=lambda name, t_lim, s_lim: (
+                    self.controller.set_tool_quota_override(
+                        name,
+                        max_per_turn=t_lim,
+                        max_per_session=s_lim,
+                    )
+                ),
+                clear_quota_callback=self.controller.clear_tool_quota_override,
+                get_skipped_tools_callback=self.controller.get_skipped_project_tools,
+                load_skipped_tool_callback=lambda mod: (
+                    self.controller.load_skipped_project_tool(mod, trust_and_load=True)
+                ),
+            ),
+            callback=self._on_tools_modal_closed,
+        )
+
+    def _on_tools_modal_closed(self, _changed: bool | None) -> None:
+        self.refresh_status()
+        self.composer.focus_editor()
 
     def action_show_materials(self) -> None:
         """作業前提資料管理モーダルを開きます。"""

@@ -91,6 +91,14 @@ class RewindCommand:
     steps: int = 1
 
 
+@dataclass(frozen=True)
+class ToolsCommand:
+    """拡張ツールセット管理コマンド (/tools [enable <name> | disable <name>])。"""
+
+    action: Literal["open", "enable", "disable"] = "open"
+    target: str = ""
+
+
 ParsedInput = Union[
     ChatPromptInput,
     ExitCommand,
@@ -105,6 +113,7 @@ ParsedInput = Union[
     CopyCommand,
     CompactCommand,
     RewindCommand,
+    ToolsCommand,
 ]
 
 
@@ -196,6 +205,18 @@ def parse_slash_command(raw_input: str) -> ParsedInput | None:
             steps = int(parts[1])
         return RewindCommand(steps=steps)
 
+    if lower in {"/tools", "/tool"} or lower.startswith(("/tools ", "/tool ")):
+        parts = stripped.split(maxsplit=2)
+        if len(parts) == 1:
+            return ToolsCommand(action="open")
+        sub = parts[1].strip().lower()
+        target = parts[2].strip() if len(parts) > 2 else ""
+        if sub in {"enable", "on"} and target:
+            return ToolsCommand(action="enable", target=target)
+        if sub in {"disable", "off"} and target:
+            return ToolsCommand(action="disable", target=target)
+        return ToolsCommand(action="open")
+
     return ChatPromptInput(text=stripped)
 
 
@@ -213,6 +234,7 @@ __all__ = [
     "RewindCommand",
     "SandboxCommand",
     "TokensCommand",
+    "ToolsCommand",
     "TrustModeCommand",
     "parse_slash_command",
 ]

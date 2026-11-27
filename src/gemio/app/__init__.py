@@ -19,6 +19,7 @@ from gemio.app.commands import (
     RewindCommand,
     SandboxCommand,
     TokensCommand,
+    ToolsCommand,
     TrustModeCommand,
     parse_slash_command,
 )
@@ -30,6 +31,12 @@ from gemio.app.config import (
 )
 from gemio.app.controller import GemioController
 from gemio.app.prompts import APP_MATERIALS_GUIDANCE_INSTRUCTION
+from gemio.app.secrets import (
+    SecretStore,
+    TrustStatus,
+    TrustedProjectToolsStore,
+    get_default_trust_store_path,
+)
 from gemio.app.state import (
     ContextHealth,
     SessionSnapshot,
@@ -55,9 +62,14 @@ __all__ = [
     "ParsedInput",
     "RewindCommand",
     "SandboxCommand",
+    "SecretStore",
     "SessionSnapshot",
     "TokensCommand",
+    "ToolsCommand",
     "TrustModeCommand",
+    "TrustStatus",
+    "TrustedProjectToolsStore",
+    "get_default_trust_store_path",
     "parse_slash_command",
     "validate_project_dir",
 ]

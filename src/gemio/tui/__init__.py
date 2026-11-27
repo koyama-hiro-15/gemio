@@ -13,8 +13,13 @@ from gemio.tui.screens import (
     IterationLimitModal,
     MaterialsModal,
     ModelSelectModal,
+    ProjectToolsTrustModal,
     SandboxStatusModal,
+    SecretInputModal,
     TokenUsageModal,
+    ToolQuotaEditModal,
+    ToolQuotaModal,
+    ToolsModal,
     TrustConsentModal,
 )
 
@@ -29,8 +34,13 @@ __all__ = [
     "MODAL_ABORT_SENTINEL",
     "MaterialsModal",
     "ModelSelectModal",
+    "ProjectToolsTrustModal",
     "SandboxStatusModal",
+    "SecretInputModal",
     "ThreadModalBridge",
     "TokenUsageModal",
+    "ToolQuotaEditModal",
+    "ToolQuotaModal",
+    "ToolsModal",
     "TrustConsentModal",
 ]

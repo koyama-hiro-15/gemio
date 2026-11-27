@@ -40,6 +40,7 @@ class SessionSnapshot:
     has_summary: bool = False
     active_skills: tuple[str, ...] = ()
     dynamic_tools_enabled: bool = False
+    pending_project_tools_count: int = 0
 
     @property
     def context_health(self) -> ContextHealth:

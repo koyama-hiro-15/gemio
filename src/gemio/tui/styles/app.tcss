@@ -387,12 +387,48 @@ AskUserModal,
 IterationLimitModal,
 TrustConsentModal,
 ApiKeyModal,
+SecretInputModal,
+ToolQuotaModal,
+ProjectToolsTrustModal,
+ToolQuotaEditModal,
+ToolsModal,
 ModelSelectModal,
 SandboxStatusModal,
 TokenUsageModal,
 HelpModal {
     align: center middle;
     background: $background 60%;
+}
+
+.tools-dialog {
+    height: 92%;
+    max-height: 36;
+    padding: 0 2;
+}
+
+.tools-table {
+    width: 100%;
+    height: auto;
+    max-height: 8;
+}
+
+.tools-detail-scroll {
+    width: 100%;
+    height: 1fr;
+    background: $surface;
+    border: solid $primary-darken-2;
+    padding: 0 1;
+}
+
+.tools-actions-row {
+    width: 100%;
+    height: auto;
+    align: left middle;
+    margin-top: 1;
+}
+
+.tools-actions-row Button {
+    margin-right: 1;
 }
 
 .modal-dialog {

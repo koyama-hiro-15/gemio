@@ -19,8 +19,13 @@ from gemio.tui import (
     IterationLimitModal,
     MaterialsModal,
     ModelSelectModal,
+    ProjectToolsTrustModal,
     SandboxStatusModal,
+    SecretInputModal,
     TokenUsageModal,
+    ToolQuotaEditModal,
+    ToolQuotaModal,
+    ToolsModal,
     TrustConsentModal,
 )
 
@@ -396,12 +401,32 @@ async def test_modals_fit_content_height_and_keep_buttons_visible(tmp_path):
                     SandboxStatusModal(ctrl.inspect_sandbox()),
                     SandboxStatusModal(dev_small),
                     TokenUsageModal(ctrl.get_token_usage()),
+                    SecretInputModal("TAVILY_API_KEY", toolset_name="tavily"),
+                    ToolQuotaModal("tavily_search", "turn", 5, 5),
+                    ProjectToolsTrustModal(
+                        candidate=MagicMock(
+                            module_name="demo",
+                            short_hash="0123456789ab",
+                            byte_size=128,
+                            preview_lines="def demo():\n    return 'ok'",
+                        ),
+                        status="new",
+                    ),
+                    ToolQuotaEditModal("tavily", 5, 20),
                     HelpModal(),
                     MaterialsModal(
                         list_callback=ctrl.list_materials,
                         add_callback=ctrl.add_user_material,
                         remove_callback=ctrl.remove_material,
                         clear_callback=ctrl.clear_materials,
+                    ),
+                    ToolsModal(
+                        list_toolsets_callback=ctrl.list_toolsets_status,
+                        toggle_toolset_callback=ctrl.set_toolset_enabled,
+                        set_secret_callback=ctrl.set_tool_secret,
+                        clear_secret_callback=ctrl.clear_tool_secret,
+                        set_quota_callback=lambda n, t, s: None,
+                        clear_quota_callback=lambda n: None,
                     ),
                 ]
                 for modal in modals:
@@ -411,7 +436,7 @@ async def test_modals_fit_content_height_and_keep_buttons_visible(tmp_path):
                     btns = modal.query_one(".modal-buttons")
                     assert dlg.region.contains_region(btns.region)
                     if size == (100, 48) and not isinstance(
-                        modal, (HelpModal, MaterialsModal)
+                        modal, (HelpModal, MaterialsModal, ToolsModal)
                     ):
                         # 内容が少ないダイアログが大画面一杯(92%=44行)に引き伸ばされていないこと
                         assert dlg.region.height <= 26
@@ -596,3 +621,140 @@ async def test_materials_modal_diagnosis_sanitization_add_and_remove(tmp_path):
             assert len(ctrl.list_materials()) == 0
             mat_modal.dismiss(True)
             await pilot.pause()
+
+
+async def test_tui_onboarding_tofu_secret_quota_and_tools_modal_workflow(tmp_path):
+    """
+    TUI 上での拡張ツール一連ワークフロー検証:
+    1. 起動時に未信頼の .gemio/tools/*.py があると ProjectToolsTrustModal が開き、信頼するとロードされること
+    2. ツール実行時に SecretInputModal -> ApprovalModal -> 2回目で ToolQuotaModal が開いて往復完了すること
+    3. /tools で ToolsModal が開き、ON/OFF切替・APIキー削除/設定・上限上書きが行えること
+    """
+    fake_home = tmp_path / "fake_home"
+    proj_dir = tmp_path / "proj"
+    tools_dir = proj_dir / ".gemio" / "tools"
+    tools_dir.mkdir(parents=True)
+    (tools_dir / "web_ext.py").write_text(
+        "from gemio.core.tools import (\n"
+        "    ApprovalRequirement,\n"
+        "    ToolPolicy,\n"
+        "    Toolset,\n"
+        "    get_current_tool_context,\n"
+        ")\n"
+        "def web_ext_query(query: str) -> str:\n"
+        '    """外部クエリを実行します"""\n'
+        "    ctx = get_current_tool_context()\n"
+        "    return f\"{ctx.get_secret('EXT_TAVILY_KEY')}:{query}\"\n"
+        "TOOLSET = Toolset.from_callables(\n"
+        "    name='ext_tavily',\n"
+        "    description='Tavily風サンプル',\n"
+        "    funcs=[web_ext_query],\n"
+        "    default_policy=ToolPolicy(\n"
+        "        approval=ApprovalRequirement.EXTERNAL_EGRESS,\n"
+        "        default_max_calls_per_turn=1,\n"
+        "        wrap_as_untrusted_external=True,\n"
+        "    ),\n"
+        "    required_secrets=('EXT_TAVILY_KEY',),\n"
+        ")\n",
+        encoding="utf-8",
+    )
+
+    cfg = AppConfig(project_path=proj_dir, requested_trust=False)
+    with patch("gemio.core.client.genai.Client"):
+        ctrl = GemioController(cfg, user_home_dir=fake_home)
+        assert ctrl.ai_client is not None
+
+        fc1 = types.Content(
+            role="model",
+            parts=[
+                types.Part.from_function_call(
+                    name="web_ext_query",
+                    args={"query": "first q"},
+                )
+            ],
+        )
+        fc2 = types.Content(
+            role="model",
+            parts=[
+                types.Part.from_function_call(
+                    name="web_ext_query",
+                    args={"query": "second q"},
+                )
+            ],
+        )
+        r1 = MagicMock(candidates=[MagicMock(content=fc1)], function_calls=[fc1.parts[0].function_call], text="")
+        r2 = MagicMock(candidates=[MagicMock(content=fc2)], function_calls=[fc2.parts[0].function_call], text="")
+        r3 = MagicMock(candidates=[], function_calls=None, text="調査を完了しました。")
+
+        with patch.object(ctrl.ai_client, "generate_content", side_effect=[r1, r2, r3]):
+            app = GemioApp(ctrl)
+            async with app.run_test(size=(100, 30)) as pilot:
+                await pilot.pause()
+                # 1. 起動オンボーディングで ProjectToolsTrustModal が開く -> 信頼して読み込む
+                assert isinstance(app.screen, ProjectToolsTrustModal)
+                await pilot.click("#btn-trust")
+                await pilot.pause()
+                assert not ctrl.has_pending_project_tools
+                assert ctrl.tool_registry.get_toolset("ext_tavily") is not None
+
+                # 2. プロンプト送信 -> SecretInputModal -> ApprovalModal -> ToolQuotaModal -> ApprovalModal -> 完了
+                app.composer.editor.insert("調査して")
+                await pilot.press("ctrl+j")
+
+                for _ in range(40):
+                    await pilot.pause(0.02)
+                    if isinstance(app.screen, SecretInputModal):
+                        break
+                assert isinstance(app.screen, SecretInputModal)
+                app.screen.query_one("#secret-value-input", Input).value = "DUMMY_TV_KEY"
+                await pilot.press("enter")
+
+                for _ in range(40):
+                    await pilot.pause(0.02)
+                    if isinstance(app.screen, ApprovalModal):
+                        break
+                assert isinstance(app.screen, ApprovalModal)
+                await pilot.press("y")
+
+                for _ in range(40):
+                    await pilot.pause(0.02)
+                    if isinstance(app.screen, ToolQuotaModal):
+                        break
+                assert isinstance(app.screen, ToolQuotaModal)
+                await pilot.press("enter")
+
+                for _ in range(40):
+                    await pilot.pause(0.02)
+                    if isinstance(app.screen, ApprovalModal):
+                        break
+                assert isinstance(app.screen, ApprovalModal)
+                await pilot.press("y")
+
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+
+                last_turn = ctrl.chat_session.history.last_turn
+                assert last_turn is not None
+                assert last_turn.assistant_response == "調査を完了しました。"
+
+                # 3. /tools -> ToolsModal が開き、ON/OFF・キー削除が操作できること
+                app.composer.editor.insert("/tools")
+                await pilot.press("ctrl+j")
+                await pilot.pause()
+                assert isinstance(app.screen, ToolsModal)
+                table = app.screen.query_one("#tools-table", DataTable)
+                # ext_tavily 行へ移動して有効/無効を切り替え
+                row_idx = next(
+                    i for i, rk in enumerate(table.rows.keys()) if rk.value == "ext_tavily"
+                )
+                table.move_cursor(row=row_idx)
+                await pilot.pause()
+                await pilot.click("#btn-tool-toggle")
+                await pilot.pause()
+                assert ctrl.tool_registry.get_toolset("ext_tavily").enabled is False
+                await pilot.click("#btn-tool-secret-clear")
+                await pilot.pause()
+                assert ctrl.secret_store.has("EXT_TAVILY_KEY") is False
+                await pilot.click("#btn-close")
+                await pilot.pause()
+                assert not isinstance(app.screen, ToolsModal)

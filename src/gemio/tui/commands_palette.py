@@ -83,6 +83,11 @@ class GemioCommandProvider(Provider):
                 lambda: app._execute_clear_session(clear_materials=True),
             ),
             (
+                "Tools: 拡張ツール & ガバナンス管理画面を開く (/tools)",
+                "ツールセットの有効/無効切替、APIキー設定、呼び出し回数上限の管理を行います",
+                app.action_show_tools,
+            ),
+            (
                 "Materials: 作業前提資料の管理画面を開く (/materials)",
                 "作業前提資料の一覧閲覧・手動追加・削除・全クリアを行います",
                 app.action_show_materials,
