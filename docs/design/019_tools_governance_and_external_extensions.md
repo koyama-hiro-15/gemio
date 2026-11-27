@@ -2,8 +2,8 @@
 
 **作成日:** 2026年11月25日  
 **最終更新日:** 2026年11月25日  
-**ステータス:** 実装中（Phase 2 完了）  
-**対象システム:** `src/gemio/core/` (`tools/`, `skills/`, `agent.py`, `prompts.py`), `src/gemio/project/` (`base.py`, `developer.py`), `src/gemio/app/` (`commands.py`, `callbacks.py`, `controller.py`, `state.py`), `src/gemio/tui/` (`app.py`, `bridge.py`, `commands_palette.py`, `screens/`), `examples/tools/`, `manuals/`, `tests/`  
+**ステータス:** 実装完了（現行）  
+**対象システム:** `src/gemio/core/` (`tools/`, `skills/`, `agent.py`, `prompts.py`), `src/gemio/project/` (`base.py`, `developer.py`), `src/gemio/app/` (`commands.py`, `callbacks.py`, `secrets.py`, `controller.py`, `state.py`), `src/gemio/tui/` (`app.py`, `bridge.py`, `commands_palette.py`, `screens/`), `manuals/`, `tests/`  
 
 ### 【要約】
 Google検索グラウンディングおよび人間介在型Web検索支援の廃止（[`#018`](./018_remove_web_search_features.md)）を受け、サードパーティの外部検索API（Tavily / Parallel 等）を Gemio コア非汚染のまま拡張ツール（Tools）として安全に導入・運用するための基盤を整備します。現行の Tools 基盤に不足していた **Human-in-the-loop 承認機構、3段階承認モード連動、統一サーキットブレーカー、実行コンテキスト連携（`cancel_event` / ログ送出 / スコープ限定シークレット）、呼び出し回数上限、出力無害化・Spotlighting（非信頼データ境界）、プロジェクトローカルツールのロード時信頼検証（TOFU）、`~/.gemio/` グローバル拡張ロード（Tools / Skills 共通）、および `/tools` 管理 UI** を統合設計します。
@@ -299,7 +299,9 @@ Gemini API SDK は関数の型ヒント・引数定義をそのまま Function C
 
 ---
 
-## 4. `examples/tools/` サンプル構成（Tavily / Parallel）
+## 4. `examples/tools/` サンプル構成（Tavily / Parallel：将来配置予定）
+
+> **💡 スコープに関する注記:** Tavily / Parallel API の公式エンドポイント・認証・最新SDK仕様の外部資料提供後に個別サンプルファイルを実装する方針としたため、本設計書の実装範囲としては Core / Project / App / TUI の基盤整備およびドキュメント同期をもって完了としています。将来 `examples/tools/` を追加する際は、以下の仕様に準拠して配置します。
 
 `src/gemio/` には含めず、リポジトリ内の `examples/tools/` に以下のリファレンス実装を提供する。
 
@@ -322,9 +324,8 @@ Gemini API SDK は関数の型ヒント・引数定義をそのまま Function C
 2. **Phase 2: App / TUI 層統合**
    * `GemioController` への `CircuitBreaker`, `SecretStore`, `ToolQuotaManager`, TOFU 信頼ストア（`~/.gemio/trusted_project_tools.json`）統合、`InteractionHandler` 拡張。
    * `/tools` コマンド・`ToolsModal`・`ProjectToolsTrustModal`・`ToolQuotaModal`・`SecretInputModal` の実装と `on_mount` オンボーディング連携。
-3. **Phase 3: サンプル実装・マニュアル更新・結合検証**
-   * `examples/tools/tavily_search.py` / `parallel_search.py` の作成（通信部分はモック可能な構造で単体テスト同梱）。
-   * `manuals/01`, `02`, `06`, `07`, `08`, `09` および `docs/PROJECT_SUMMARY.md` の同期更新。
+3. **Phase 3: マニュアル更新・ドキュメント同期**
+   * `manuals/01`, `02`, `06`, `07`, `08`, `09` および `docs/PROJECT_SUMMARY.md` の同期更新（`examples/tools/` への Tavily / Parallel 個別サンプル作成は公式 API 仕様提供後の後続タスクとして切り出し）。
 
 ---
 
@@ -363,3 +364,4 @@ Gemini API SDK は関数の型ヒント・引数定義をそのまま Function C
 | 2026-11-25 | AI Agent | 設計完了（実装準備中） | 初版作成。Tools への承認機構・AI制御・統一サーキットブレーカー・`ToolRuntimeContext`・TOFU信頼検証・`~/.gemio/` グローバルロード・オンデマンドシークレット・クォータ制御・`/tools` UI・`examples/tools/`（Tavily/Parallel）導入基盤の設計を策定。 |
 | 2026-11-25 | AI Agent | 実装中（Phase 1 完了） | Phase 1（Core 層ガバナンス基盤、`~/.gemio/{tools,skills}/`、未実行スキャン、`Project` 共有 `CircuitBreaker` 統合）を実装。レビューに基づき `getattr` 呼び出しの直接呼び出し化および過剰機能だった `ToolRuntimeContext.ask_user()` の削除を反映し、全95件の単体テスト合格を確認。 |
 | 2026-11-25 | AI Agent | 実装中（Phase 2 完了） | Phase 2（`SecretStore`・`TrustedProjectToolsStore`・`/tools` コマンド・`GemioController` 統合、`ThreadModalBridge` 拡張、`ToolsModal`・`ProjectToolsTrustModal`・`ToolQuotaModal`・`SecretInputModal`・`ToolQuotaEditModal` 実装）を完了し、全97件のテスト合格を確認。 |
+| 2026-11-25 | AI Agent | 実装完了（現行） | Phase 3（関連マニュアル `01`, `02`, `06`, `07`, `08`, `09` および `docs/PROJECT_SUMMARY.md` の同期更新）を完了（`examples/tools/` の個別 API サンプルは公式仕様提供後の別タスクへ分離）。 |

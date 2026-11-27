@@ -1,12 +1,12 @@
 # 🧩 Gemio Skills & カスタムツール拡張マニュアル
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年11月14日  
+**最終更新日:** 2026年11月25日  
 **ステータス:** 運用中  
-**対象システム:** Skills管理・拡張ツール・動的ツールセット基盤 (`src/gemio/core/skills/`, `src/gemio/core/tools/`, `src/gemio/core/prompts.py`, `src/gemio/project/base.py`, `src/gemio/cli/main.py`)  
+**対象システム:** Skills管理・拡張ツール・ガバナンス基盤・`/tools` 管理UI (`src/gemio/core/skills/`, `src/gemio/core/tools/`, `src/gemio/app/`, `src/gemio/tui/screens/tools.py`, `src/gemio/project/base.py`)  
 
 ### 【要約】
-本マニュアルは、対象プロジェクト直下の `.gemio/` ディレクトリを使用して、プロジェクト固有の専門ワークフロー・規約を定義する **Skills（`.gemio/skills/`）**、独自のPython関数をAIツールとして追加する **カスタムツール（`.gemio/tools/`）**、およびトークン消費を抑えて必要なツールだけをオンデマンド有効化する実験的機能 **動的ツールセット（`--dynamic-tools`）** の使い方とセキュリティ仕様を解説するガイドです。
+本マニュアルは、ユーザー共通（`~/.gemio/`）およびプロジェクト直下（`<project_root>/.gemio/`）のディレクトリを使用して、専門ワークフロー・規約を定義する **Skills（`skills/`）**、独自のPython関数や外部API連携ツールをAIツールとして追加する **カスタムツール（`tools/`）**、実行時ガバナンス基盤（`ToolPolicy`・承認連動・統一サーキットブレーカー・`ToolRuntimeContext`・シークレット管理・クォータ・Spotlighting）、`/tools` 管理画面、および実験的機能 **動的ツールセット（`--dynamic-tools`）** の使い方とセキュリティ仕様を解説するガイドです。
 
 ---
 
@@ -16,26 +16,34 @@
    - [2.1 Skillsの仕組み（Progressive Disclosure）](#21-skillsの仕組みprogressive-disclosure)
    - [2.2 `SKILL.md` の配置ルールと作成方法](#22-skillmd-の配置ルールと作成方法)
    - [2.3 フロントマター仕様と実践テンプレート](#23-フロントマター仕様と実践テンプレート)
-3. [カスタムツール（プロジェクト固有ツールの追加）](#3-カスタムツールプロジェクト固有ツールの追加)
-   - [3.1 カスタムツールの配置ルールと読み込み仕様](#31-カスタムツールの配置ルールと読み込み仕様)
+3. [カスタムツール（独自・外部連携ツールの追加）](#3-カスタムツール独自外部連携ツールの追加)
+   - [3.1 カスタムツールの配置ルール・信頼検証（TOFU）と読み込み仕様](#31-カスタムツールの配置ルール信頼検証tofuと読み込み仕様)
    - [3.2 3つの定義スタイル（シンプル形式 / Toolset形式）](#32-3つの定義スタイルシンプル形式--toolset形式)
    - [3.3 AIが使いやすいツール関数（型ヒント・Docstring）の書き方](#33-aiが使いやすいツール関数型ヒントdocstringの書き方)
+   - [3.4 ツールポリシー（`ToolPolicy`）・実行コンテキスト・シークレット・外部API向け指針](#34-ツールポリシーtoolpolicy実行コンテキストシークレット外部api向け指針)
 4. [動的ツールセット機能（`--dynamic-tools` / Experimental）](#4-動的ツールセット機能--dynamic-tools--experimental)
    - [4.1 動的ツールセットの仕組みとメリット](#41-動的ツールセットの仕組みとメリット)
    - [4.2 標準ツールセット名一覧](#42-標準ツールセット名一覧)
    - [4.3 Skills（`recommended_toolsets`）との連動](#43-skillsrecommended_toolsetsとの連動)
-5. [セキュリティと保護仕様（必読）](#5-セキュリティと保護仕様必読)
-6. [トラブルシューティング](#6-トラブルシューティング)
-7. [更新履歴](#7-更新履歴)
+5. [`/tools` コマンドによるツールセット管理](#5-tools-コマンドによるツールセット管理)
+6. [セキュリティと保護仕様（必読）](#6-セキュリティと保護仕様必読)
+7. [トラブルシューティング](#7-トラブルシューティング)
+8. [更新履歴](#8-更新履歴)
 
 ---
 
 ## 1. 拡張機能の全体像と `.gemio/` ディレクトリ構成
 
-プロジェクトごとに「毎回同じコーディング規約やレビュー手順をプロンプトで指示するのが手間」「プロジェクト固有のデータ変換やチェック処理をツールとしてAIに使わせたい」という場合、プロジェクトルート直下に **`.gemio/`** ディレクトリを作成して機能を拡張できます。
+ユーザー共通で全プロジェクトに適用したい汎用ツール・手順はホーム配下の **`~/.gemio/`** に、特定のプロジェクト固有の機能はプロジェクトルート直下の **`.gemio/`** に配置して拡張できます（同名がある場合はプロジェクト側が優先して上書きします）。
 
 ```text
-your_project/
+~/ (ユーザーホーム: 全プロジェクト共通)
+└── .gemio/
+    ├── skills/                        # ① 共通 Skills（Markdown手順書）
+    ├── tools/                         # ② 共通カスタムツール（Pythonモジュール）
+    └── trusted_project_tools.json     # ③ プロジェクトローカルツールのTOFU信頼ハッシュ記録
+
+your_project/ (プロジェクト固有)
 ├── .gemio/
 │   ├── skills/                        # ① Skills（専門手順書・規約）格納用
 │   │   ├── python-review/
@@ -50,10 +58,10 @@ your_project/
 └── tests/
 ```
 
-| 機能 | 配置パス | 主な用途 | 読み込みタイミング |
+| 機能 | 配置パス（優先順：下ほど優先） | 主な用途 | 読み込みタイミング・検証 |
 | :--- | :--- | :--- | :--- |
-| **Skills** | `.gemio/skills/<スキル名>/SKILL.md` | コーディング規約、設計ルール、テスト手順、ドキュメント書式などの定型ワークフロー定義 | 起動時は「名前＋1行説明」のみ登録。AIが `activate_skill` を呼んだ時点で本文を遅延ロード |
-| **カスタムツール** | `.gemio/tools/<モジュール名>.py` | 固有フォーマットの検証、計算補助、定型テンプレート生成などのPython関数提供 | Gemio起動時に自動ロードしてツールレジストリへ登録 |
+| **Skills** | 1. パッケージ標準組み込み<br>2. `~/.gemio/skills/<名>/SKILL.md`<br>3. `.gemio/skills/<名>/SKILL.md` | コーディング規約、設計ルール、テスト手順、ドキュメント書式などの定型ワークフロー定義 | 起動時は「名前＋1行説明」のみ登録。AIが `activate_skill` を呼んだ時点で本文を遅延ロード |
+| **カスタムツール** | 1. `~/.gemio/tools/<名>.py`<br>2. `.gemio/tools/<名>.py` | 固有フォーマット検証、定型処理、外部API連携ツール等のPython関数提供 | `~/.gemio/tools/` は起動時ロード。<br>`.gemio/tools/` は初回・変更時に事前確認（TOFU）後にロード |
 | **動的ツールセット** | CLI起動時 `--dynamic-tools` 指定 | 多数のツールがある環境での初期コンテキスト（スキーマトークン）節約 | AIが `request_tools` を呼んだ時点で対象ツールセットを有効化 |
 
 ---
@@ -73,11 +81,13 @@ Gemioの **Skills** は **段階的開示（Progressive Disclosure）** 方式�
 
 ### 2.2 `SKILL.md` の配置ルールと作成方法
 
-* **配置場所**: `<プロジェクトルート>/.gemio/skills/<フォルダ名>/SKILL.md`
+* **配置場所**:
+  * **ユーザー共通（全プロジェクト）**: `~/.gemio/skills/<フォルダ名>/SKILL.md`
+  * **プロジェクト固有**: `<プロジェクトルート>/.gemio/skills/<フォルダ名>/SKILL.md`
   * ファイル名は必ず大文字の **`SKILL.md`** にしてください。
   * **1階層のみ**走査されます（サブフォルダのさらに奥にあるファイルは走査されません）。
   * `.`（ドット）や `_`（アンダースコア）で始まるフォルダ名（例: `_draft/`）、シンボリックリンク、および **256 KB を超えるファイル**は安全のため自動的にスキップされます。
-  * Gemioパッケージ本体に同名の標準組み込みスキルが存在する場合は、**プロジェクト側（`.gemio/skills/`）の定義が優先**（上書き適用）されます。
+  * 同名スキルがある場合は **パッケージ標準 ＜ `~/.gemio/skills/` ＜ `<project_root>/.gemio/skills/`** の順に上書き優先されます。
 
 ---
 
@@ -121,17 +131,25 @@ recommended_toolsets:
 
 ---
 
-## 3. カスタムツール（プロジェクト固有ツールの追加）
+## 3. カスタムツール（独自・外部連携ツールの追加）
 
-### 3.1 カスタムツールの配置ルールと読み込み仕様
+### 3.1 カスタムツールの配置ルール・信頼検証（TOFU）と読み込み仕様
 
-プロジェクト直下の **`.gemio/tools/`** フォルダに `.py` ファイルを配置すると、Gemio起動時に自動的に読み込まれ、AIが Function Calling で呼び出せるツールとして登録されます。
+ユーザー共通の **`~/.gemio/tools/`** またはプロジェクト直下の **`.gemio/tools/`** フォルダに `.py` ファイルを配置すると、AIが Function Calling で呼び出せるツールとして登録されます。
 
-* **配置場所**: `<プロジェクトルート>/.gemio/tools/*.py`
+* **配置場所**:
+  * **ユーザー共通（全プロジェクト）**: `~/.gemio/tools/*.py`（信頼領域として起動時に自動ロード）
+  * **プロジェクト固有**: `<プロジェクトルート>/.gemio/tools/*.py`（**TOFU信頼検証の対象**）
+* **プロジェクトローカルツールの信頼検証（TOFU: Trust On First Use）**:
+  * `<project_root>/.gemio/tools/*.py` は、Gemio 起動直後には Python コードを実行（`exec_module()`）せず、SHA-256 ハッシュとコード先頭プレビューのみをスキャンします。
+  * 初回検出時またはファイル内容の変更（ハッシュ不一致）を検知した場合は、オンボーディング画面（`ProjectToolsTrustModal`）でコード内容とハッシュを提示し、**ユーザーが「信頼して読み込む」を承認したモジュールのみをインポート**します。
+  * 一度信頼したハッシュは `~/.gemio/trusted_project_tools.json` に記録され、変更がない限り次回からは確認なしで自動ロードされます。起動時に読み込まなかったモジュールも、後から `/tools` 画面で承認・ロードできます。
 * **自動スキップ対象**:
   * `_`（アンダースコア）で始まるファイル（例: `_helpers.py` ── 共通ヘルパーモジュールの分離に利用できます）
   * シンボリックリンク
   * **512 KB** を超えるファイル
+* **サードパーティパッケージ（仮想環境）の利用**:
+  * 拡張ツールモジュールは **Gemio 本体が起動している Python 環境** 内でインポートされます。外部パッケージ（例：APIクライアントライブラリ等）を `import` する場合は、Gemio を実行している仮想環境（venv）へ `pip install` してください。パッケージ不足時は物理パスを露出せず警告メッセージを通知して安全にスキップされます。
 
 ---
 
@@ -208,6 +226,83 @@ Gemini API の Function Calling スキーマは、Python関数のシグネチャ
 
 ---
 
+### 3.4 ツールポリシー（`ToolPolicy`）・実行コンテキスト・シークレット・外部API向け指針
+
+Gemio の拡張ツールは、`Project` / `DeveloperProject` と同等の実行時ガバナンス基盤（承認連動・統一サーキットブレーカー・呼び出し回数上限・シークレット隔離・Spotlighting 出力保護）によって保護されます。
+
+#### (1) 4段階の承認リスク区分（`ApprovalRequirement`）
+| リスク区分 | `NORMAL` | `EDIT` | `TRUST` | 用途 |
+| :--- | :---: | :---: | :---: | :--- |
+| **`READ_ONLY`** | 自動 | 自動 | 自動 | 副作用のない純粋な読み取り・計算ツール（明示指定が必要） |
+| **`WRITE_LOCAL`** *(既定)* | **確認** | 自動 | 自動 | ローカル変更ツール、および **`agent_tools = [...]` 等でポリシー未指定の全拡張ツール** |
+| **`HIGH_RISK`** | **確認** | **確認** | 自動 | 削除・ローカルコマンド実行相当の高リスクツール |
+| **`EXTERNAL_EGRESS`** | **確認** | **確認** | **確認** | **外部API通信・Web検索・課金系ツール（`TRUST` モードでも常に送信引数全文を確認）** |
+
+> **安全側のデフォルト**: 拡張ツールで `ToolPolicy` を明記しない場合は自動的に **`WRITE_LOCAL`** として扱われ、`NORMAL` モード時に実行前承認が入ります。また、いずれの保護対象ツールでもユーザーが拒否（`n`）すると**統一サーキットブレーカー**が保留状態となり、AIが `ask_user` やテキスト応答を経ずに別ツール（`write_file` や別拡張ツール）を強行しようとした場合に即座に強制遮断されます。
+
+#### (2) `ToolPolicy` と `Toolset` の高度な設定例
+外部 API 連携ツール等を定義する際は、以下のように宣言的ポリシー・シークレット要件・固有プロンプトを設定できます：
+
+```python
+from gemio.core.tools import (
+    ApprovalRequirement,
+    ToolPolicy,
+    Toolset,
+    get_current_tool_context,
+)
+
+
+def _validate_query(args: dict) -> str | None:
+    q = str(args.get("query", ""))
+    if len(q) > 600:
+        return "[SECURITY_BLOCK] クエリが長すぎます。要点を絞った短い質問にしてください。"
+    return None
+
+
+def my_external_query(query: str) -> str:
+    """外部サービスへ問い合わせを実行します。"""
+    ctx = get_current_tool_context()
+    ctx.check_cancelled()  # Esc によるターン中断を即座に検知
+    api_key = ctx.get_secret("MY_SERVICE_API_KEY")  # required_secrets に宣言したキーのみ取得可
+    ctx.emit_log(f"Querying external service: {query}")
+    # ... タイムアウト付きで通信処理 ...
+    return "取得結果"
+
+
+TOOLSET = Toolset.from_callables(
+    name="my_service",
+    description="外部サービス連携ツールセット",
+    funcs=[my_external_query],
+    default_policy=ToolPolicy(
+        approval=ApprovalRequirement.EXTERNAL_EGRESS,
+        preflight_validator=_validate_query,
+        default_max_calls_per_turn=5,
+        max_output_chars=12000,
+        sanitize_output=True,
+        wrap_as_untrusted_external=True,
+        untrusted_source_label="external_api",
+    ),
+    required_secrets=("MY_SERVICE_API_KEY",),
+    system_instruction=(
+        "【my_service 利用ルール】\n"
+        "- ローカルパスや機密・非公開情報をクエリに含めず、一般用語に抽象化して検索してください。"
+    ),
+)
+```
+
+#### (3) `ToolRuntimeContext`（`get_current_tool_context()`）で使える機能
+Gemini API への Function Calling スキーマに内部オブジェクトを露出させないため、実行時コンテキストは `ContextVar` 経由で取得します：
+* `ctx.check_cancelled()` / `ctx.is_cancelled()`: ユーザーが `Esc` でターンを中断した場合に即座に `AgentExecutionAborted` を送出します。ネットワーク通信ループ等の前後で必ず呼び出してください。
+* `ctx.emit_log(message, category=...)`: TUI の折りたたみログ（`ActivityGroup`）へ経過を出力します。
+* `ctx.get_secret(key_name)`: `Toolset.required_secrets` で宣言したキーのみを取得します（未宣言キーへのアクセスは `PermissionError`）。環境変数に未設定の場合は実行前に自動で **`SecretInputModal`** が開き、ユーザーがマスク入力した値をメモリ内のみで安全に受け渡します（ディスクやサンドボックス子プロセスへは渡りません）。
+
+#### (4) `--dev`（開発者モード）環境を考慮した外部通信ツールの実装指針
+* 外部通信には必ず明示的なタイムアウト（15〜30 秒等）を設定してください。
+* **`host_docker` モード**: Gemio 本体はホストOS側で動くため、Docker コンテナが `--network none`（完全オフライン）であってもホスト側から外部ツールを安全に実行できます。
+* **`in_container` モード**: コンテナが `--network none` 等で通信できない場合、スタックトレースや環境パスを露出させず「外部ネットワークに接続できません（ネットワーク隔離設定を確認してください）」という明確な `[ERROR]` 文字列を返してください。また `~/.gemio/` をコンテナ内から利用する場合は `:ro`（読み取り専用）マウントを推奨します。
+
+---
+
 ## 4. 動的ツールセット機能（`--dynamic-tools` / Experimental）
 
 ### 4.1 動的ツールセットの仕組みとメリット
@@ -238,7 +333,7 @@ python -m gemio . --dev --dynamic-tools
 | **`project_read`** | 要リクエスト | `read_file`, `read_files_batch`, `preview_file`, `syntax_check` |
 | **`project_write`** | 要リクエスト | `write_file`, `search_and_replace_file`, `create_directory`, `rename_path`, `copy_file`, `delete_path` |
 | **`sandbox`** *(※`--dev` 時のみ)* | 要リクエスト | `run_sandbox_command` |
-| **`ext_<ファイル名>`** *(※カスタム)* | デフォルトは要リクエスト | `.gemio/tools/<ファイル名>.py` で `agent_tools` 公開した関数群 |
+| **`ext_<ファイル名>`** *(※カスタム)* | デフォルトは要リクエスト | `~/.gemio/tools/` または `.gemio/tools/` で `agent_tools` 公開した関数群 |
 
 ---
 
@@ -247,15 +342,27 @@ python -m gemio . --dev --dynamic-tools
 
 ---
 
-## 5. セキュリティと保護仕様（必読）
+## 5. `/tools` コマンドによるツールセット管理
+
+対話中に **`/tools`**（または `Ctrl+P` コマンドパレットから `Tools`）を実行すると、登録済みツールセット管理画面（`ToolsModal`）が開きます。
+
+* **有効/無効（ON/OFF）の即時切り替え**: コマンド `/tools enable <名前>` / `/tools disable <名前>` または一覧画面のボタンで、不要な外部ツールをいつでも無効化できます（無効化中は AI にスキーマや固有プロンプトも公開されません）。
+* **APIキー（シークレット）の設定・削除**: `required_secrets` を持つツールセットについて、マスク入力画面からセッション中のメモリ内シークレットを登録・解除できます。
+* **呼び出し回数上限（クォータ）の上書き**: `ToolPolicy` で設定された 1ターンあたり／セッションあたりの上限回数をユーザー側で上書き変更したり、既定値へリセットしたりできます。なお、実行中に上限へ達した際は確認モーダル（`ToolQuotaModal`）が表示され、追加回数を許可するか、その場で打ち切って回答をまとめさせるかを選択できます。
+* **未承認ツールの後から読み込み**: 起動時に読み込みを見送ったプロジェクトローカル `.gemio/tools/*.py` があれば、ここから再度内容を確認してロードできます。
+
+---
+
+## 6. セキュリティと保護仕様（必読）
 
 ### 🔒 1. AIによる `.gemio/` 書き換えのハードブロック
 AIが自分のルール（Skills）や実行コード（カスタムツール）を勝手に書き換えて権限昇格やガードレール回避を行うことを防ぐため、`Project` クラスのセキュリティガードレールにより **`.gemio/` 配下へのAIからのファイル作成・上書き・リネーム・削除は承認モード（`--trust` 含む）を問わず常時ブロック**されています。`.gemio/` 内のファイルは必ず人間がエディタで作成・編集してください。
 
-### ⚠️ 2. 未知の外部リポジトリにおける `.gemio/tools/` の注意点
+### ⚠️ 2. 未知の外部リポジトリにおける `.gemio/tools/` の注意点と TOFU 保護
 **カスタムツール（`.gemio/tools/*.py`）は、Gemio本体と同じPythonプロセス上でインポート・実行されます。**
 ホストOSから起動（基本モード、または開発者モードの Host-Orchestrated モード）している場合、`.gemio/tools/*.py` 内のPythonコードはホストOS上で動作します。
-* 外部からクローンした**信頼できない第三者のリポジトリ**でGemioを起動する際は、事前に `.gemio/tools/` 配下に不審な `.py` ファイルが含まれていないか必ず確認してください。
+* Gemio はプロジェクトローカルの `.gemio/tools/*.py` を起動時にそのまま実行せず、**初回検出時およびファイル改変時に事前確認モーダル（`ProjectToolsTrustModal`）を表示してコード先頭プレビューと SHA-256 を確認する（TOFU）仕組み**を備えています。
+* 信頼できない第三者のリポジトリを開く際は、内容を十分確認するまで「読み込まない (Esc)」を選択してください（信頼済みレコードはリポジトリ外の `~/.gemio/trusted_project_tools.json` に保護保存されます）。
 
 ### 🐳 3. Dockerサンドボックス利用時の `:ro` マウント保護
 開発者モード（`--dev`）でコンテナ内のシェルコマンド（`run_sandbox_command`）を使用する場合、コンテナ内のシェル経由で `.gemio/` が書き換えられるのを防ぐため、`compose.yaml` 等で `.gemio` を読み取り専用（`:ro`）マウントにすることを推奨します（未設定の場合は `/sandbox` 診断パネルで `🟡 注意` として案内されます）。
@@ -271,21 +378,24 @@ Skills やカスタムツールのローダーは、ホストOSの絶対パス�
 
 ---
 
-## 6. トラブルシューティング
+## 7. トラブルシューティング
 
-### Q1. `.gemio/skills/` にMarkdownファイルを置いたのに認識されません。
-* **A.** ファイル名が正確に **`SKILL.md`**（大文字）になっており、`.gemio/skills/<スキルフォルダ名>/SKILL.md` の階層に配置されているか確認してください（`.gemio/skills/SKILL.md` のように直置きされたファイルや、`.`・`_` 始まりのフォルダ、シンボリックリンクは読み込まれません）。また、追加後はGemioを再起動してください。
+### Q1. `.gemio/skills/` や `~/.gemio/skills/` にMarkdownファイルを置いたのに認識されません。
+* **A.** ファイル名が正確に **`SKILL.md`**（大文字）になっており、`skills/<スキルフォルダ名>/SKILL.md` の階層に配置されているか確認してください（`skills/SKILL.md` のように直置きされたファイルや、`.`・`_` 始まりのフォルダ、シンボリックリンクは読み込まれません）。また、追加後はGemioを再起動してください。
 
-### Q2. `.gemio/tools/` に追加したPythonツールが呼び出せません。
+### Q2. `tools/` に追加したPythonツールが呼び出せません。
 * **A.** 以下を確認してください：
-  1. モジュールのトップレベルに `agent_tools = [...]`、`TOOLSET = ...`、または `TOOLSETS = [...]` のいずれかが定義されているか。
-  2. ファイル名が `_`（アンダースコア）で始まっていないか。
-  3. 起動直後に「`拡張ツール '...' の読み込みに失敗したためスキップしました。`」というメッセージが出ていないか（構文エラーやインポートエラーがある場合は `python -m py_compile .gemio/tools/xxx.py` 等で確認してください）。
+  1. プロジェクトローカル（`.gemio/tools/`）の場合、起動時の信頼確認モーダルで読み込む選択をしたか（または `/tools` 画面の `[未承認ツール読込]` に残っていないか）。
+  2. `/tools` 画面で対象ツールセットが `OFF` になっていないか。
+  3. モジュールのトップレベルに `agent_tools = [...]`、`TOOLSET = ...`、または `TOOLSETS = [...]` のいずれかが定義されているか。
+  4. ファイル名が `_`（アンダースコア）で始まっていないか。
+  5. 起動直後に不足パッケージや読み込み失敗の警告メッセージが出ていないか（外部ライブラリを使う場合は、Gemio が動いている仮想環境にインストールされているか確認してください）。
 
 ---
 
-## 7. 更新履歴
+## 8. 更新履歴
 
 | 日付 | 更新者 | ステータス | 変更内容の要約 |
 | :--- | :--- | :--- | :--- |
 | 2026-11-14 | AI Agent | 運用中 | 初版作成。Skills（`.gemio/skills/`）、カスタムツール（`.gemio/tools/`）、動的ツールセット（`--dynamic-tools`）の仕様・テンプレート・セキュリティ保護ルールを策定。 |
+| 2026-11-25 | AI Agent | 運用中 | `#019` 実装に伴い、`~/.gemio/{tools,skills}/` グローバル配置、`.gemio/tools/` の TOFU 信頼検証、`ToolPolicy`（4段階リスク区分・クォータ・Spotlighting）、`ToolRuntimeContext`、オンデマンドシークレット管理、および `/tools` 管理 UI の仕様を反映。 |

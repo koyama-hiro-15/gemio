@@ -464,3 +464,15 @@
   - **作業前提資料管理（`/materials`）と入力診断の統合維持 (`src/gemio/core/context/materials.py`, `app/prompts.py`, `tests/`)**:
     - `src/gemio/core/search.py` を廃止し、汎用的な入力テキスト診断・無害化機能（`diagnose_user_pasted_text()`, `sanitize_pasted_text()`, `InputTextDiagnosis`）を `src/gemio/core/context/materials.py` へ移設統合。
     - `app/prompts.py` を `APP_MATERIALS_GUIDANCE_INSTRUCTION` へ整理し、テストスイートを整理・更新して全89件の単体・ヘッドレスTUIテスト合格を確認。
+- **2026年11月25日**: Tools ガバナンス基盤強化（承認機構・AI制御・統一サーキットブレーカー統合）および外部拡張基盤の実装（設計書 `#019`）
+  - **Core 層ツールガバナンス基盤とグローバルロード (`src/gemio/core/tools/`, `skills/`, `prompts.py`, `agent.py`)**:
+    - `policy.py`（`ApprovalRequirement` 4段階リスク区分・`ToolPolicy`・`EXTERNAL_EGRESS` 全モード全文確認）、`context.py`（APIスキーマ非干渉の `ContextVar` ベース `ToolRuntimeContext`：`check_cancelled()`, `emit_log()`, スコープ限定 `get_secret()`）、および `guard.py`（統一 `CircuitBreaker`, `ToolQuotaManager`, `ToolExecutionGuard`, 不可視文字無害化＋汎用 Spotlighting タグ `[EXTERNAL_UNTRUSTED_DATA: ...]`）を新設。
+    - `load_user_toolsets()`（`~/.gemio/tools/*.py`）および `SkillLoader` の `~/.gemio/skills/` 3階層ロード対応、さらに `.gemio/tools/*.py` を `exec_module()` なしで SHA-256 事前スキャンする `scan_project_tool_candidates()` を実装。
+    - `SystemPromptComposer` への有効/アクティブ `Toolset.system_instruction` 自動合成統合、および `ChatAgent` からのライフサイクル連携・`cancel_event` 継承伝播を実装。
+  - **`Project` / `DeveloperProject` との統一 `CircuitBreaker` 共存統合 (`src/gemio/project/`)**:
+    - 既存の直接利用 API の後方互換を維持（`_rejection_pending` を共有 `CircuitBreaker.pending` への `@property` 化、`self_managed_guard=True` 付与）しつつ、`Project` と拡張ツール間の相互遮断・`ask_user` 解除を一元化。
+  - **App / TUI 層統合（TOFU・オンデマンドシークレット・クォータ・`/tools` 管理画面）(`src/gemio/app/`, `src/gemio/tui/`)**:
+    - `SecretStore`（メモリ保持のみ）および `TrustedProjectToolsStore`（`~/.gemio/trusted_project_tools.json` による TOFU 検証）を新設し、`GemioController` へ統合。
+    - `ThreadModalBridge`・`GemioApp` へオンボーディング TOFU モーダル（`ProjectToolsTrustModal`）、オンデマンド・マスク入力（`SecretInputModal`）、回数上限確認（`ToolQuotaModal`）、および `/tools` 管理画面（`ToolsModal`, `ToolQuotaEditModal`）を統合。
+  - **検証およびドキュメント同期 (`tests/`, `manuals/`, `docs/`)**:
+    - 単体・結合・ヘッドレス TUI テストを拡充して全97件合格を確認し、設計書 `#019`、`docs/README.md`、および `manuals/01`, `02`, `06`, `07`, `08`, `09` を最新仕様へ同期（`examples/tools/` への個別 API サンプルは公式仕様資料提供後の別タスクとして切り出し）。

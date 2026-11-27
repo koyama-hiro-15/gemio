@@ -1,7 +1,7 @@
 # 🛠️ Gemio コントリビューション & 拡張開発ガイド
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年11月24日  
+**最終更新日:** 2026年11月25日  
 **ステータス:** 運用中  
 **対象システム:** Gemio リポジトリ全体 (`src/gemio/`, `tests/`, `manuals/`, `docs/`, `Dockerfile`, `compose.yaml`)  
 
@@ -127,8 +127,9 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 3. **Docstring の記述**:
    * 先頭1行目に簡潔な機能概要（`extract_tool_summary` で動的カタログに使われます）を書き、`Args:` と `Returns:` を明記します。
 4. **`agent_tools()` と `agent_toolsets()` の両方へ登録（必須）**:
-   * `agent_tools()` リストに追加すると同時に、`agent_toolsets()` の適切な論理ツールセット（`project_explore`, `project_read`, `project_write`, `sandbox` 等）にも必ず追加してください。
+   * `agent_tools()` リストに追加すると同時に、`agent_toolsets()` の適切な論理ツールセット（`project_explore`, `project_read`, `project_write`, `sandbox` 等）に `self_managed_guard=True` および対応 `ToolPolicy` と合わせて必ず追加してください。
    * ※ `tests/test_core_tools_and_prompts.py` の `test_project_and_developer_project_agent_toolsets_match_agent_tools` により、両者の関数集合が完全一致していることがテスト強制されています。
+   * *(※外部拡張ツールとして追加する場合は `Project` 側ではなく [`06_SKILLS_AND_TOOLS_MANUAL.md`](./06_SKILLS_AND_TOOLS_MANUAL.md) の `ToolPolicy` / `ToolRuntimeContext` 仕様に従って作成してください。)*
 
 ---
 
@@ -187,14 +188,14 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 | :--- | :--- | :--- |
 | **Core** | `tests/test_core_client_and_models.py` | `ModelInfo`・テキスト生成/Thinking対応判定・エイリアス解決、`GenAIClient` の動的モデルカタログキャッシュ・Thinking 400フォールバック・503リトライ回復、`TokenUsageTracker` の分離集計 |
 | **Core** | `tests/test_core_context.py` | `ChatTurn` 履歴管理・`rewind`・範囲抽出・Markdown整形、`MaterialStore` の物理パス非保持・SHA-256重複排除・`source_hash` 更新、入力テキスト診断 `diagnose_user_pasted_text` / `sanitize_pasted_text`、`ContextCompactor`、`ChatSession` 先頭注入 |
-| **Core** | `tests/test_core_tools_and_prompts.py` | 標準日時ツール、`ToolRegistry` / `StaticToolProvider`、`.gemio/tools/` ローダーと物理パス秘匿、`agent_tools` と `agent_toolsets` の一致検証、`SystemPromptComposer` |
-| **Core** | `tests/test_core_skills_and_dynamic_tools.py` | `parse_skill_markdown`、固定2箇所からの `SkillLoader`・優先上書き・遅延ロード例外時のパス秘匿、`DynamicToolsetProvider` (`request_tools`) と `activate_skill` のループ途中即時反映 |
+| **Core** | `tests/test_core_tools_and_prompts.py` | 標準日時ツール、`ToolRegistry` / `StaticToolProvider`、`ToolPolicy` 4×3承認マトリクス・`ToolExecutionGuard` パイプライン・`ToolQuotaManager`・`ToolRuntimeContext`・Spotlighting、`~/.gemio/tools/` ロード・`.gemio/tools/` 未実行スキャンと物理パス秘匿、`agent_tools` と `agent_toolsets` の一致検証、`SystemPromptComposer` |
+| **Core** | `tests/test_core_skills_and_dynamic_tools.py` | `parse_skill_markdown`、固定3箇所（`builtin/`, `~/.gemio/skills/`, `.gemio/skills/`）からの `SkillLoader`・優先上書き・遅延ロード例外時のパス秘匿、`DynamicToolsetProvider` (`request_tools`) と `activate_skill` のループ途中即時反映 |
 | **Core** | `tests/test_core_agent_chat.py` | `ChatAgent` のFunction Callingループ、`ask_user` / Abort時の複数 `function_call` ペア整合性、ループ上限継続とロールバック、503中断時のツール結果保持、`MaterialStore` 操作非露出検証 |
-| **Project** | `tests/test_project_base.py` | ファイル操作一式、パストラバーサル・シンボリックリンク遮断、機密ファイル/ディレクトリ・`.git`・`.devcontainer`・`.gemio`・`*.egg-info` 保護、BFS探索と省略通知、3段階承認、サーキットブレーカー |
+| **Project** | `tests/test_project_base.py` | ファイル操作一式、パストラバーサル・シンボリックリンク遮断、機密ファイル/ディレクトリ・`.git`・`.devcontainer`・`.gemio`・`*.egg-info` 保護、BFS探索と省略通知、3段階承認、サーキットブレーカー（`ToolExecutionGuard` との共有CB相互遮断含む） |
 | **Project** | `tests/test_project_developer.py` | コンテナ実体判定、脱獄構成の `SandboxSecurityError` 拒否、環境変数スクラブ、値非保持の機密キー名検出、`parse_proc_mountinfo` / `classify_workspace_entry` / `inspect_sandbox_status`、`run_sandbox_command` 全文表示・タイムアウト・プロセスキル |
-| **App** | `tests/test_app_controller_and_commands.py` | `app/` のUI非依存AST検査、`AppConfig`、全スラッシュコマンド解析（`/materials` 含む）、`GemioController` のAPIキー遅延設定・Web機能非搭載確認・資料管理API・安全なターン中断 |
+| **App** | `tests/test_app_controller_and_commands.py` | `app/` のUI非依存AST検査、`AppConfig`、全スラッシュコマンド解析（`/tools`, `/materials` 含む）、`GemioController` のAPIキー遅延設定・TOFU 信頼ストア・オンデマンドシークレット・クォータ制御・資料管理API・安全なターン中断 |
 | **TUI** | `tests/test_tui_app.py` | 最小 `80×24` での4ゾーンマウント、`PromptComposer` キー操作・Undo全消去、ユーザー入力の生テキスト保持描画 vs AI回答のMarkdown描画、`ActivityGroup` 折りたたみ、`MaterialsModal` 登録資料のプロンプト注入、`Esc` ターン中断 |
-| **TUI** | `tests/test_tui_modals.py` | 全10種 `ModalScreen`（`MaterialsModal` 含む）の80×24表示・入力テキスト診断・無害化・`Ctrl+P` コマンドパレットの往復検証 |
+| **TUI** | `tests/test_tui_modals.py` | 全15種 `ModalScreen`（`ToolsModal`, `ProjectToolsTrustModal`, `ToolQuotaModal`, `SecretInputModal`, `MaterialsModal` 等）の80×24表示・TOFUオンボーディング・オンデマンド入力・クォータ追加許可・`Ctrl+P` コマンドパレットの往復検証 |
 | **CLI** | `tests/test_cli_main.py` | コードベースからの `prompt_toolkit` 完全撤去＆トップレベルUI非依存AST検査、`parse_args`、非TTY/不正パス/セキュリティ違反時のプリフライト検証、`GemioApp` 起動・終了コード伝播 |
 
 ---
@@ -266,3 +267,4 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 | 2026-11-23 | AI Agent | 運用中 | 作業エージェント連携型Web検索と `+WEB`/`-WEB` スイッチ（`#016`）の実装に伴い、単体テストモジュールの責務一覧を更新。 |
 | 2026-11-24 | AI Agent | 運用中 | 人間介在型 Web 検索支援（`#017`）の実装に伴い、テスト一覧表の `test_core_agent_search.py`・`test_app_controller_and_commands.py`・`test_tui_modals.py` 記述を更新。 |
 | 2026-11-24 | AI Agent | 運用中 | Web検索支援機能の全面廃止（`#018`）に伴い、テストモジュール一覧を11モジュール構成（`test_core_agent_search.py` 削除・入力診断を `test_core_context.py` へ統合）に更新。 |
+| 2026-11-25 | AI Agent | 運用中 | Tools ガバナンス基盤強化・外部拡張基盤（`#019`）に伴い、ツール追加ガイドおよびテストモジュール一覧の検証範囲を更新。 |
