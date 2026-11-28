@@ -604,3 +604,98 @@ async def test_compact_command_immediately_updates_header_and_token_modal(tmp_pa
             assert "2,500 tokens" in summary_text
             assert "快適・余裕あり" in summary_text
             assert "会話履歴要素数: 4 件" in summary_text
+
+
+async def test_composer_multiline_paste_undo_and_redo_without_crash(tmp_path):
+    """
+    PromptTextArea（SafeTextArea 継承）において:
+    1. 縦スクロールバーが表示される行数の複数行テキストをペーストした直後に Ctrl+Z で Undo しても
+       ValueError でクラッシュせず、高さ・カーソル・スクロール位置が初期状態へ戻ること
+    2. 続く Ctrl+Y (Redo) / Ctrl+Z (Undo) および F7->Backspace->Ctrl+Z->Ctrl+Y も正常動作すること
+    3. 長文の途中行（スクロール位置あり）へ複数行ペーストして Undo した際も、
+       スクロール位置がズレずに元の位置へ復元され、SelectionChanged が1回のみ発火すること
+    """
+    from gemio.tui.widgets import SafeTextArea
+
+    cfg = AppConfig(project_path=tmp_path)
+    with patch("gemio.core.client.genai.Client"):
+        ctrl = GemioController(cfg)
+        app = GemioApp(ctrl)
+
+        async with app.run_test(size=(80, 24)) as pilot:
+            editor = app.composer.editor
+            assert isinstance(editor, SafeTextArea)
+
+            # 1. 空の状態から10行ペースト -> スクロールバー表示 -> Ctrl+Z / Ctrl+Y / Ctrl+Z
+            pasted_10 = "\n".join(f"line{i}" for i in range(10))
+            await editor._on_paste(events.Paste(pasted_10))
+            await pilot.pause()
+            assert editor.document.line_count == 10
+            assert editor.show_vertical_scrollbar is True
+
+            await pilot.press("ctrl+z")
+            await pilot.pause()
+            assert editor.text == ""
+            assert editor.cursor_location == (0, 0)
+            assert editor.outer_size.height == 3
+            assert editor.scroll_y == 0
+            assert editor.show_vertical_scrollbar is False
+
+            await pilot.press("ctrl+y")
+            await pilot.pause()
+            assert editor.text == pasted_10
+            assert editor.document.line_count == 10
+
+            await pilot.press("ctrl+z")
+            await pilot.pause()
+            assert editor.text == ""
+
+            # 2. F7 -> Backspace (全選択消去) -> Ctrl+Z -> Ctrl+Y
+            await editor._on_paste(events.Paste(pasted_10))
+            await pilot.pause()
+            await pilot.press("f7")
+            await pilot.press("backspace")
+            await pilot.pause()
+            assert editor.text == ""
+
+            await pilot.press("ctrl+z")
+            await pilot.pause()
+            assert editor.text == pasted_10
+
+            await pilot.press("ctrl+y")
+            await pilot.pause()
+            assert editor.text == ""
+
+            # 3. 20行テキストの途中行(15行目, scroll_y=14)に10行ペースト -> Ctrl+Z でスクロール位置がズレないこと
+            editor.history.clear()
+            base_20 = "\n".join(f"L{i}" for i in range(20))
+            editor.insert(base_20)
+            await pilot.pause()
+            editor.move_cursor((15, 2))
+            await pilot.pause()
+            editor.scroll_to(0, 14, animate=False, force=True)
+            await pilot.pause()
+            assert editor.scroll_y == 14
+
+            editor.history.checkpoint()
+            await editor._on_paste(events.Paste("\n".join(f"P{i}" for i in range(10))))
+            await pilot.pause()
+            assert editor.document.line_count == 29
+
+            sel_events = []
+            orig_post = editor.post_message
+
+            def _spy_post(msg):
+                if isinstance(msg, TextArea.SelectionChanged):
+                    sel_events.append(msg.selection)
+                return orig_post(msg)
+
+            with patch.object(editor, "post_message", side_effect=_spy_post):
+                await pilot.press("ctrl+z")
+                await pilot.pause()
+
+            assert editor.text == base_20
+            assert editor.cursor_location == (15, 2)
+            assert editor.scroll_y == 14
+            assert len(sel_events) == 1
+            assert sel_events[0].end == (15, 2)

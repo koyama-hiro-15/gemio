@@ -10,6 +10,7 @@ from gemio.tui.widgets.composer import (
     PromptTextArea,
 )
 from gemio.tui.widgets.header import StatusHeader, format_compact_tokens
+from gemio.tui.widgets.text_area import SafeTextArea
 from gemio.tui.widgets.timeline import ChatTimeline
 from gemio.tui.widgets.turn import (
     ActivityGroup,
@@ -30,6 +31,7 @@ __all__ = [
     "MIN_COMPOSER_LINES",
     "PromptComposer",
     "PromptTextArea",
+    "SafeTextArea",
     "StatusHeader",
     "TurnWidget",
     "UserMessageCard",

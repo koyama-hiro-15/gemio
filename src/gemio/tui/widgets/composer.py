@@ -12,6 +12,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Static, TextArea
 
 from gemio.tui.messages import CancelTurnRequested, PromptSubmitted
+from gemio.tui.widgets.text_area import SafeTextArea
 
 _SPINNER_FRAMES = ("|", "/", "-", "\\")
 _IDLE_GUIDE_TEXT = (
@@ -111,7 +112,7 @@ class ActivityBar(Widget):
             self.post_message(CancelTurnRequested())
 
 
-class PromptTextArea(TextArea):
+class PromptTextArea(SafeTextArea):
     """
     Ctrl+J 送信、Enter 改行、および自動高さ伸縮を備えたクロスプラットフォーム対応入力エディタ。
     """

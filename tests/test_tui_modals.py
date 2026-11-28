@@ -758,3 +758,61 @@ async def test_tui_onboarding_tofu_secret_quota_and_tools_modal_workflow(tmp_pat
                 await pilot.click("#btn-close")
                 await pilot.pause()
                 assert not isinstance(app.screen, ToolsModal)
+
+
+async def test_materials_modal_multiline_paste_undo_and_redo_without_crash(tmp_path):
+    """
+    MaterialsModal の本文欄 (#mat-add-content) でも SafeTextArea が使用されており、
+    スクロールバーが表示される行数の複数行テキストをペーストした後に Ctrl+Z / Ctrl+Y を行っても
+    クラッシュせず正常に復元されること
+    """
+    from textual import events
+    from textual.widgets import TabbedContent, TextArea
+
+    from gemio.tui.widgets import SafeTextArea
+
+    cfg = AppConfig(project_path=tmp_path)
+    with patch("gemio.core.client.genai.Client"):
+        ctrl = GemioController(cfg)
+        app = GemioApp(ctrl)
+
+        async with app.run_test(size=(100, 32)) as pilot:
+            mat_modal = MaterialsModal(
+                list_callback=ctrl.list_materials,
+                add_callback=ctrl.add_user_material,
+                remove_callback=ctrl.remove_material,
+                clear_callback=ctrl.clear_materials,
+            )
+            app.push_screen(mat_modal)
+            await pilot.pause()
+            mat_modal.query_one("#materials-tabs", TabbedContent).active = "tab-mat-add"
+            await pilot.pause()
+
+            ta = mat_modal.query_one("#mat-add-content", TextArea)
+            assert isinstance(ta, SafeTextArea)
+            ta.focus()
+            await pilot.pause()
+
+            pasted = "\n".join(f"material line {i}" for i in range(20))
+            await ta._on_paste(events.Paste(pasted))
+            await pilot.pause()
+            assert ta.document.line_count == 20
+            assert ta.show_vertical_scrollbar is True
+
+            await pilot.press("ctrl+z")
+            await pilot.pause()
+            assert ta.text == ""
+            assert ta.cursor_location == (0, 0)
+            assert ta.show_vertical_scrollbar is False
+
+            await pilot.press("ctrl+y")
+            await pilot.pause()
+            assert ta.text == pasted
+            assert ta.document.line_count == 20
+
+            await pilot.press("ctrl+z")
+            await pilot.pause()
+            assert ta.text == ""
+
+            mat_modal.dismiss(False)
+            await pilot.pause()

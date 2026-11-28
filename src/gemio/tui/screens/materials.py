@@ -24,6 +24,7 @@ from gemio.core.context.materials import (
     diagnose_user_pasted_text,
     sanitize_pasted_text,
 )
+from gemio.tui.widgets.text_area import SafeTextArea
 
 
 class MaterialsModal(ModalScreen[bool]):
@@ -92,7 +93,7 @@ class MaterialsModal(ModalScreen[bool]):
                         placeholder="資料タイトル（例: API仕様メモ）",
                         id="mat-add-title",
                     )
-                    yield TextArea(
+                    yield SafeTextArea(
                         "",
                         soft_wrap=True,
                         tab_behavior="focus",
