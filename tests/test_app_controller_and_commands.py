@@ -7,7 +7,6 @@ from google.genai import types
 import pytest
 
 from gemio.app import (
-    APP_MATERIALS_GUIDANCE_INSTRUCTION,
     AppConfig,
     AppStartupError,
     ChatPromptInput,
@@ -264,10 +263,10 @@ def test_controller_materials_management_and_secret_blocking(tmp_path):
         assert ctrl.get_snapshot().active_skills == ()
 
 
-def test_controller_has_no_web_search_tools_and_includes_materials_guidance(tmp_path):
+def test_controller_has_no_builtin_web_search_tools_and_includes_external_info_rule(tmp_path):
     """
-    GemioController に Web検索・外部検索支援ツールが一切登録されておらず、
-    システムプロンプトに作業前提資料（/materials）案内が含まれていること
+    GemioController 本体に Web検索・外部検索支援ツールが組み込まれておらず、
+    システムプロンプトに外部情報推測禁止ルールが含まれていること
     """
     cfg = AppConfig(project_path=tmp_path, dynamic_tools=True)
     with patch("gemio.core.client.genai.Client"):
@@ -277,7 +276,7 @@ def test_controller_has_no_web_search_tools_and_includes_materials_guidance(tmp_
         tool_names = [f.__name__ for f in ctrl.chat_agent.tools]
         assert "request_user_search" not in tool_names
         assert "web_search" not in tool_names
-        assert APP_MATERIALS_GUIDANCE_INSTRUCTION.strip() in ctrl.chat_agent.instruction
+        assert "【外部情報および不確実な事実に関するルール】" in ctrl.chat_agent.instruction
 
 
 def test_safe_turn_cancellation_preserves_role_integrity_and_kills_subprocess(tmp_path):

@@ -1,6 +1,5 @@
 from gemio.app import (
     APP_DEFAULT_MAX_ITERATIONS,
-    APP_MATERIALS_GUIDANCE_INSTRUCTION,
     AppConfig,
     AppStartupError,
     GemioController,
@@ -122,7 +121,6 @@ __version__ = "0.3.0"
 __all__ = [
     "__version__",
     "APP_DEFAULT_MAX_ITERATIONS",
-    "APP_MATERIALS_GUIDANCE_INSTRUCTION",
     "AppConfig",
     "AppStartupError",
     "GemioController",

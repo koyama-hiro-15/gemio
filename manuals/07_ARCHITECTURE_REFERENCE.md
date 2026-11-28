@@ -200,7 +200,6 @@ gemio/
 │   │   ├── callbacks.py                 # InteractionHandler プロトコル (承認/質問/上限/シークレット/クォータ)
 │   │   ├── commands.py                  # parse_slash_command & 構造化コマンド群 (/tools, /materials 等)
 │   │   ├── secrets.py                   # SecretStore (メモリ保持), TrustedProjectToolsStore (TOFU)
-│   │   ├── prompts.py                   # APP_MATERIALS_GUIDANCE_INSTRUCTION
 │   │   └── controller.py                # GemioController (全コンポーネント結線・ガバナンス統括・中断制御)
 │   ├── tui/                             # 【Textual UI層】
 │   │   ├── __init__.py
@@ -245,7 +244,7 @@ gemio/
 | **Project** | `project/base.py` | `Project`, `summarize_text_for_display` | パス境界・機密保護、ファイル操作・BFS探索ツール、3段階承認、共有サーキットブレーカー、`ask_user` |
 | **Project** | `project/developer.py` | `DeveloperProject`, `SandboxSecurityError`, `scrub_environment` | コンテナ判定、脱獄構成ブロック、環境変数スクラブ、`/sandbox` 診断、`run_sandbox_command` |
 | **App** | `app/config.py`, `state.py` | `AppConfig`, `SessionSnapshot` | 起動設定正規化、パス検証、UI非依存の不変状態スナップショット |
-| **App** | `app/commands.py`, `prompts.py` | `parse_slash_command`, `APP_MATERIALS_GUIDANCE_INSTRUCTION` | 全スラッシュコマンドの構造化パース（`/tools`, `/materials` 等）、外部情報未取得時案内ルール |
+| **App** | `app/commands.py` | `parse_slash_command`, `ToolsCommand`, `MaterialsCommand` 等 | 全スラッシュコマンドの構造化パース（`/tools`, `/materials` 等） |
 | **App** | `app/secrets.py` | `SecretStore`, `TrustedProjectToolsStore` | メモリ内シークレット保持、プロジェクトツールの TOFU ハッシュ永続記録・検証 |
 | **App** | `app/controller.py`, `callbacks.py` | `GemioController`, `InteractionHandler` | コンポーネント結線、拡張ツールガバナンス（TOFU・シークレット・クォータ・ON/OFF）、ターン中断 |
 | **TUI** | `tui/app.py`, `bridge.py` | `GemioApp`, `ThreadModalBridge` | Textual メインアプリ、Worker管理、ワーカースレッド⇄ModalScreen間の同期確認ブリッジ |
@@ -316,7 +315,7 @@ gemio/
 
 * **`SystemPromptComposer` の合成順序（レイヤー責務分離）**:
   1. `base_instruction`（`DEFAULT_SYSTEM_INSTRUCTION`：上位層非依存の汎用基本原則・外部情報の推測禁止・作業前提資料ルール）
-  2. `extra_sections`（任意の固定文字列または `Callable[[], str]`。`GemioController` では `project.get_system_instruction()` と `APP_MATERIALS_GUIDANCE_INSTRUCTION` を注入）
+  2. `extra_sections`（任意の固定文字列または `Callable[[], str]`。`GemioController` では `project.get_system_instruction()` を注入）
   3. `tool_provider.get_tool_instructions()`（有効かつアクティブな `Toolset.system_instruction` を自動合成）
   4. `tool_provider.get_catalog_prompt()`（`DynamicToolsetProvider` 使用時のみ動的ツールカタログを出力）
   5. `skill_manager.build_catalog_prompt()`（登録スキルが1件以上ある場合のみ一覧を出力）
@@ -490,7 +489,7 @@ PromptSubmitted ➔ GemioApp._start_chat_worker()
 `src/gemio/__init__.py` は、`tui` や `cli` をインポートせず、外部のPythonアプリケーションや自動化スクリプトから軽量にインポートできるよう設計されています。
 
 * **パッケージメタ情報**: `__version__` (`"0.3.0"`)
-* **アプリケーション制御 (`app`)**: `AppConfig`, `AppStartupError`, `GemioController`, `InteractionHandler`, `SessionSnapshot`, `SecretStore`, `TrustedProjectToolsStore`, `TrustStatus`, `ToolsCommand`, `get_default_trust_store_path`, `parse_slash_command`, `validate_project_dir`, `APP_DEFAULT_MAX_ITERATIONS`, `APP_MATERIALS_GUIDANCE_INSTRUCTION`
+* **アプリケーション制御 (`app`)**: `AppConfig`, `AppStartupError`, `GemioController`, `InteractionHandler`, `SessionSnapshot`, `SecretStore`, `TrustedProjectToolsStore`, `TrustStatus`, `ToolsCommand`, `get_default_trust_store_path`, `parse_slash_command`, `validate_project_dir`, `APP_DEFAULT_MAX_ITERATIONS`
 * **エージェント・通信**: `GenAIClient`, `TokenUsageTracker`, `ChatAgent`, `ChatTurnResult`
 * **コンテキスト & セッション・入力診断**: `ChatSession`, `ChatHistory`, `ChatTurn`, `MaterialStore`, `ReferenceMaterial`, `MaterialKind`, `ContextCompactor`, `CompactionResult`, `compute_sha256`, `DIAGNOSIS_CAUTION_CHARS`, `DIAGNOSIS_WARNING_CHARS`, `SizeLevel`, `InputTextDiagnosis`, `diagnose_user_pasted_text`, `sanitize_pasted_text`
 * **プロンプト & モデル設定**: `SystemPromptComposer`, `DEFAULT_SYSTEM_INSTRUCTION`, `DEFAULT_COMPACTION_INSTRUCTION`, `PROJECT_SYSTEM_INSTRUCTION`, `DEVELOPER_PROJECT_INSTRUCTION`, `DEFAULT_AI_MODEL_NAME`, `MIN_SUPPORTED_GEMINI_MAJOR`, `EXCLUDED_MODEL_KEYWORDS`, `MODEL_PRESETS`, `MODEL_ALIASES`, `ModelInfo`, `extract_model_version`, `normalize_model_id`, `resolve_model_name`, `is_text_generation_model`, `is_thinking_supported`, `model_info_from_sdk`, `get_fallback_model_catalog`, `sort_model_catalog`, `AgentLogCategory`

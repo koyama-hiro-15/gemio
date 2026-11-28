@@ -14,7 +14,6 @@ from typing import Any, Callable
 
 from gemio.app.callbacks import InteractionHandler
 from gemio.app.config import AppConfig
-from gemio.app.prompts import APP_MATERIALS_GUIDANCE_INSTRUCTION
 from gemio.app.secrets import SecretStore, TrustStatus, TrustedProjectToolsStore
 from gemio.app.state import SessionSnapshot
 from gemio.core.agent import ChatAgent, ChatTurnResult
@@ -262,7 +261,6 @@ class GemioController:
             skill_manager=self.skill_manager,
             extra_sections=[
                 self.project.get_system_instruction(),
-                APP_MATERIALS_GUIDANCE_INSTRUCTION,
             ],
         )
 

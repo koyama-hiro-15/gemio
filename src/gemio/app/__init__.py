@@ -30,7 +30,6 @@ from gemio.app.config import (
     validate_project_dir,
 )
 from gemio.app.controller import GemioController
-from gemio.app.prompts import APP_MATERIALS_GUIDANCE_INSTRUCTION
 from gemio.app.secrets import (
     SecretStore,
     TrustStatus,
@@ -44,7 +43,6 @@ from gemio.app.state import (
 
 __all__ = [
     "APP_DEFAULT_MAX_ITERATIONS",
-    "APP_MATERIALS_GUIDANCE_INSTRUCTION",
     "AppConfig",
     "AppStartupError",
     "ChatPromptInput",

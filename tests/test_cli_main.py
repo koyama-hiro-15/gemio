@@ -6,7 +6,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from gemio.app import APP_MATERIALS_GUIDANCE_INSTRUCTION
 from gemio.cli import (
     check_tty_available,
     create_controller_from_args,
@@ -180,10 +179,9 @@ def test_cli_runs_gemio_app_propagates_exit_code_and_closes_controller(tmp_path)
         assert exc_info.value.code == 1
 
 
-def test_controller_from_args_composes_three_layer_system_instructions(tmp_path):
+def test_controller_from_args_composes_system_instructions(tmp_path):
     """
-    create_controller_from_args が core 基本指示・Project/DeveloperProject 指示・
-    アプリ層の作業前提資料案内指示を適切に合成すること
+    create_controller_from_args が core 基本指示と Project/DeveloperProject 指示を適切に合成すること
     """
     with patch("gemio.core.client.genai.Client"):
         ctrl_std = create_controller_from_args(parse_args([str(tmp_path)]))
@@ -191,7 +189,6 @@ def test_controller_from_args_composes_three_layer_system_instructions(tmp_path)
         std_inst = ctrl_std.chat_agent.instruction
         assert "【外部情報および不確実な事実に関するルール】" in std_inst
         assert "【ユーザーへの確認・質問（ask_userツール）に関するルール】" in std_inst
-        assert APP_MATERIALS_GUIDANCE_INSTRUCTION.strip() in std_inst
         assert "run_sandbox_command" not in std_inst
         ctrl_std.close()
 
@@ -204,6 +201,6 @@ def test_controller_from_args_composes_three_layer_system_instructions(tmp_path)
         )
         assert ctrl_dev.chat_agent is not None
         dev_inst = ctrl_dev.chat_agent.instruction
+        assert "【外部情報および不確実な事実に関するルール】" in dev_inst
         assert "run_sandbox_command" in dev_inst
-        assert APP_MATERIALS_GUIDANCE_INSTRUCTION.strip() in dev_inst
         ctrl_dev.close()
