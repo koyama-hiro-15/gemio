@@ -10,15 +10,36 @@
 
 ## [Unreleased]
 
+---
+
+## [0.4.0] - 2026-11-29
+
+内蔵 Web 検索機能の廃止（`#017` / `#018`）に伴う対話設計の整理に加え、**作業前提資料管理（`/materials`）**、**Tools ガバナンス基盤強化・外部拡張基盤（`/tools`・`~/.gemio/`・TOFU 信頼検証・オンデマンドシークレット・クォータ制御）**、およびコア非依存の **Tavily Web検索・本文抽出 外部拡張ツールリファレンス（`examples/tools/tavily_search.py`）** を追加しました。
+
 ### Added（追加）
 - **作業前提資料管理コマンド (`/materials`) と専用モーダル (`MaterialsModal`)**:
   - セッション内で保持している「作業前提資料（`MaterialStore`）」の一覧閲覧・プレビュー・手動追加・個別削除・全クリアを行う **`/materials [clear | rm <id>]`**（`/mat`）コマンドおよび `MaterialsModal`（`TokenUsageModal` からの遷移ボタン付き）を追加しました。
   - 手動登録時のリアルタイム**入力テキスト診断**（APIキー/秘密鍵等の機密情報ブロック、ローカルパス注意喚起、不可視文字・制御トークンのワンクリック無害化、IPI疑い/サイズ警告）を備えています。
+- **Tools ガバナンス基盤強化と外部拡張管理 (`/tools`, `#019`)**:
+  - 拡張ツール向けの 4 段階承認ポリシー（`ApprovalRequirement`：`READ_ONLY` / `LOCAL_WRITE` / `DESTRUCTIVE` / `EXTERNAL_EGRESS`）、3段階承認モード連動、クォータ制御（ターン・セッション回数上限と超過時の `ToolQuotaModal` 追加許可）、実行コンテキスト（`ToolRuntimeContext`：`Esc` キャンセル・逐次ログ・スコープ限定シークレット取得）、および非信頼出力境界ラッピング（Spotlighting）を実装しました。
+  - ユーザー共通領域 **`~/.gemio/tools/*.py`** および **`~/.gemio/skills/*/SKILL.md`** からの読み込みに対応し、プロジェクト固有ツール（`.gemio/tools/*.py`）に対しては実行前にコードと SHA-256 ハッシュを確認する **TOFU 信頼検証（`ProjectToolsTrustModal`）** を導入しました。
+  - 拡張ツール向けのオンデマンド・マスク API キー入力（`SecretInputModal` / `SecretStore`：メモリ保持のみ・子プロセス非公開）、および登録済みツールセットの有効/無効切替・クォータ設定・APIキー設定を行う **`/tools [enable <名> | disable <名>]`**（`/tool`）コマンドと `ToolsModal` を追加しました。
+- **Tavily Web検索・ページ本文抽出 外部拡張リファレンス (`examples/tools/tavily_search.py`, `#020`)**:
+  - Python 標準ライブラリのみで動作する `tavily_search`（`POST /search`）および `tavily_extract`（`POST /extract`）外部拡張ツールセット（`tavily_web_search`）と導入ガイド（`examples/tools/README.md`）を追加しました。
+  - `EXTERNAL_EGRESS` 全文承認、送信前機密/SSRF検証、HTTP リダイレクト全面禁止、2MB上限、セッション内 LRU キャッシュ（最大 50 件）を備えています。
+
+### Changed（変更）
+- **統一サーキットブレーカーによる `Project` と拡張ツールの連携強化**:
+  - 承認拒否後の無断強行を遮断する `CircuitBreaker` を `Project` 操作と拡張ツールの双方で共有統合し、ツール種別を跨いだ相互遮断と `ask_user` による解除を一元化しました。
+- **入力テキスト診断の機密検知パターン拡充**:
+  - `diagnose_user_pasted_text()` の機密ルールに Tavily API キー形式（`tvly-...`）を追加しました。
 
 ### Removed（削除）
 - **Web検索およびWeb検索支援機能の全面廃止 (`#017` / `#018`)**:
-  - 利用規約適合性および実用面・操作負担の検証結果に基づき、すべてのWeb検索・Web検索支援機能を廃止しました。
+  - 利用規約適合性および実用面・操作負担の検証結果に基づき、本体内蔵のすべてのWeb検索・Web検索支援機能を廃止しました。
   - 旧 Google Search Grounding 関連（`SearchAgent`、`SearchResult`、`/search`・`/s` コマンド、`SearchTurnWidget`、`MaterialKind.WEB_SEARCH`）および人間介在型Web検索支援関連（`request_user_search` ツール、`UserSearchModal`、`+WEB` / `-WEB` スイッチ、`/web` コマンド、`--no-web-search` CLIオプション、`core/search.py`）を削除しました。
+- **不要となった `src/gemio/app/prompts.py`（`APP_MATERIALS_GUIDANCE_INSTRUCTION`）の廃止**:
+  - ツール定義有無の自律判断および `gemio.core` 標準ルールへの一本化に伴い、`src/gemio/app/prompts.py` を削除しました。
 
 ---
 
@@ -129,6 +150,7 @@ Gemio の初回プロトタイプ版（Apache License 2.0）をオープンソ�
 - **ドキュメント & テストスイート**:
   - エンドユーザー向けおよびコントリビューター向けマニュアル一式（[`manuals/01`〜`09`](./manuals/README.md)）、標準サンドボックス構成（`Dockerfile`, `compose.yaml`）、およびオフライン実行可能な単体テストスイートを同梱。
 
+[0.4.0]: https://github.com/koyama-hiro-15/gemio/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/koyama-hiro-15/gemio/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/koyama-hiro-15/gemio/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/koyama-hiro-15/gemio/compare/v0.1.0...v0.1.1

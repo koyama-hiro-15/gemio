@@ -1,7 +1,7 @@
 # 🏗️ Gemio アーキテクチャ & 内部仕様リファレンスマニュアル
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年11月28日  
+**最終更新日:** 2026年11月29日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 全パッケージ (`src/gemio/core/`, `src/gemio/project/`, `src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/__init__.py`)  
 
@@ -489,7 +489,7 @@ PromptSubmitted ➔ GemioApp._start_chat_worker()
 ### 7.1 `gemio` トップレベル公開シンボル一覧
 `src/gemio/__init__.py` は、`tui` や `cli` をインポートせず、外部のPythonアプリケーションや自動化スクリプトから軽量にインポートできるよう設計されています。
 
-* **パッケージメタ情報**: `__version__` (`"0.3.0"`)
+* **パッケージメタ情報**: `__version__` (`"0.4.0"`)
 * **アプリケーション制御 (`app`)**: `AppConfig`, `AppStartupError`, `GemioController`, `InteractionHandler`, `SessionSnapshot`, `SecretStore`, `TrustedProjectToolsStore`, `TrustStatus`, `ToolsCommand`, `get_default_trust_store_path`, `parse_slash_command`, `validate_project_dir`, `APP_DEFAULT_MAX_ITERATIONS`
 * **エージェント・通信**: `GenAIClient`, `TokenUsageTracker`, `ChatAgent`, `ChatTurnResult`
 * **コンテキスト & セッション・入力診断**: `ChatSession`, `ChatHistory`, `ChatTurn`, `MaterialStore`, `ReferenceMaterial`, `MaterialKind`, `ContextCompactor`, `CompactionResult`, `compute_sha256`, `DIAGNOSIS_CAUTION_CHARS`, `DIAGNOSIS_WARNING_CHARS`, `SizeLevel`, `InputTextDiagnosis`, `diagnose_user_pasted_text`, `sanitize_pasted_text`
@@ -575,3 +575,4 @@ finally:
 | 2026-11-24 | AI Agent | 運用中 | Web検索・Web検索支援機能の全面廃止（`#018`：`core/search.py` 廃止と入力テキスト診断の `core/context/materials.py` 統合、`UserSearchModal`/`+WEB`/`-WEB`/`/web` 撤去、`/materials` 手動専用化、公開API整理）を反映。 |
 | 2026-11-25 | AI Agent | 運用中 | Tools ガバナンス基盤強化・外部拡張基盤（`#019`：`ToolPolicy`, `ToolRuntimeContext`, `CircuitBreaker`, `ToolQuotaManager`, `ToolExecutionGuard`, `~/.gemio/` グローバルロード, TOFU 検証 `TrustedProjectToolsStore`, `SecretStore`, `/tools` コマンド & `ToolsModal` 等全15種モーダル構成）を反映。 |
 | 2026-11-28 | AI Agent | 運用中 | `#020` 実装に伴い、`app/prompts.py`（`APP_MATERIALS_GUIDANCE_INSTRUCTION`）の撤去、`examples/tools/` リファレンス構成、および全12テストモジュール構成を反映。 |
+| 2026-11-29 | AI Agent | 運用中 | マイナーバージョン更新（`v0.4.0`）に伴い、公開パッケージメタ情報（`__version__`）を `"0.4.0"` に同期。 |

@@ -4,10 +4,10 @@
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-green.svg)](./LICENSE)
-[![Status: Prototype](https://img.shields.io/badge/status-Prototype_(v0.3.0)-orange.svg)](#)
+[![Status: Prototype](https://img.shields.io/badge/status-Prototype_(v0.4.0)-orange.svg)](#)
 
 > ⚠️ **【現在のステータス：プロトタイプ版（Prototype）】**  
-> 本プロジェクトは現在開発途上の**プロトタイプ版**（v0.3.0）です。\
+> 本プロジェクトは現在開発途上の**プロトタイプ版**（v0.4.0）です。\
 > 未発覚のバグや動作未検証の機能が含まれている場合があります。\
 > 予告なくアーキテクチャやインターフェース、コマンド仕様が変更される場合があります。
 
@@ -60,6 +60,13 @@ Gemioは、「**日常作業は安全性重視の基本モード**」「**コー
 * **サーバーエラー自動回復とトークン管理**:
   * Gemini APIの混雑（503）やレート制限（429）発生時は指数バックオフで自動リトライし、万一中断してもツール実行結果と対話ロールの整合性を維持します。
   * `/tokens` によるコンテキスト量・累積トークン消費量の可視化と、`/clear` による即時セッションリセットに対応しています。
+
+### 🧩 ⑤ 柔軟な外部拡張基盤（Skills & Tools）とガバナンス保護
+* **グローバル＆プロジェクト単位の拡張**:
+  * プロジェクト固有の拡張（`.gemio/{skills,tools}/`）だけでなく、全プロジェクト共通のユーザー領域（`~/.gemio/{skills,tools}/`）への拡張配置に対応しています。
+* **多層ガバナンスと TOFU 信頼検証 (`/tools`)**:
+  * プロジェクト配下の拡張ツール（`.gemio/tools/*.py`）にはコード読み込み前の **TOFU 信頼確認モーダル** を強制し、オンデマンドのマスクAPIキー管理（メモリ保持のみ）、実行回数クォータ制御、および `/tools` 管理モーダルを備えています。
+  * コア非依存の外部拡張リファレンスとして、標準ライブラリのみで動作する Tavily Web検索・ページ本文抽出ツール（[`examples/tools/tavily_search.py`](./examples/tools/README.md)）を同梱しています。
 
 ---
 
@@ -159,6 +166,7 @@ docker compose down
 | :--- | :--- |
 | `/help` (`/h`) | キー操作・コマンド一覧・安全仕様のタブ切り替え式ヘルプモーダルを表示 |
 | `/model [名前]` | 使用するGeminiモデルを選択モーダルまたは直接指定で切り替え（例: `/model`, `/model lite`） |
+| `/tools` (`/tool`) | 登録済みツールセットの有効/無効切替・APIキー設定・回数上限の管理モーダルを表示 |
 | `/materials` (`/mat`) | 作業前提資料の一覧閲覧・手動追加・削除・クリアを行う管理モーダルを表示 |
 | `/edit [on\|off]` | **エディットモード**（作成・編集は自動承認、削除・コマンドは都度確認）の切り替え |
 | `/trust [on\|off]` | **トラストモード**（事前同意の上で変更・コマンド実行を自動承認）の切り替え |
@@ -190,9 +198,12 @@ docker compose down
     8. 🛠️ **[08_CONTRIBUTING_GUIDE.md](./manuals/08_CONTRIBUTING_GUIDE.md)** — コントリビューション & 拡張開発ガイド（機能追加レシピ・単体テスト・運用規約）
     9. 📝 **[09_MANUAL_TEST_GUIDELINE.md](./manuals/09_MANUAL_TEST_GUIDELINE.md)** — 手動テストガイドライン（`git worktree` を使った安全な検証手順）
 
+### 拡張ツールリファレンス（[`examples/tools/`](./examples/tools/)）
+* 🧩 **[`examples/tools/README.md`](./examples/tools/README.md)**: コア非依存の外部拡張ツール導入ガイド（Tavily Web検索・本文抽出ツール `tavily_search.py` 等）
+
 ### 内部設計書・アーキテクチャ資料（[`docs/`](./docs/)）
 * 🗂️ **[`docs/README.md`](./docs/README.md)**: 設計書・技術ドキュメント一覧インデックス（ステータス・レイヤー別逆引き）
-* **[`docs/design/`](./docs/design/)**: 各機能・リファクタリングの設計書（`001_`〜`018_` 連番管理）
+* **[`docs/design/`](./docs/design/)**: 各機能・リファクタリングの設計書（`001_`〜`020_` 連番管理）
 * **[`docs/tech_docs/`](./docs/tech_docs/)**: 技術調査資料・セキュリティ責任分界点マトリクス
 * **[`docs/PROJECT_SUMMARY.md`](./docs/PROJECT_SUMMARY.md)**: プロジェクト改修作業の要約・開発履歴サマリー
 
@@ -210,7 +221,7 @@ pytest
 ## 7. 🤝 開発状況・コントリビューション・運営方針
 
 ### プロトタイプ版の公開とフィードバックの歓迎
-Gemioは2026年11月16日に**プロトタイプ版**（初版 `v0.1.0`、現在 `v0.3.0`）としてオープンソース公開しました。より堅牢で実用的なエージェントへと育てていくため、セキュリティやAIエージェント設計に関心のあるエンジニアの方からの**コードレビュー、ご自身のAPIキー（BYOK）を用いたテスト・動作確認、バグ報告**を歓迎いたします。
+Gemioは2026年11月16日に**プロトタイプ版**（初版 `v0.1.0`、現在 `v0.4.0`）としてオープンソース公開しました。より堅牢で実用的なエージェントへと育てていくため、セキュリティやAIエージェント設計に関心のあるエンジニアの方からの**コードレビュー、ご自身のAPIキー（BYOK）を用いたテスト・動作確認、バグ報告**を歓迎いたします。
 
 ### 運営スタンスに関するお願い（免責事項）
 * 本プロジェクトは個人主導で開発しており、**個人のペースで無理なく開発・メンテナンスを行う方針**をとっています。
@@ -224,8 +235,24 @@ Gemioの継続的な開発および動作検証には、LLMのAPI利用料（ト
 
 ---
 
-## 9. 📄 ライセンス（License）
+## 9. 📄 ライセンス・クレジット（License & Credits）
 
 本プロジェクトは **[Apache License 2.0](./LICENSE)** のもとで公開されています。
 
 ソフトウェアは「現状有姿（AS IS）」で提供され、明示または黙示を問わずいかなる保証も伴いません。本ソフトウェアの使用によって生じたいかなる損害についても、作者およびコントリビューターは一切の責任を負いません。利用にあたっては、必ずバックアップやGitによるバージョン管理を行った上でご自身の責任においてご使用ください。
+
+### 使用ライブラリ・クレジット（Third-Party Libraries）
+Gemio の開発および実行にあたって、以下の優れたオープンソースライブラリを利用しています。各ライブラリの著作権およびライセンスは、それぞれの開発元・コントリビューターに帰属します。
+
+#### ランタイム依存ライブラリ（`pyproject.toml`）
+| ライブラリ | 用途 | 開発元 / 著作権者 | ライセンス | リンク |
+| :--- | :--- | :--- | :--- | :--- |
+| **`google-genai`** | Google Gemini API Python SDK | Google LLC | Apache License 2.0 | [googleapis/python-genai](https://github.com/googleapis/python-genai) |
+| **`textual`** | フルスクリーン TUI フレームワーク | Will McGugan (Textualize) | MIT License | [Textualize/textual](https://github.com/Textualize/textual) |
+| **`rich`** | ターミナル整形・Markdown 描画 | Will McGugan (Textualize) | MIT License | [Textualize/rich](https://github.com/Textualize/rich) |
+
+#### 開発・テスト依存ライブラリ（`dev`）
+| ライブラリ | 用途 | 開発元 / 著作権者 | ライセンス | リンク |
+| :--- | :--- | :--- | :--- | :--- |
+| **`pytest`** | 単体テストフレームワーク | Holger Krekel and others (`pytest-dev`) | MIT License | [pytest-dev/pytest](https://github.com/pytest-dev/pytest) |
+| **`pytest-asyncio`** | 非同期テスト実行サポート | Tin Tvrtković (`pytest-dev`) | Apache License 2.0 | [pytest-dev/pytest-asyncio](https://github.com/pytest-dev/pytest-asyncio) |

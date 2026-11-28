@@ -485,3 +485,9 @@
     - 不要となった `APP_MATERIALS_GUIDANCE_INSTRUCTION` および `src/gemio/app/prompts.py` を廃止・削除。
   - **検証およびドキュメント同期 (`tests/`, `manuals/`, `docs/`)**:
     - `tests/test_example_tavily_tools.py` 等を拡充し、全12テストモジュール・133件の単体・統合・ヘッドレス TUI テスト合格を確認。設計書 `#020`、`docs/README.md`、および `manuals/06`, `07`, `08` を最新仕様へ同期。
+- **2026年11月29日**: マイナーバージョン更新（**`v0.4.0`**）および使用ライブラリのクレジット記載
+  - **バージョン番号更新 (`v0.3.0` ➔ `v0.4.0`)**:
+    - `#017`〜`#020` における内蔵 Web 検索機能の廃止、`/materials` 管理・入力診断、Tools ガバナンス＆外部拡張基盤（`/tools`, `~/.gemio/`, TOFU 信頼検証, オンデマンドシークレット, クォータ制御）、および Tavily 外部拡張ツールリファレンス（`examples/tools/tavily_search.py`）の追加を反映し、`pyproject.toml`、`src/gemio/__init__.py`、`tests/test_core_tools_and_prompts.py`、`CHANGELOG.md`、`README.md`、`manuals/07_ARCHITECTURE_REFERENCE.md` を **`0.4.0`** へ同期更新。
+  - **`CHANGELOG.md` および `README.md` の整備とクレジット追加**:
+    - `CHANGELOG.md` に `v0.4.0`（2026-11-29）の変更履歴と比較リンクを整理・確定。
+    - `README.md` へ外部拡張基盤・`/tools` コマンド・`examples/tools/`・`docs/design/ 001_〜020_` の案内を反映し、第9章「ライセンス・クレジット」にランタイム直接依存（`google-genai`, `textual`, `rich`）および開発・テスト依存（`pytest`, `pytest-asyncio`）のクレジット一覧を追記。
