@@ -4,6 +4,7 @@ Dockerfile
 compose.yaml
 .gitignore
 .devcontainer
+.gemio
 
 # Git・仮想環境・ビルドキャッシュ・個人作業領域
 .git
