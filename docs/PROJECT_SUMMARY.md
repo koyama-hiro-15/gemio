@@ -476,3 +476,12 @@
     - `ThreadModalBridge`・`GemioApp` へオンボーディング TOFU モーダル（`ProjectToolsTrustModal`）、オンデマンド・マスク入力（`SecretInputModal`）、回数上限確認（`ToolQuotaModal`）、および `/tools` 管理画面（`ToolsModal`, `ToolQuotaEditModal`）を統合。
   - **検証およびドキュメント同期 (`tests/`, `manuals/`, `docs/`)**:
     - 単体・結合・ヘッドレス TUI テストを拡充して全97件合格を確認し、設計書 `#019`、`docs/README.md`、および `manuals/01`, `02`, `06`, `07`, `08`, `09` を最新仕様へ同期（`examples/tools/` への個別 API サンプルは公式仕様資料提供後の別タスクとして切り出し）。
+- **2026年11月28日**: Tavily Web検索・ページ本文抽出 外部拡張ツールの実装および本体整合整理（設計書 `#020` / `v0.3.0`）
+  - **Tavily 外部拡張ツールリファレンス (`examples/tools/tavily_search.py`, `examples/tools/README.md`)**:
+    - 外部パッケージ非依存の標準ライブラリ（`urllib.request`）ベースで `tavily_search`（`POST /search`）および `tavily_extract`（`POST /extract`）を実装し、`Toolset`（`tavily_web_search`, `required_secrets=("TAVILY_API_KEY",)`）として公開。
+    - 多層防御として、送信前静的検証（`tvly-` 等機密トークン・ローカルパス・長文/改行・SSRF対象ホスト/IP直指定ブロック）、`EXTERNAL_EGRESS` 全モード全文承認、`HTTPRedirectHandler` オーバーライドによるリダイレクト全面禁止、2MBレスポンス上限、`ctx.check_cancelled()` 連携、ログ/エラーからのキーマスク、`[TAG_REMOVED]` による境界タグ無害化置換、セッション内 LRU キャッシュ（最大50件）、およびクォータ上限（1ターン5回 / 1セッション30回）を組み込み。
+  - **本体側整理 (`src/gemio/core/context/materials.py`, `src/gemio/app/`)**:
+    - `materials.py` の `_SECRET_RULES` へ Tavily API キー形式（`tvly-...`）を追加。
+    - 不要となった `APP_MATERIALS_GUIDANCE_INSTRUCTION` および `src/gemio/app/prompts.py` を廃止・削除。
+  - **検証およびドキュメント同期 (`tests/`, `manuals/`, `docs/`)**:
+    - `tests/test_example_tavily_tools.py` 等を拡充し、全12テストモジュール・133件の単体・統合・ヘッドレス TUI テスト合格を確認。設計書 `#020`、`docs/README.md`、および `manuals/06`, `07`, `08` を最新仕様へ同期。

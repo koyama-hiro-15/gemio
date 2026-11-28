@@ -2,7 +2,7 @@
 
 **作成日:** 2026年11月28日  
 **最終更新日:** 2026年11月28日  
-**ステータス:** 設計完了（実装準備中）  
+**ステータス:** 実装完了（現行）  
 **対象システム:** `examples/tools/` (`tavily_search.py`, `README.md`), `src/gemio/core/context/materials.py`, `src/gemio/app/`, `tests/`  
 
 ### 【要約】
@@ -113,7 +113,7 @@ LLM の誤用・トークン肥大・コスト過剰を防ぐため、公開パ�
 
 | 引数 | 型 | デフォルト | バリデーション / クランプ仕様 |
 | :--- | :--- | :---: | :--- |
-| `urls` | `list[str] \| str` | 必須 | 単一 URL 文字列または URL リスト（**1〜20 件**）。空リスト・20 件超・1 URL 2048 文字超は拒否。全要素に `http://` / `https://` および SSRF 検証を適用。 |
+| `urls` | `list[str]` | 必須 | 公開 HTTP(S) URL リスト（**1〜20 件**。関数内部では単一文字列もフォールバック許容）。空リスト・20 件超・1 URL 2048 文字超は拒否。全要素に `http://` / `https://` および SSRF 検証を適用。 |
 | `query` | `str \| None` | `None` | 指定時は関連チャンクの抽出・リランキングを有効化。400 文字超・改行含有を拒否。 |
 | `chunks_per_source` | `int` | `3` | `1`〜`5` にクランプ。`query` が指定された場合のみ API ペイロードへ含める。 |
 | `extract_depth` | `str` | `"basic"` | `"basic"`（5URL毎 1クレジット）または `"advanced"`（5URL毎 2クレジット）のみ許可。 |
@@ -285,3 +285,4 @@ Tavily Extract API の仕様通り、**HTTP `200` でも `results` と `failed_r
 | :--- | :--- | :--- | :--- |
 | 2026-11-28 | AI Agent | 設計完了（実装準備中） | 初版作成。Tavily Search (`POST /search`) および Extract (`POST /extract`) 外部拡張ツール（`examples/tools/tavily_search.py`）、多層セキュリティ設計、キャッシュ・クォータ設計、および Gemio 本体側の最小調整仕様を策定。 |
 | 2026-11-28 | AI Agent | 設計完了（実装準備中） | 個人用フォルダ参照の除去、`APP_MATERIALS_GUIDANCE_INSTRUCTION` / `src/gemio/app/prompts.py` の廃止反映、および境界タグの無害化置換（`[TAG_REMOVED]`）方針への改訂。 |
+| 2026-11-28 | AI Agent | 実装完了（現行） | `examples/tools/tavily_search.py`, `examples/tools/README.md`, `materials.py` の `tvly-` 検知追加、および `tests/test_example_tavily_tools.py` を実装し、全133件のテスト合格および関連ドキュメント同期を完了。 |

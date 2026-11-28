@@ -47,6 +47,10 @@ _SECRET_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     ),
     (
+        "Tavily API キー形式 (tvly-...)",
+        re.compile(r"\btvly-[0-9A-Za-z_-]{16,}\b"),
+    ),
+    (
         "環境変数/設定の機密代入 (API_KEY/SECRET/TOKEN/PASSWORD=...)",
         re.compile(
             r"(?i)\b[A-Z0-9_]*(?:API_KEY|SECRET|SECRET_KEY|TOKEN|PASSWORD|PRIVATE_KEY)\s*[:=]\s*['\"]?[^\s'\"]{8,}"

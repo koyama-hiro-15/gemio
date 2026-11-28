@@ -360,6 +360,11 @@ def test_diagnose_user_pasted_text_blocks_secrets_warns_paths_and_sanitizes(tmp_
     assert sec_diag.has_blocking_secrets is True
     assert any("sk-" in s for s in sec_diag.blocking_secrets)
 
+    fake_tavily = "tvly-" + ("B" * 24)
+    tavily_diag = diagnose_user_pasted_text(f"token: {fake_tavily}")
+    assert tavily_diag.has_blocking_secrets is True
+    assert any("tvly-" in s for s in tavily_diag.blocking_secrets)
+
     # 3. ローカルパス文字列はブロックせず注意喚起のみ
     path_diag = diagnose_user_pasted_text(
         f"参照パス: {proj_dir}/docs/guide.md および /home/dev/sample.py",
