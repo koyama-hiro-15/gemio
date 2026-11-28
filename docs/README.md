@@ -1,7 +1,7 @@
 # 🗂️ Gemio 設計書・技術ドキュメント一覧（インデックス）
 
 **作成日:** 2026年11月17日  
-**最終更新日:** 2026年11月28日  
+**最終更新日:** 2026年11月29日  
 **ステータス:** 運用中  
 **対象範囲:** `docs/` 配下の設計書（`design/`）、技術調査資料（`tech_docs/`）、運用ルール、および開発履歴サマリー  
 
@@ -66,6 +66,7 @@
 
 | ファイル | ステータス | 内容の要約 |
 | :--- | :---: | :--- |
+| **[tavily_api_compliance_reference.md](./tech_docs/tavily_api_compliance_reference.md)**<br>🔍 Tavily API 利用規約準拠調査 ＆ 許可・禁止事項リファレンス | 技術資料 | Tavily Platform Terms / AUP / 公式ドキュメントに対する Gemio Tavily 拡張ツール（`#020`）の準拠調査結果、運用上の留意点、および API 利用上の許可事項・禁止事項の整理。 |
 | **[web_search_design_minutes.md](./tech_docs/web_search_design_minutes.md)**<br>📝 Gemio Web検索機能 設計検討議事録 | 記録確定 | Google Search Grounding 規約適合性評価、外部検索API・ブラウザ自動操作・スクレイピングの検討結果、および人間介在型 Web 検索支援（`#017`）採用の決定経緯。 |
 | **[google_genai_models_reference.md](./tech_docs/google_genai_models_reference.md)**<br>🤖 Google GenAI SDK モデル情報取得・機能判定リファレンス | 技術資料 | `google-genai` SDK の `models.list()` / `models.get()` の仕様・取得フィールド整理、テキスト生成モデル抽出および Thinking 対応判定のサンプルコード集。 |
 | **[sandbox_security_responsibility_matrix.md](./tech_docs/sandbox_security_responsibility_matrix.md)**<br>🛡️ サンドボックスのセキュリティ境界と責任分界点 | 技術資料（運用中） | Gemio本体（Python側ガードレール）で保証される安全性と、Dockerコンテナ設定（OS・ランタイム層）で確保すべき安全性の責任分界点マトリクス。 |
@@ -99,3 +100,4 @@
 | 2026-11-25 | AI Agent | 運用中 | `#019` のドキュメント同期完了に伴いステータスを `実装完了（現行）` に更新。 |
 | 2026-11-28 | AI Agent | 運用中 | `#020`（`020_tavily_web_search_tools.md`）の作成（ステータス: `設計完了（実装準備中）`）に伴い一覧表を更新。 |
 | 2026-11-28 | AI Agent | 運用中 | `#020` の実装完了およびドキュメント同期に伴いステータスを `実装完了（現行）` に更新。 |
+| 2026-11-29 | AI Agent | 運用中 | `docs/tech_docs/tavily_api_compliance_reference.md` の追加に伴い一覧表を更新。 |
