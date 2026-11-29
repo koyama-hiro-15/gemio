@@ -1,6 +1,5 @@
 """
 通常対話および Function Calling（ローカルツール実行）ループを担当する ChatAgent モジュール。
-Web検索機能や検索履歴は SearchAgent へ完全に分離されています。
 """
 
 from dataclasses import dataclass
@@ -16,6 +15,11 @@ from gemio.core.context.session import ChatSession
 from gemio.core.exceptions import AgentExecutionAborted
 from gemio.core.models import AgentLogCategory, get_now_time_text
 from gemio.core.prompts import SystemPromptComposer
+from gemio.core.tools.context import (
+    ToolRuntimeContext,
+    bind_tool_context,
+    reset_tool_context,
+)
 from gemio.core.tools.registry import StaticToolProvider, ToolProvider
 
 
@@ -107,8 +111,8 @@ class ChatAgent:
         return self.prompt_composer.compose()
 
     def _build_generation_config(self) -> dict[str, Any]:
-        """現在のイテレーション時点におけるシステムインストラクションと有効ツールから生成設定を構築します。"""
-        return {
+        """現在のイテレーション時点におけるシステムインストラクション・有効ツール・Thinking設定から生成設定を構築します。"""
+        config: dict[str, Any] = {
             "response_mime_type": "text/plain",
             "tools": self.tool_provider.get_active_tools(),
             "system_instruction": self.prompt_composer.compose(),
@@ -117,6 +121,9 @@ class ChatAgent:
                 disable=True
             ),
         }
+        if self.client.supports_thinking():
+            config["thinking_config"] = types.ThinkingConfig(include_thoughts=True)
+        return config
 
     def get_token_usage(self) -> dict[str, int]:
         """現在のコンテキスト量・累積トークン量・履歴メッセージ数・前提資料件数の辞書を返します。"""
@@ -175,6 +182,21 @@ class ChatAgent:
                     thoughts.append(text.strip())
         return thoughts
 
+    @staticmethod
+    def _emit_turn_cancelled_log(on_log_append: Callable | None) -> str:
+        """ユーザーによるターン中断メッセージを構築し、ABORT カテゴリでログ出力します。"""
+        abort_text = (
+            "🚨 【作業の強制中止】\n"
+            "ユーザーによって現在のターンが中断されました。\n"
+            "現在のエージェント作業ループを停止しました。次の指示を入力してください。"
+        )
+        emit_agent_log(
+            on_log_append,
+            f"{get_now_time_text()}\n{abort_text}",
+            AgentLogCategory.ABORT,
+        )
+        return abort_text
+
     def _execute_agent_loop(
         self,
         max_iter: int,
@@ -182,6 +204,7 @@ class ChatAgent:
         turn_thoughts: list[str],
         on_log_append: Callable | None,
         tool_executor: Callable | None,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[bool, str, int, bool]:
         """
         AIモデルとの生成およびツール呼び出しループを実行します。
@@ -195,6 +218,10 @@ class ChatAgent:
             emit_agent_log(on_log_append, warn_msg, AgentLogCategory.WARNING)
 
         for _ in range(max_iter):
+            if cancel_event is not None and cancel_event.is_set():
+                abort_text = self._emit_turn_cancelled_log(on_log_append)
+                return True, abort_text, executed_calls, True
+
             request_contents = self.session.build_request_contents(
                 pending_contents=turn_contents
             )
@@ -208,6 +235,10 @@ class ChatAgent:
                     usage_source="chat",
                 )
             except Exception:
+                if cancel_event is not None and cancel_event.is_set():
+                    abort_text = self._emit_turn_cancelled_log(on_log_append)
+                    return True, abort_text, executed_calls, True
+
                 error_text = (
                     "申し訳ありません。サーバー混雑または通信エラーが発生したため、処理を一時中断しました。\n"
                     "直前までに実行されたツール結果（ファイルの作成・修正など）は保持されています。\n"
@@ -220,7 +251,20 @@ class ChatAgent:
                 )
                 return True, error_text, executed_calls, True
 
-            turn_thoughts.extend(self._extract_thoughts(response))
+            if cancel_event is not None and cancel_event.is_set():
+                abort_text = self._emit_turn_cancelled_log(on_log_append)
+                return True, abort_text, executed_calls, True
+
+            extracted_thoughts = self._extract_thoughts(response)
+            if extracted_thoughts:
+                turn_thoughts.extend(extracted_thoughts)
+                thought_ts = get_now_time_text()
+                for thought_text in extracted_thoughts:
+                    emit_agent_log(
+                        on_log_append,
+                        f"{thought_ts}\n{thought_text}",
+                        AgentLogCategory.THOUGHT,
+                    )
 
             if response.function_calls:
                 turn_contents.append(response.candidates[0].content)
@@ -229,21 +273,34 @@ class ChatAgent:
                 for idx, function_call in enumerate(calls):
                     func_name = function_call.name
                     func_args = function_call.args or {}
-                    executed_calls += 1
-
-                    tool_log_msg = self._format_tool_call_log(func_name, func_args)
-                    emit_agent_log(
-                        on_log_append,
-                        f"{get_now_time_text()}\n{tool_log_msg}",
-                        AgentLogCategory.TOOL,
-                    )
 
                     try:
-                        tool_result = self.tool_provider.execute(
-                            func_name,
-                            func_args,
-                            executor=tool_executor,
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise AgentExecutionAborted(
+                                "ユーザーによって現在のターンが中断されました。"
+                            )
+
+                        executed_calls += 1
+                        tool_log_msg = self._format_tool_call_log(func_name, func_args)
+                        emit_agent_log(
+                            on_log_append,
+                            f"{get_now_time_text()}\n{tool_log_msg}",
+                            AgentLogCategory.TOOL,
                         )
+
+                        loop_ctx = ToolRuntimeContext(
+                            cancel_event=cancel_event,
+                            _log_callback=on_log_append,
+                        )
+                        ctx_token = bind_tool_context(loop_ctx)
+                        try:
+                            tool_result = self.tool_provider.execute(
+                                func_name,
+                                func_args,
+                                executor=tool_executor,
+                            )
+                        finally:
+                            reset_tool_context(ctx_token)
                     except AgentExecutionAborted as abort_err:
                         abort_reason = str(abort_err)
                         turn_contents.append(
@@ -293,6 +350,25 @@ class ChatAgent:
                             ],
                         )
                     )
+
+                    if cancel_event is not None and cancel_event.is_set():
+                        for remaining_call in calls[idx + 1 :]:
+                            turn_contents.append(
+                                types.Content(
+                                    role="user",
+                                    parts=[
+                                        types.Part.from_function_response(
+                                            name=remaining_call.name,
+                                            response={
+                                                "result": "[ABORTED] 作業が強制中止されたためスキップされました。"
+                                            },
+                                        )
+                                    ],
+                                )
+                            )
+                        abort_text = self._emit_turn_cancelled_log(on_log_append)
+                        return True, abort_text, executed_calls, True
+
                 continue
 
             response_text = response.text or ""
@@ -311,10 +387,14 @@ class ChatAgent:
         on_log_append: Callable | None = None,
         tool_executor: Callable | None = None,
         on_iteration_limit: Callable[[], tuple[bool, int]] | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> ChatTurnResult:
         """
         ユーザーからのプロンプトを同期的に処理し、1つの ChatTurn として対話履歴に確定記録します。
         """
+        self.tool_provider.on_prompt_start()
+
         if self.on_prompt_start is not None:
             self.on_prompt_start()
 
@@ -341,6 +421,7 @@ class ChatAgent:
                 turn_thoughts,
                 on_log_append,
                 tool_executor,
+                cancel_event=cancel_event,
             )
             total_tool_calls += calls_cnt
 
@@ -348,7 +429,9 @@ class ChatAgent:
                 limit_handler = on_iteration_limit or self.on_iteration_limit
 
                 while True:
-                    if limit_handler:
+                    if cancel_event is not None and cancel_event.is_set():
+                        should_continue, extra_iterations = False, 0
+                    elif limit_handler:
                         should_continue, extra_iterations = limit_handler()
                     else:
                         choice = (
@@ -387,6 +470,7 @@ class ChatAgent:
                                 turn_thoughts,
                                 on_log_append,
                                 tool_executor,
+                                cancel_event=cancel_event,
                             )
                         )
                         total_tool_calls += extra_calls
@@ -430,6 +514,7 @@ class ChatAgent:
                 aborted=aborted,
             )
         finally:
+            self.tool_provider.on_prompt_end()
             if self.on_prompt_end is not None:
                 self.on_prompt_end()
 
@@ -440,6 +525,8 @@ class ChatAgent:
         on_finished: Callable[[], None] | None = None,
         tool_executor: Callable | None = None,
         on_iteration_limit: Callable[[], tuple[bool, int]] | None = None,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         """非同期（別スレッド）でプロンプトを処理します。"""
 
@@ -450,6 +537,7 @@ class ChatAgent:
                     on_log_append=on_log_append,
                     tool_executor=tool_executor,
                     on_iteration_limit=on_iteration_limit,
+                    cancel_event=cancel_event,
                 )
             finally:
                 if on_finished:

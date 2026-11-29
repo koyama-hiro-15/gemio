@@ -1,19 +1,19 @@
 # 🏗️ Gemio アーキテクチャ & 内部仕様リファレンスマニュアル
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年11月14日  
+**最終更新日:** 2026年11月29日  
 **ステータス:** 運用中  
-**対象システム:** Gemio 全パッケージ (`src/gemio/core/`, `src/gemio/project/`, `src/gemio/cli/`, `src/gemio/__init__.py`)  
+**対象システム:** Gemio 全パッケージ (`src/gemio/core/`, `src/gemio/project/`, `src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/__init__.py`)  
 
 ### 【要約】
-本マニュアルは、Gemioリポジトリのコントリビューターおよびライブラリ組み込み開発者向けに、Gemioの全体アーキテクチャ、3層レイヤー依存ルール、全モジュールの責務マップ、各サブパッケージ（`core` / `project` / `cli`・`cli.ui`）の内部仕様と状態遷移、主要処理シーケンス、およびPythonライブラリとしての公開APIを体系的に解説する技術リファレンスです。
+本マニュアルは、Gemioリポジトリのコントリビューターおよびライブラリ組み込み開発者向けに、Gemioの全体アーキテクチャ、4層レイヤー単方向依存ルール、全モジュールの責務マップ、各サブパッケージ（`core` / `project` / `app` / `tui` / `cli`）の内部仕様と状態遷移、主要処理シーケンス、およびPythonライブラリとしての公開APIを体系的に解説する技術リファレンスです。
 （※機能追加手順・テスト作成・ドキュメント規約については対になる **[`08_CONTRIBUTING_GUIDE.md`](./08_CONTRIBUTING_GUIDE.md)** を参照してください。）
 
 ---
 
 ## 目次
 1. [アーキテクチャ全体像と基本設計原則](#1-アーキテクチャ全体像と基本設計原則)
-   - [1.1 3層レイヤー構造と単方向依存の原則](#11-3層レイヤー構造と単方向依存の原則)
+   - [1.1 4層レイヤー構造と単方向依存の原則](#11-4層レイヤー構造と単方向依存の原則)
    - [1.2 全体コンポーネント連携図](#12-全体コンポーネント連携図)
    - [1.3 セキュリティ＆プライバシーの4大設計原則](#13-セキュリティプライバシーの4大設計原則)
 2. [リポジトリ・全モジュール完全マップ](#2-リポジトリ全モジュール完全マップ)
@@ -22,18 +22,19 @@
 3. [`gemio.core` パッケージ詳細仕様](#3-gemiocore-パッケージ詳細仕様)
    - [3.1 基盤・通信・トークン計測 (`exceptions.py`, `models.py`, `client.py`)](#31-基盤通信トークン計測-exceptionspy-modelspy-clientpy)
    - [3.2 コンテキスト・セッション管理 (`core/context/`)](#32-コンテキストセッション管理-corecontext)
-   - [3.3 実行エンジン (`agent.py` vs `search.py` の完全分離)](#33-実行エンジン-agentpy-vs-searchpy-の完全分離)
+   - [3.3 実行エンジン (`agent.py`) と入力テキスト診断 (`materials.py`)](#33-実行エンジン-agentpy-と入力テキスト診断-materialspy)
    - [3.4 プロンプト合成・Skills・ツール管理 (`prompts.py`, `skills/`, `tools/`)](#34-プロンプト合成skillsツール管理-promptspy-skills-tools)
 4. [`gemio.project` パッケージ詳細仕様](#4-gemioproject-パッケージ詳細仕様)
    - [4.1 `Project`（ファイル境界保護・BFS探索・3段階承認・サーキットブレーカー）](#41-projectファイル境界保護bfs探索3段階承認サーキットブレーカー)
    - [4.2 `DeveloperProject`（サンドボックス2方式・3段階セキュリティ境界・診断プローブ）](#42-developerprojectサンドボックス2方式3段階セキュリティ境界診断プローブ)
-5. [`gemio.cli` & `gemio.cli.ui` パッケージ詳細仕様](#5-gemiocli--gemiocliui-パッケージ詳細仕様)
-   - [5.1 `GemioCLI`（セッション制御・DI・コマンドディスパッチ）](#51-gemiocliセッション制御diコマンドディスパッチ)
-   - [5.2 4層UIアーキテクチャ (`cli/ui/`) と将来の Textual TUI 移行設計](#52-4層uiアーキテクチャ-cliui-と将来の-textual-tui-移行設計)
+5. [`gemio.app`・`gemio.tui`・`gemio.cli` パッケージ詳細仕様](#5-gemioappgemiotuigemiocli-パッケージ詳細仕様)
+   - [5.1 `gemio.app`（UI非依存のアプリケーション制御・コマンド解析層）](#51-gemioappui非依存のアプリケーション制御コマンド解析層)
+   - [5.2 `gemio.tui`（Textual TUI 4ゾーン画面・モーダル・同期ブリッジ層）](#52-gemiotuitextual-tui-4ゾーン画面モーダル同期ブリッジ層)
+   - [5.3 `gemio.cli`（プリフライト検証 & ブートストラップ層）](#53-gemiocliプリフライト検証--ブートストラップ層)
 6. [主要処理のシーケンス・データフロー](#6-主要処理のシーケンスデータフロー)
    - [6.1 起動・初期化・サンドボックス検証フロー](#61-起動初期化サンドボックス検証フロー)
    - [6.2 通常対話・Function Calling・承認/Abort・`ChatTurn` 確定フロー](#62-通常対話function-calling承認abortchatturn-確定フロー)
-   - [6.3 `/search` Web検索〜`MaterialStore` 蓄積〜プロンプト先頭インジェクションフロー](#63-search-web検索materialstore-蓄積プロンプト先頭インジェクションフロー)
+   - [6.3 `/materials` による作業前提資料登録・`MaterialStore` 蓄積〜プロンプト先頭注入フロー](#63-materials-による作業前提資料登録materialstore-蓄積プロンプト先頭注入フロー)
 7. [Pythonライブラリとしての公開APIリファレンス](#7-pythonライブラリとしての公開apiリファレンス)
    - [7.1 `gemio` トップレベル公開シンボル一覧](#71-gemio-トップレベル公開シンボル一覧)
    - [7.2 ライブラリ組み込み最小サンプルコード](#72-ライブラリ組み込み最小サンプルコード)
@@ -43,15 +44,22 @@
 
 ## 1. アーキテクチャ全体像と基本設計原則
 
-### 1.1 3層レイヤー構造と単方向依存の原則
+### 1.1 4層レイヤー構造と単方向依存の原則
 
-Gemioは標準の `src` レイアウト（`src/gemio/`）を採用し、責務に応じて明確に分離された3つのトップレベルサブパッケージで構成されています。パッケージ間の依存は **`cli` ➔ `project` ➔ `core`** の厳格な単方向に制限されています。
+Gemioは標準の `src` レイアウト（`src/gemio/`）を採用し、責務に応じて明確に分離された4層のサブパッケージ群で構成されています。パッケージ間の依存は **`cli` ➔ `tui` ➔ `app` ➔ `project` ➔ `core`** の厳格な単方向に制限されています。
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
-│ 1. アプリケーション・UI層 (gemio.cli / gemio.cli.ui)                 │
-│    ・CLI引数解析、REPL制御、スラッシュコマンド処理 (GemioCLI)        │
-│    ・抽象UI契約 (GemioUI) と Rich/prompt_toolkit 実装 (RichConsoleUI)│
+│ 4. プレゼンテーション・ブートストラップ層 (gemio.cli / gemio.tui)    │
+│    ・cli: 引数解析、プリフライト検証 (TTY/パス/Sandbox)、起動制御    │
+│    ・tui: TextualフルスクリーンTUI (GemioApp, 9種Modal, ThreadBridge)│
+└──────────────────┬───────────────────────────────────────────────────┘
+                   │ 依存
+                   ▼
+┌──────────────────────────────────────────────────────────────────────┐
+│ 3. アプリケーション制御層 (gemio.app)  ※Textual / UI完全非依存      │
+│    ・全コンポーネント結線と型付きユースケースAPI (GemioController)   │
+│    ・構造化スラッシュコマンドパーサ (commands)、状態スナップショット │
 └──────────────────┬───────────────────────────────────┬───────────────┘
                    │ 依存                              │ 依存
                    ▼                                   │
@@ -66,22 +74,22 @@ Gemioは標準の `src` レイアウト（`src/gemio/`）を採用し、責務�
                    │ 依存 (exceptions, tools.Toolset)  │
                    ▼                                   ▼
 ┌──────────────────────────────────────────────────────────────────────┐
-│ 3. コアエンジン・コンテキスト層 (gemio.core)                         │
+│ 1. コアエンジン・コンテキスト層 (gemio.core)                         │
 │    ・API通信/リトライ/トークン集計 (GenAIClient, TokenUsageTracker)  │
 │    ・ターン履歴/作業前提資料/要約圧縮 (context/)                     │
-│    ・通常対話エンジン (ChatAgent) / Web検索エンジン (SearchAgent)    │
+│    ・通常対話エンジン (ChatAgent)                                      │
 │    ・動的プロンプト合成、Skills、ツールレジストリ (prompts, skills,  │
 │      tools)                                                          │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
 #### 厳守すべき依存分離ルール
-1. **`core` および `project` のUI完全非依存**:
-   `gemio.core` および `gemio.project` は、`rich` や `prompt_toolkit` 等のUIライブラリを一切インポートしません。承認確認・ユーザー質問・上限継続確認・ログ出力はすべて**コールバック関数注入（DI）**によって疎結合に連携します。
-2. **`cli/main.py` のUIライブラリ直接インポート禁止**:
-   `src/gemio/cli/main.py` は抽象クラス `GemioUI` のメソッドのみを呼び出し、`rich` / `prompt_toolkit` を直接インポートしません（単体テスト `test_cli_main.py` でAST静的に検証されています）。
+1. **`core`・`project`・`app` のUIフレームワーク完全非依存**:
+   `gemio.core`、`gemio.project`、および `gemio.app` は、`textual` や `rich` を一切インポートしません（単体テスト `test_app_controller_and_commands.py` でAST静的に検証されています）。承認確認・ユーザー質問・上限継続確認はすべて `InteractionHandler` プロトコル / コールバック注入によって疎結合に連携します。
+2. **トップレベル `gemio` の軽量公開維持**:
+   `src/gemio/__init__.py` は `core`・`project`・`app` のみを公開し、`tui` や `cli` をインポートしません（`test_cli_main.py` でAST検証）。
 3. **軽量定数・例外モジュールのSDK非依存**:
-   `core/exceptions.py` および `core/models.py` は外部SDK（`google-genai`）をインポートしません。これにより、`project` 層や `cli/ui` 層が例外やモデル定数を参照しても重いSDK依存が伝播しません。
+   `core/exceptions.py` および `core/models.py` は外部SDK（`google-genai`）をインポートしません。
 
 ---
 
@@ -89,24 +97,23 @@ Gemioは標準の `src` レイアウト（`src/gemio/`）を採用し、責務�
 
 ```text
                        ┌──────────────────────────────────────────────────┐
-                       │                 GemioCLI (main.py)               │
-                       │  └── self.ui: GemioUI (RichConsoleUI / Textual*) │
+                       │   cli/main.py ➔ GemioApp (tui) ➔ GemioController │
+                       │      └── ThreadModalBridge (Worker ⇄ ModalScreen)│
                        └──┬────────────────────┬───────────────────────┬──┘
-       [コールバック注入] │                    │通常プロンプト         │Web検索 (/search)
-  ・approval_callback     │                    │                       │
-  ・ask_user_callback     │                    │                       │
-                          ▼                    ▼                       ▼
+       [コールバック注入] │                    │通常プロンプト         │資料管理・診断
+  ・approval_callback     │                    │                       │(MaterialsModal)
+  ・ask_user_callback     ▼                    ▼                       ▼
 ┌───────────────────────────────────┐   ┌─────────────┐         ┌─────────────┐
-│  Project / DeveloperProject       │   │  ChatAgent  │         │ SearchAgent │
-│  ・ファイル操作ツール群           │   └──────┬──────┘         └──────┬──────┘
-│  ・run_sandbox_command (--dev)    │          │                       │SearchResult返却
-│  ・3段階承認 & サーキットブレーカ │          │参照・記録             │(成功時のみCLIが登録)
+│  Project / DeveloperProject       │   │  ChatAgent  │         │  入力診断   │
+│  ・ファイル操作ツール群           │   └──────┬──────┘         │ (materials) │
+│  ・run_sandbox_command (--dev)    │          │                └──────┬──────┘
+│  ・3段階承認 & サーキットブレーカ │          │参照・記録             │
 └─────────────────┬─────────────────┘          ▼                       │
                   │Toolset登録      ┌────────────────────────┐         │
                   │                 │      ChatSession       │◄────────┘
-                  │                 │  ├── ChatHistory       │  (※SearchAgent自体は
-                  │                 │  │   (ChatTurn列+要約) │   ChatSessionへの参照を
-                  │                 │  └── MaterialStore     │   一切持たない完全隔離構造)
+                  │                 │  ├── ChatHistory       │  (ユーザー手動登録のみ
+                  │                 │  │   (ChatTurn列+要約) │   USER_DOCUMENT 登録)
+                  │                 │  └── MaterialStore     │
                   │                 │      (SHA-256管理)     │
                   ▼                 └──────────▲─────────────┘
          ┌────────────────────────┐            │要約圧縮 (基盤API)
@@ -120,7 +127,7 @@ Gemioは標準の `src` レイアウト（`src/gemio/`）を採用し、責務�
                   ▼                            ▼
          ┌────────────────────────────────────────────────────────────────┐
          │       GenAIClient (API通信・指数バックオフリトライ)            │
-         │         └── TokenUsageTracker (chat / search / compaction 集計)│
+         │         └── TokenUsageTracker (chat / compaction 集計)         │
          └────────────────────────────────────────────────────────────────┘
 ```
 
@@ -130,12 +137,12 @@ Gemioは標準の `src` レイアウト（`src/gemio/`）を採用し、責務�
 
 1. **ホストOSシェル直接実行の100%禁止**:
    基本モード（`Project`）はサブプロセス実行機能を一切持たず、開発者モード（`DeveloperProject`）も安全なLinuxコンテナ内（`in_container`）または稼働中Dockerコンテナへの `docker exec` 委譲（`host_docker`）が確認できない限り `SandboxSecurityError` で起動を拒否します。
-2. **ローカル環境情報（物理パス・OS例外・暗号化URL）のプロンプト非露出**:
-   `ReferenceMaterial`、`SkillSpec`、`ToolSpec` はホストOSの物理ファイルパス属性を一切保持しません。エラーメッセージからも物理パスを除去し、Web検索の参照元からも長大な暗号化リダイレクトURL（`vertexaisearch...`）を除外してトークン浪費と環境露出を防止します。
-3. **Web検索コンテキストの完全隔離**:
-   `SearchAgent` はローカルの対話履歴（`ChatHistory`）、作業前提資料（`MaterialStore`）、およびファイル操作ツールへの参照を一切持たず、作業中のソースコードや機密情報が検索クエリ経由で外部送信される経路を構造的に遮断しています。
+2. **ローカル環境情報（物理パス・OS例外）のプロンプト非露出**:
+   `ReferenceMaterial`、`SkillSpec`、`ToolSpec` はホストOSの物理ファイルパス属性を一切保持しません。ツールやエラーメッセージからもローカル物理パスを除去します。
+3. **Web非接続設計と作業前提資料の入力テキスト診断**:
+   Gemio には外部検索APIやWeb検索支援機能は搭載されていません（`#018`）。ユーザーが外部仕様等を参照させたい場合は `/materials` から手動登録し、登録時には `diagnose_user_pasted_text()` により機密情報の誤ペーストをブロックし、`sanitize_pasted_text()` で不可視文字・制御トークンを除去できます。
 4. **AI操作権限と人間専用操作権限の厳格な分離**:
-   AIツールから `MaterialStore` を直接書き換える手段は提供せず、Web検索結果以外の資料追加・削除はユーザー操作専用としています。また、`.env` 等の機密領域、`.git/`、既存 `.devcontainer/`、`.gemio/`、`*.egg-info/` は承認モードを問わずAIからの変更をハードブロックします。
+   AIツールから `MaterialStore` を直接書き換える手段は提供せず、資料追加（`/materials`）・個別削除・クリアはすべてユーザー操作専用としています。また、`.env` 等の機密領域、`.git/`、既存 `.devcontainer/`、`.gemio/`、`*.egg-info/` は承認モードを問わずAIからの変更をハードブロックします。
 
 ---
 
@@ -157,42 +164,57 @@ gemio/
 │   ├── core/                            # 【コア層】通信・コンテキスト・エージェント・Skills・Tools
 │   │   ├── __init__.py
 │   │   ├── exceptions.py                # 共通例外 (AgentExecutionAborted) ※SDK非依存
-│   │   ├── models.py                    # モデル定義・エイリアス・閾値・AgentLogCategory ※SDK非依存
+│   │   ├── models.py                    # ModelInfo・モデル抽出判定・エイリアス・閾値・AgentLogCategory ※SDK非依存
 │   │   ├── client.py                    # GenAIClient & TokenUsageTracker
 │   │   ├── prompts.py                   # システムプロンプト定数 & SystemPromptComposer
 │   │   ├── agent.py                     # ChatAgent (通常対話 & Function Calling ループ)
-│   │   ├── search.py                    # SearchAgent (Google Search Grounding 専用)
 │   │   ├── context/                     # コンテキスト・前提資料管理サブパッケージ
 │   │   │   ├── __init__.py
 │   │   │   ├── history.py               # ChatTurn & ChatHistory (ターン単位履歴・rewind・抽出)
-│   │   │   ├── materials.py             # MaterialKind, ReferenceMaterial, MaterialStore (SHA-256管理)
+│   │   │   ├── materials.py             # MaterialStore (SHA-256管理) & 入力テキスト診断・無害化
 │   │   │   ├── compactor.py             # ContextCompactor (古いターンの構造化要約圧縮)
 │   │   │   └── session.py               # ChatSession (履歴+前提資料の統合・リクエスト先頭注入)
 │   │   ├── skills/                      # Skills（段階的開示）サブパッケージ
 │   │   │   ├── __init__.py
 │   │   │   ├── builtin/                 # パッケージ標準組み込みスキル配置用固定ディレクトリ
-│   │   │   ├── loader.py                # SkillSpec, SkillLoader, parse_skill_markdown
+│   │   │   ├── loader.py                # SkillSpec, SkillLoader (builtin + ~/.gemio + .gemio), parse_skill_markdown
 │   │   │   └── manager.py               # SkillManager (カタログ生成・activate_skill メタツール)
-│   │   └── tools/                       # ツール・動的ツールセット管理サブパッケージ
+│   │   └── tools/                       # ツール・ガバナンス・動的ツールセット管理サブパッケージ
 │   │       ├── __init__.py
+│   │       ├── policy.py                # ApprovalRequirement, ToolPolicy, 承認表示フォーマッタ
+│   │       ├── context.py               # ToolRuntimeContext (ContextVar: cancel/log/scoped secret)
+│   │       ├── guard.py                 # CircuitBreaker, ToolQuotaManager, ToolExecutionGuard, Spotlighting
 │   │       ├── builtin.py               # 標準日時取得ツール (get_current_date, get_current_time)
 │   │       ├── registry.py              # ToolSpec, Toolset, ToolRegistry, StaticToolProvider
 │   │       ├── dynamic.py               # [Experimental] DynamicToolsetProvider (request_tools)
-│   │       └── loader.py                # load_project_toolsets (.gemio/tools/*.py ローダー)
+│   │       └── loader.py                # load_user_toolsets, scan_project_tool_candidates, load_project_toolsets
 │   ├── project/                         # 【プロジェクト・サンドボックス層】
 │   │   ├── __init__.py
-│   │   ├── base.py                      # Project (ファイル操作・BFS探索・保護定数・3段階承認・CB)
+│   │   ├── prompts.py                   # Project / DeveloperProject 固有のシステムインストラクション定数
+│   │   ├── base.py                      # Project (ファイル操作・BFS探索・保護定数・3段階承認・共有CB)
 │   │   └── developer.py                 # DeveloperProject (Docker検証・診断プローブ・コマンド実行)
-│   └── cli/                             # 【CLI・UI層】
+│   ├── app/                             # 【アプリケーション制御層】※UI非依存
+│   │   ├── __init__.py
+│   │   ├── config.py                    # AppConfig, AppStartupError, validate_project_dir
+│   │   ├── state.py                     # SessionSnapshot (不変状態スナップショット)
+│   │   ├── callbacks.py                 # InteractionHandler プロトコル (承認/質問/上限/シークレット/クォータ)
+│   │   ├── commands.py                  # parse_slash_command & 構造化コマンド群 (/tools, /materials 等)
+│   │   ├── secrets.py                   # SecretStore (メモリ保持), TrustedProjectToolsStore (TOFU)
+│   │   └── controller.py                # GemioController (全コンポーネント結線・ガバナンス統括・中断制御)
+│   ├── tui/                             # 【Textual UI層】
+│   │   ├── __init__.py
+│   │   ├── app.py                       # GemioApp(textual.app.App): メイン画面・Worker・アクション
+│   │   ├── bridge.py                    # ThreadModalBridge (Workerスレッド ⇄ ModalScreen 同期確認)
+│   │   ├── commands_palette.py          # GemioCommandProvider (Ctrl+P コマンドパレット統合)
+│   │   ├── messages.py                  # カスタム Message 定義
+│   │   ├── styles/app.tcss              # Textual CSS スタイルシート (256色・80x24互換)
+│   │   ├── screens/                     # 全15種 ModalScreen (tools, trust, quota, secret, materials 等)
+│   │   └── widgets/                     # 4ゾーン・タイムライン用 Widget (header, turn, composer 等)
+│   └── cli/                             # 【CLIブートストラップ層】
 │       ├── __init__.py
-│       ├── main.py                      # parse_args, GemioCLI, main
-│       └── ui/                          # 4層分離UIサブパッケージ
-│           ├── __init__.py
-│           ├── base.py                  # GemioUI 抽象基底クラス (ABC)
-│           ├── renderables.py           # Rich Panel/Table/HTML 純粋生成関数群 & classify_agent_log
-│           ├── prompts.py               # prompt_toolkit / rich.prompt 対話入力関数群
-│           └── rich_ui.py               # RichConsoleUI 具象クラス（スピナー管理カプセル化）
-└── tests/                               # 単体テストスイート（全12テストモジュール）
+│       └── main.py                      # parse_args, check_tty_available, run_cli, main
+├── examples/tools/                      # コア非依存の外部拡張ツールリファレンス (tavily_search.py 等)
+└── tests/                               # 単体 & ヘッドレスTUIテストスイート（全12テストモジュール）
 ```
 
 ---
@@ -202,28 +224,33 @@ gemio/
 | レイヤー | モジュールパス | 主要クラス / 関数 | 主な責務 |
 | :--- | :--- | :--- | :--- |
 | **Core** | `core/exceptions.py` | `AgentExecutionAborted` | Abort選択・サーキットブレーカー発動時の作業ループ強制遮断例外 |
-| **Core** | `core/models.py` | `MODEL_PRESETS`, `resolve_model_name`, `AgentLogCategory` | モデルプリセット・エイリアス解決、コンテキスト警告閾値、ログ種別定数 |
-| **Core** | `core/client.py` | `GenAIClient`, `TokenUsageTracker` | `google-genai` クライアント管理、503/429等の指数バックオフリトライ、ソース別トークン集計 |
-| **Core** | `core/prompts.py` | `SystemPromptComposer`, `build_system_instruction` | 基本/開発者ルール・動的ツールカタログ・Skillsカタログ/手順の動的合成 |
-| **Core** | `core/agent.py` | `ChatAgent`, `ChatTurnResult`, `emit_agent_log` | 通常対話・Function Callingループ、エラー回復、上限継続確認、ターン記録 |
-| **Core** | `core/search.py` | `SearchAgent`, `SearchResult` | 隔離コンテキストでのGoogle Search Grounding実行、出典抽出・重複排除 |
+| **Core** | `core/models.py` | `ModelInfo`, `is_text_generation_model`, `resolve_model_name`, `AgentLogCategory` | モデルスペック構造体、テキスト生成/Thinking対応判定、エイリアス解決、ログ種別定数 |
+| **Core** | `core/client.py` | `GenAIClient`, `TokenUsageTracker` | `google-genai` クライアント管理、動的モデルカタログ・スペックキャッシュ、指数バックオフリトライ、ソース別トークン集計 |
+| **Core** | `core/prompts.py` | `SystemPromptComposer`, `DEFAULT_SYSTEM_INSTRUCTION` | 汎用基本ルール・追加ルールセクション・動的ツールカタログ・Skills手順の動的合成 |
+| **Core** | `core/agent.py` | `ChatAgent`, `ChatTurnResult`, `emit_agent_log` | 通常対話・Function Callingループ、エラー回復、上限継続確認、`cancel_event` 安全中断、ターン記録 |
 | **Core** | `core/context/history.py` | `ChatTurn`, `ChatHistory` | ターン単位の対話履歴保持、安全な `rewind()`、Markdown抽出、要約展開 |
-| **Core** | `core/context/materials.py` | `MaterialStore`, `ReferenceMaterial`, `MaterialKind` | パス非保持・SHA-256ハッシュによる前提資料の蓄積・重複防止・プロンプト整形 |
+| **Core** | `core/context/materials.py` | `MaterialStore`, `ReferenceMaterial`, `MaterialKind`, `diagnose_user_pasted_text`, `sanitize_pasted_text` | パス非保持・SHA-256ハッシュによる前提資料蓄積・重複防止・プロンプト整形、貼り付けテキスト診断（機密ブロック・パス注意・不可視文字/IPI/サイズ警告）・無害化 |
 | **Core** | `core/context/compactor.py` | `ContextCompactor`, `CompactionResult` | 古い `ChatTurn` 群をLLMで4項目構造化サマリへ要約圧縮 |
 | **Core** | `core/context/session.py` | `ChatSession` | `ChatHistory` と `MaterialStore` の統合、リクエスト送信時の資料先頭合成 |
-| **Core** | `core/skills/loader.py` | `SkillLoader`, `SkillSpec`, `parse_skill_markdown` | 固定2箇所（`builtin/` と `.gemio/skills/`）からのフロントマター解析・本文遅延ロード |
+| **Core** | `core/skills/loader.py` | `SkillLoader`, `SkillSpec`, `get_user_skills_dir`, `parse_skill_markdown` | 固定3箇所（`builtin/`, `~/.gemio/skills/`, `.gemio/skills/`）からのフロントマター解析・本文遅延ロード |
 | **Core** | `core/skills/manager.py` | `SkillManager` | スキルカタログ構築、有効化状態管理、`activate_skill` メタツール提供 |
-| **Core** | `core/tools/builtin.py` | `get_builtin_toolset`, `get_current_date`, `get_current_time` | 常時有効な標準日時ユーティリティツール |
-| **Core** | `core/tools/registry.py` | `ToolRegistry`, `Toolset`, `ToolSpec`, `StaticToolProvider` | ツール定義の一元管理、Docstring先頭概要抽出、安全な名前解決・実行 |
+| **Core** | `core/tools/policy.py` | `ApprovalRequirement`, `ToolPolicy`, `format_tool_approval_description` | 4段階リスク区分・承認連動判定・プリフライト/クォータ/出力保護宣言・承認文整形 |
+| **Core** | `core/tools/context.py` | `ToolRuntimeContext`, `get_current_tool_context` | APIスキーマ非干渉の `ContextVar` ベース実行コンテキスト（キャンセル・ログ・スコープ限定シークレット） |
+| **Core** | `core/tools/guard.py` | `CircuitBreaker`, `ToolQuotaManager`, `ToolExecutionGuard`, `apply_output_governance` | 統一サーキットブレーカー・クォータ制御・承認インターセプト・無害化＋Spotlighting境界保護 |
+| **Core** | `core/tools/builtin.py` | `get_builtin_toolset`, `get_current_date`, `get_current_time` | 常時有効な標準日時ユーティリティツール（`READ_ONLY`） |
+| **Core** | `core/tools/registry.py` | `ToolRegistry`, `Toolset`, `ToolSpec`, `StaticToolProvider` | ツール定義一元管理、`ToolExecutionGuard` 連携実行、固有指示収集、名前解決 |
 | **Core** | `core/tools/dynamic.py` | `DynamicToolsetProvider` | `[Experimental]` `request_tools` によるツールセット/個別ツールのオンデマンド有効化 |
-| **Core** | `core/tools/loader.py` | `load_project_toolsets` | `.gemio/tools/*.py` からの拡張ツール読み込みとパス秘匿サニタイズ |
-| **Project** | `project/base.py` | `Project`, `summarize_text_for_display` | パス境界・機密保護、ファイル操作・BFS探索ツール、3段階承認、サーキットブレーカー、`ask_user` |
+| **Core** | `core/tools/loader.py` | `load_user_toolsets`, `scan_project_tool_candidates`, `load_project_toolsets` | `~/.gemio/tools/` ロード、`.gemio/tools/` の未実行スキャン（TOFU支援）・パス秘匿ロード |
+| **Project** | `project/prompts.py` | `PROJECT_SYSTEM_INSTRUCTION`, `DEVELOPER_PROJECT_INSTRUCTION` | `Project` および `DeveloperProject` 固有のツール・承認・探索・サンドボックス規約定数 |
+| **Project** | `project/base.py` | `Project`, `summarize_text_for_display` | パス境界・機密保護、ファイル操作・BFS探索ツール、3段階承認、共有サーキットブレーカー、`ask_user` |
 | **Project** | `project/developer.py` | `DeveloperProject`, `SandboxSecurityError`, `scrub_environment` | コンテナ判定、脱獄構成ブロック、環境変数スクラブ、`/sandbox` 診断、`run_sandbox_command` |
-| **CLI** | `cli/main.py` | `GemioCLI`, `parse_args`, `main` | CLI起動処理、コンポーネント結線、スラッシュコマンド振り分け、REPLループ |
-| **CLI/UI** | `cli/ui/base.py` | `GemioUI` | コンソールUIと将来のTextual TUIを抽象化するUIバックエンド契約（ABC） |
-| **CLI/UI** | `cli/ui/renderables.py` | `build_*_panel`, `format_prompt_header`, `classify_agent_log` | `console.print` を呼ばない純粋な Rich Renderable 生成関数群 |
-| **CLI/UI** | `cli/ui/prompts.py` | `create_prompt_session`, `prompt_*` | マルチライン入力（`Esc+Enter` / `Esc+Backspace`）および各種選択・確認プロンプト |
-| **CLI/UI** | `cli/ui/rich_ui.py` | `RichConsoleUI` | 現行の標準コンソールUI実装、スピナー管理・対話時自動一時停止（`pause_status`） |
+| **App** | `app/config.py`, `state.py` | `AppConfig`, `SessionSnapshot` | 起動設定正規化、パス検証、UI非依存の不変状態スナップショット |
+| **App** | `app/commands.py` | `parse_slash_command`, `ToolsCommand`, `MaterialsCommand` 等 | 全スラッシュコマンドの構造化パース（`/tools`, `/materials` 等） |
+| **App** | `app/secrets.py` | `SecretStore`, `TrustedProjectToolsStore` | メモリ内シークレット保持、プロジェクトツールの TOFU ハッシュ永続記録・検証 |
+| **App** | `app/controller.py`, `callbacks.py` | `GemioController`, `InteractionHandler` | コンポーネント結線、拡張ツールガバナンス（TOFU・シークレット・クォータ・ON/OFF）、ターン中断 |
+| **TUI** | `tui/app.py`, `bridge.py` | `GemioApp`, `ThreadModalBridge` | Textual メインアプリ、Worker管理、ワーカースレッド⇄ModalScreen間の同期確認ブリッジ |
+| **TUI** | `tui/widgets/*`, `screens/*` | `StatusHeader`, `TurnWidget`, 15種 `ModalScreen` | ユーザー生テキスト表示＋AI Markdown描画、`ToolsModal`, `ProjectToolsTrustModal`, `ToolQuotaModal`, `SecretInputModal` 等 |
+| **CLI** | `cli/main.py` | `parse_args`, `check_tty_available`, `run_cli`, `main` | CLI引数解析、TTY・パス・サンドボックスのプリフライト検証、`GemioApp` 起動と終了コード管理 |
 
 ---
 
@@ -233,12 +260,15 @@ gemio/
 
 #### `GenAIClient` (`src/gemio/core/client.py`)
 * `google.genai.Client` の生成を1箇所に集約します。`api_key` が明示指定された場合（`in_container` 起動時のマスク入力）は環境変数を介さず `genai.Client(api_key=api_key)` で初期化します。
-* **自動リトライ制御 (`generate_content`)**:
+* **動的モデルカタログ & スペックキャッシュ (`list_available_models`, `get_model_info`, `supports_thinking`)**:
+  * `models.list` / `models.get`（`v1beta` 優先参照＋フォールバック）により、テキスト生成対応モデル一覧や Thinking 対応可否・最大入出力トークン上限を `ModelInfo` としてセッション内キャッシュします（オフライン時・モック環境時は `get_fallback_model_catalog()` を使用）。
+* **自動リトライ制御 & Thinking フォールバック (`generate_content`)**:
   * リトライ対象: HTTP `429`, `500`, `502`, `503`, `504`、`ConnectionError`、`TimeoutError`、`OSError`、およびレート制限・過負荷系エラー文字列（`400`〜`499` のクライアントエラーは即時送出）。
+  * Thinking 設定フォールバック: 万一 `ThinkingConfig` 指定時に非対応モデル起因の `400` 系エラーが返った場合、自動で該当モデルの Thinking を無効化して設定を除去し再試行します。
   * バックオフ仕様: デフォルト最大 `3` 回、`2.0秒 ➔ 4.0秒 ➔ 8.0秒` ＋ ランダムジッター（最低待機 `1.0秒`）。待機時は `on_retry_warning` コールバックへ通知します。
 * **`TokenUsageTracker` によるソース別集計**:
-  * `record(response, source="chat" | "search" | "compaction")` により、呼び出し元ごとのAPIコール回数と累積トークン（`prompt`, `candidates`, `thoughts`, `cached`, `tool_use`, `total`）を加算します。
-  * **重要仕様**: 現在の対話コンテキスト規模を表す `last_prompt_tokens`（プロンプトヘッダーや `/tokens` の健全性診断に使用、警告閾値 `50,000` / 危険閾値 `150,000`）は **`source == "chat"` のときのみ更新**されます。これにより、途中で軽量な `/search` や要約圧縮を実行しても対話コンテキスト量の計測値が上書きされません。
+  * `record(response, source="chat" | "compaction")` により、呼び出し元ごとのAPIコール回数と累積トークン（`prompt`, `candidates`, `thoughts`, `cached`, `tool_use`, `total`）を加算します。
+  * **重要仕様**: 現在の対話コンテキスト規模を表す `last_prompt_tokens`（プロンプトヘッダーや `/tokens` の健全性診断に使用、警告閾値 `50,000` / 危険閾値 `150,000`）は **`source == "chat"` のときのみ更新**されます。これにより、途中で要約圧縮を実行しても対話コンテキスト量の計測値が上書きされません。
 
 ---
 
@@ -247,15 +277,14 @@ gemio/
 > **📌 CLI接続ステータスに関する補足（コントリビューター向け重要情報）**  
 > `core/context/` には、現行のCLIスラッシュコマンドからすでに利用されている機能と、今後のUI拡張（Textual TUIや追加コマンド）に向けて**Core層に先行実装・単体テスト完備されている基盤API**の両方が含まれています。
 
-| クラス・メソッド | 機能概要 | 現在のCLI接続状態 |
+| クラス・メソッド | 機能概要 | 現在のTUI/App接続状態 |
 | :--- | :--- | :--- |
 | `ChatHistory.append_turn` / `to_contents` / `clear` | ターン単位の履歴蓄積・API用展開・全消去 | ✅ **接続済**（通常対話・`/clear`） |
-| `MaterialStore.add_search_result` / `clear` / `format_for_prompt` | Web検索資料のSHA-256重複排除蓄積・破棄・先頭注入 | ✅ **接続済**（`/search`・`/search --clear`・`/clear --all`） |
-| `ChatHistory.rewind(steps)` | Function Calling整合性を壊さないターン単位の巻き戻し | 🔧 **Core実装済（CLI未接続）** |
-| `ChatHistory.get_turn(s)` / `format_turns_markdown` | 任意範囲ターンの抽出・クリップボード/再表示用Markdown整形 | 🔧 **Core実装済（CLI未接続）** |
-| `MaterialStore.add_user_document` / `remove` / `format_for_display` | ユーザー指定資料の追加（`source_hash` 更新対応）・個別削除・一覧表示 | 🔧 **Core実装済（CLI未接続）** |
-| `ContextCompactor.compact` / `ChatSession.compact` | 古い対話ターン群をLLMで4項目構造化サマリへ圧縮置換 | 🔧 **Core実装済（CLI未接続）** |
-| `ChatSession.export_context_markdown` | 前提資料＋要約＋選択ターンの一括Markdownエクスポート | 🔧 **Core実装済（CLI未接続）** |
+| `MaterialStore.add_user_document` / `remove` / `clear` / `format_for_prompt` | ユーザー提供資料のSHA-256重複排除蓄積・更新・削除・先頭注入 | ✅ **接続済**（`MaterialsModal`・`/materials`・`/clear --all`） |
+| `ChatHistory.rewind(steps)` | Function Calling整合性を壊さないターン単位の巻き戻し | ✅ **接続済**（`/rewind`・コマンドパレット） |
+| `ChatHistory.get_last_response_text` / カードコピー | 入力プロンプト・AI回答テキストの取得・コピー | ✅ **接続済**（`/copy`・各カード `[Copy]`・コマンドパレット） |
+| `ContextCompactor.compact` / `ChatSession.compact` | 古い対話ターン群をLLMで4項目構造化サマリへ圧縮置換 | ✅ **接続済**（`/compact`・コマンドパレット） |
+| `ChatSession.export_context_markdown` | 前提資料＋要約＋選択ターンの一括Markdownエクスポート | 🔧 **Core実装済（TUI未接続）** |
 
 #### 履歴と前提資料のデータ構造のポイント
 * **`ChatTurn` による境界保護 (`history.py`)**:
@@ -265,40 +294,42 @@ gemio/
 
 ---
 
-### 3.3 実行エンジン (`agent.py` vs `search.py` の完全分離)
+### 3.3 実行エンジン (`agent.py`) と入力テキスト診断 (`materials.py`)
 
 #### `ChatAgent` (`src/gemio/core/agent.py`)
 * `automatic_function_calling` を明示的に無効化（`disable=True`）し、自前の `_execute_agent_loop` でツール呼び出しを制御します。
-* **毎イテレーション動的評価**:
-  ループの各ステップ先頭で `self.prompt_composer.compose()` と `self.tool_provider.get_active_tools()` を呼び出して `config` を再構築します。これにより、ループ途中でAIが `activate_skill` や `request_tools` を実行すると、**次のAPIコール（直後のイテレーション）から即座に新しい手順やツールスキーマが有効化**されます。
+* **毎イテレーション動的評価 & Thinking 自動有効化**:
+  ループの各ステップ先頭で `self.prompt_composer.compose()` と `self.tool_provider.get_active_tools()` を呼び出して `config` を再構築し、あわせて `self.client.supports_thinking()` が `True` のモデルに対しては `ThinkingConfig(include_thoughts=True)` を動的付与します。取得された思考テキストは `AgentLogCategory.THOUGHT` として即時送出されます。これにより、ループ途中の `activate_skill` や `request_tools`、モデル切替が直後のイテレーションから即座に反映されます。
 * **ロール整合性の徹底保護（400 Bad Request 防止）**:
   1. **サーバーエラー中断時**: ツール実行後にAPIリトライ上限で失敗した場合、実行済みの `function_response` は破棄せず保持したまま、末尾に中断案内の `role="model"` テキスト応答を補完して `ChatTurn(aborted=True)` として確定保存します。
   2. **`AgentExecutionAborted` 発生時（Abort選択 / サーキットブレーカー発動）**: モデルが1ターンに複数の `function_call`（例: `[call_1, call_2, call_3]`）を返し、`call_1` で Abort が発生した場合、`call_1` に `[ABORTED]` 応答を付与するだけでなく、**未実行の後続 `call_2`, `call_3` に対してもスキップ通知の `function_response` を自動付与**してからループを抜けます（Gemini APIの「`function_call` の数と `function_response` の数が一致しなければならない」制約を守るため）。
-  3. **連続実行上限（`max_iterations`、CLIでは20回）到達時**: `on_iteration_limit` でユーザーが「中断」を選んだ場合は、途中の未完ツール往復を破棄して `[user_content]` のみにロールバックし、中断応答の `model` メッセージを添えてクリーンにターンを閉じます。
+  3. **連続実行上限（`max_iterations`、標準20回）到達時**: `on_iteration_limit` でユーザーが「中断」を選んだ場合は、途中の未完ツール往復を破棄して `[user_content]` のみにロールバックし、中断応答の `model` メッセージを添えてクリーンにターンを閉じます。
+  4. **`cancel_event` による安全なターン中断（TUI `Esc` 連動）**: ループ先頭・API応答直後・各ツール実行前後に `cancel_event.is_set()` を検査し、キャンセル検知時は未実行ツールのスキップ応答補完を行った上で `ChatTurn(aborted=True)` として安全にターンを終了します。
 
-#### `SearchAgent` (`src/gemio/core/search.py`)
-* `tools=[{"google_search": {}}]` 専用の設定で動作します（Gemini API仕様上、Google Search GroundingとカスタムFunction Callingの同時指定による競合もこの分離により完全回避されます）。
-* 連続 `/search` による深掘り検索のために独立した `self.search_history` を持ちますが、通常プロンプトが送信された際（`GemioCLI.run_chat_prompt`）や `-n`/`--new` 指定時、`/clear` 実行時にリセットされます。
-* APIエラー発生時は追加した `user` クエリを `pop()` でロールバックし、`SearchResult(succeeded=False)` を返すことで、エラーメッセージが `MaterialStore` に登録されるのを防ぎます。
+#### 入力テキスト診断 & 無害化 (`src/gemio/core/context/materials.py`)
+* Web検索・Web検索支援機能の全面廃止（`#018`）に伴い `core/search.py` は削除され、作業前提資料の手動追加時に利用する診断・無害化関数群を `core/context/materials.py` に統合しています：
+  * **`diagnose_user_pasted_text()` / `sanitize_pasted_text()`**: ユーザーが `MaterialsModal` 等に貼り付けたテキストを検査し、秘密鍵・APIキー・`.env` 形式機密代入を **`has_blocking_secrets`（登録ブロック）**、ローカルパス表記を **注意喚起（非ブロック）**、不可視文字・チャット制御トークンを **無害化推奨**、IPI 疑い表現や 8,000 / 20,000 文字超のサイズを **警告** として構造化返却（`InputTextDiagnosis`）します。
 
 ---
 
-### 3.4 プロンプト合成・Skills・ツール管理 (`prompts.py`, `skills/`, `tools/`)
+### 3.4 プロンプト合成・Skills・ツール管理＆ガバナンス基盤 (`prompts.py`, `skills/`, `tools/`)
 
-* **`SystemPromptComposer` の合成順序**:
-  1. `base_instruction`（`DEFAULT_SYSTEM_INSTRUCTION`）
-  2. `DEVELOPER_MODE_INSTRUCTION_ADDON`（`dev_mode=True` の場合のみ）
-  3. `tool_provider.get_catalog_prompt()`（`DynamicToolsetProvider` 使用時のみ動的ツールカタログを出力）
-  4. `skill_manager.build_catalog_prompt()`（登録スキルが1件以上ある場合のみ一覧を出力）
-  5. `skill_manager.build_active_skills_prompt()`（有効化中のスキルの Markdown 本文を出力）
-  6. `extra_sections`（任意の固定文字列または `Callable[[], str]`）
+* **`SystemPromptComposer` の合成順序（レイヤー責務分離）**:
+  1. `base_instruction`（`DEFAULT_SYSTEM_INSTRUCTION`：上位層非依存の汎用基本原則・外部情報の推測禁止・作業前提資料ルール）
+  2. `extra_sections`（任意の固定文字列または `Callable[[], str]`。`GemioController` では `project.get_system_instruction()` を注入）
+  3. `tool_provider.get_tool_instructions()`（有効かつアクティブな `Toolset.system_instruction` を自動合成）
+  4. `tool_provider.get_catalog_prompt()`（`DynamicToolsetProvider` 使用時のみ動的ツールカタログを出力）
+  5. `skill_manager.build_catalog_prompt()`（登録スキルが1件以上ある場合のみ一覧を出力）
+  6. `skill_manager.build_active_skills_prompt()`（有効化中のスキルの Markdown 本文を出力）
 * **`SkillLoader` & `SkillManager` (`core/skills/`)**:
-  * 走査対象は `src/gemio/core/skills/builtin/*/SKILL.md` と `<project_root>/.gemio/skills/*/SKILL.md` の固定2箇所（深さ1階層のみ、上限256KB、シンボリックリンク不可）。同名スキルはプロジェクト側で上書きされます。
+  * 走査対象は `src/gemio/core/skills/builtin/*/SKILL.md`、`~/.gemio/skills/*/SKILL.md`、および `<project_root>/.gemio/skills/*/SKILL.md` の固定3箇所（深さ1階層のみ、上限256KB、シンボリックリンク不可）。同名スキルは後の階層（グローバル < プロジェクト側）で上書きされます。
   * 外部YAMLライブラリに依存しない軽量パーサ `parse_skill_markdown()` でフロントマターを解析し、本文はクロージャ `_body_loader` 内に閉じ込めて `activate()` 時まで遅延ロードします。
-* **`ToolRegistry` & `ToolProvider` (`core/tools/`)**:
-  * `StaticToolProvider`（デフォルト）は全登録ツール＋`_extra_tools`（`activate_skill`）を常時公開します。
-  * `DynamicToolsetProvider`（`--dynamic-tools` 指定時）は、`always_active=True` のツールセット＋`request_tools`＋`_extra_tools` のみを初期公開し、AIからの要求やスキルの `recommended_toolsets` 連動によってアクティブ集合を動的に拡張します。
-  * 未知または未有効のツール名をAIが呼び出した場合でも例外で落とさず、`[ERROR] ... request_tools(...) を呼び出して有効化してください` という自己修復用の案内文字列を返します。
+* **`ToolRegistry`・`ToolProvider`・`ToolExecutionGuard` (`core/tools/`)**:
+  * `ToolPolicy` / `ApprovalRequirement` により、4段階のリスク区分（`READ_ONLY`, `WRITE_LOCAL` [拡張ツール既定], `HIGH_RISK`, `EXTERNAL_EGRESS` [全承認モードで常に全文確認]）、プリフライト検証フック、呼び出し回数上限デフォルト、出力無害化・Spotlighting（`[EXTERNAL_UNTRUSTED_DATA: ...]`）を宣言的に制御します。
+  * `ToolExecutionGuard` は `self_managed_guard=False` のツール呼び出しに対して「CB検査 → クォータ検査 → プリフライト検証 → シークレット解決 → HITL承認確認 → `ToolRuntimeContext` 束縛実行 → 出力保護」を一貫適用します。
+  * `ToolRuntimeContext`（`ContextVar`）により API スキーマを汚さず `check_cancelled()`, `emit_log()`, スコープ限定 `get_secret()` を提供し、`ChatAgent` の `cancel_event` も既存 `execute(name, args, executor)` シグネチャ互換のまま継承されます。
+  * `load_user_toolsets()` が `~/.gemio/tools/*.py` をロードし、`scan_project_tool_candidates()` が `<project_root>/.gemio/tools/*.py` を `exec_module()` なしで SHA-256 事前スキャンします。
+  * `Toolset.enabled = False` のツールセットは `StaticToolProvider`・`DynamicToolsetProvider` 双方で有効ツール・固有プロンプト・カタログから除外され、呼び出し時は `[ERROR]` 案内を返します。
 
 ---
 
@@ -324,7 +355,9 @@ gemio/
   * `normal`: 全変更ツールで確認プロンプトを表示。
   * `edit`: 通常変更は自動承認、`force_confirm_in_edit=True` が指定された `delete_path` と `run_sandbox_command` のみ確認プロンプトを表示。
   * `trust`: 全変更ツールを自動承認。
-* **サーキットブレーカー (`_rejection_pending`) の状態遷移**:
+* **共有サーキットブレーカー (`CircuitBreaker`) の統合と状態遷移**:
+  * `Project.__init__` は外部の統一 `CircuitBreaker` インスタンスを受け取れ（`_rejection_pending` は `self._circuit_breaker.pending` への `@property` 委譲）、`GemioController` 配下では `Project` と拡張ツール（`ToolExecutionGuard`）が同一の `CircuitBreaker` を共有します。
+  * `Project.agent_toolsets()` / `DeveloperProject.agent_toolsets()` が返す `Toolset` には `self_managed_guard=True` が設定されており、二重承認を回避しつつ承認拒否時の遮断および `ask_user` 時の解除を双方向に連動させます。
   ```text
   [初期状態: _rejection_pending = False]
        │
@@ -366,77 +399,87 @@ gemio/
 
 ---
 
-## 5. `gemio.cli` & `gemio.cli.ui` パッケージ詳細仕様
+## 5. `gemio.app`・`gemio.tui`・`gemio.cli` パッケージ詳細仕様
 
-### 5.1 `GemioCLI`（セッション制御・DI・コマンドディスパッチ）
-* `GemioCLI(args, ui_backend: GemioUI | None = None)` は、UIバックエンドをコンストラクタ注入（省略時は `RichConsoleUI()`）で受け取ります。
-* 単一の `GenAIClient` インスタンス（`self.ai_client`）を `ChatAgent` と `SearchAgent` で共有しているため、`/model` コマンドで `self.ai_client.set_model(...)` を呼ぶだけで通常対話・Web検索・要約圧縮すべての使用モデルが一括で切り替わります。
-* **Ctrl+C (`KeyboardInterrupt`) の2段階制御 (`run`)**:
-  * `prompt_user_input`（入力待ち中）や `/model`・`/trust` の選択プロンプト中の `Ctrl+C` は、入力をキャンセルしてセッションを継続します。
-  * `dispatch_input`（AI思考・ツール実行・Web検索中）の `Ctrl+C` は、`self.project.terminate_active_process()` で実行中サブプロセスを即座にキルし、中断メッセージを出してプログラムを終了します。
+### 5.1 `gemio.app`（UI非依存のアプリケーション制御・コマンド解析層）
+`src/gemio/app/` は Textual を一切インポートせず、スラッシュコマンド実行と TUI メニュー・ショートカット操作の双方が共通利用するビジネスロジック層です。
+* **`AppConfig` (`config.py`)**: 起動オプションの正規化、パス検証（`AppStartupError`）、`--trust`/`--edit` の初期承認モード解決を行います。
+* **`SessionSnapshot` (`state.py`)**: UI ヘッダーやモーダルが参照する不変スナップショットを定義します。
+* **`parse_slash_command` (`commands.py`)**: 入力文字列を型付きコマンド構造体（`ClearCommand`, `ModelCommand`, `MaterialsCommand`, `RewindCommand`, `CompactCommand`, `CopyCommand` 等）または `ChatPromptInput` へ変換します。
+* **`SecretStore` & `TrustedProjectToolsStore` (`app/secrets.py`)**:
+  * `SecretStore` は環境変数またはオンデマンド・マスク入力で得た拡張ツール用シークレットをメモリ内のみに保持します。
+  * `TrustedProjectToolsStore` はプロジェクト固有 `.gemio/tools/*.py` の SHA-256 を `~/.gemio/trusted_project_tools.json` に記録し、`trusted` / `new` / `modified` を判定します。
+* **`GemioController` (`controller.py`)**:
+  * 単一の `GenAIClient` を `ChatAgent`・`ContextCompactor` で共有し、単一の `CircuitBreaker`・`ToolQuotaManager`・`SecretStore`・`ToolExecutionGuard` で `Project` と拡張ツールを統合制御します。
+  * `resolve_pending_project_tool()`, `load_skipped_project_tool()`, `list_toolsets_status()`, `set_toolset_enabled()`, `set_tool_secret()`, `clear_tool_secret()`, `set_tool_quota_override()`, `clear_tool_quota_override()` のツール管理 API を提供します。
+  * `list_materials()` / `add_user_material()` / `remove_material()` / `clear_materials()` の作業前提資料管理 API（機密診断付き）を提供します。
+  * `in_container` かつ環境変数 API キー未設定時はクライアント初期化を保留し（`needs_api_key_input == True`）、TUI の `ApiKeyModal` 完了後に `set_api_key()` で結線します。
+  * `cancel_active_execution()` により `cancel_event.set()` と `project.terminate_active_process()` を同時実行し、**アプリ自体を落とさず進行中ターンと子プロセスのみを安全に停止**します。
 
 ---
 
-### 5.2 4層UIアーキテクチャ (`cli/ui/`) と将来の Textual TUI 移行設計
+### 5.2 `gemio.tui`（Textual TUI 4ゾーン画面・モーダル・同期ブリッジ層）
+`src/gemio/tui/` は最小 `80×24` 端末・256色環境・特殊フォント非依存を満たす Textual フルスクリーンTUI実装です。
+* **4ゾーン構成 (`app.py`, `widgets/`)**:
+  1. `StatusHeader`: プロジェクト名、動作モード、承認モード、モデル名、コンテキスト健全性（`Ctx`）＋保持資料数（`M`）をリアルタイム表示。
+  2. `ChatTimeline` & `TurnWidget`:
+     * **`UserMessageCard`**: `Static(..., markup=False)` により Markdown・Richマークアップを一切解釈せず、**入力されたプロンプト・記号・インデントを生テキストのまま正確に表示**します。
+     * **`ActivityGroup`**: ツール呼び出し・リトライ警告・思考テキストを `Collapsible` で折りたたみ集約します。
+     * **`AssistantMessageCard`**: Textual `Markdown` ウィジェットでリッチ描画します。
+  3. `ActivityBar` + `PromptComposer`: ASCIIスピナー・経過秒数・`[Esc: ターン中断]` と、改行・折り返し連動の自動高さ伸縮（3〜8行）・`Ctrl+J` 送信・`Enter` 改行・標準 `F7`➔`Backspace` 全消去・`Ctrl+Z`/`Ctrl+Y` Undo/Redoを備えた入力欄。
+  4. `Footer`: キーバインド表示（`F1`:ヘルプ / `F2`:モデル / `F3`:承認切替 / `F4`:入力欄 / `^Q`:終了）および `GemioCommandProvider`（`Ctrl+P` コマンドパレット）連携。
+* **`ThreadModalBridge` (`bridge.py`) と全15種 `ModalScreen` (`screens/`)**:
+  * 重い AI 通信・`/sandbox` 診断はすべて `@work(thread=True)` ワーカースレッド上で実行します。
+  * ワーカースレッドからの承認要求・`ask_user`・上限確認・未設定シークレット入力・ツールクォータ追加確認時は、`ThreadModalBridge` が `app.call_from_thread` ＋ `threading.Event` でメインスレッドに `ApprovalModal` / `AskUserModal` / `IterationLimitModal` / `SecretInputModal` / `ToolQuotaModal` をプッシュし、メインイベントループを一切ブロックせずにユーザーの応答を返します。
+  * `/tools` からは `ToolsModal`（＋ `ToolQuotaEditModal` / `SecretInputModal` / `ProjectToolsTrustModal`）を開き、ツールセット一覧・ON/OFF・シークレット設定・回数上限上書き・スキップツールの後追い読み込みを行えます。
+  * `/materials`（および `TokenUsageModal` の `[資料管理 (/materials)]` ボタン）からは `MaterialsModal` を開き、登録済み資料の一覧・プレビュー・手動追加・削除を行えます。
 
-`src/gemio/cli/ui/` は、現行のコンソールUIを維持しつつ将来フルスクリーンTUI（`Textual`）へ無痛移行できるよう、以下の4層に分離されています。
+---
 
-1. **`base.py` (`GemioUI` 抽象基底クラス)**:
-   スピナー制御コンテキストマネージャ（`thinking_status`, `search_status`, `pause_status`）、通常対話表示系、検索対話表示系、および対話入力プロンプト系の全メソッド契約を定義。
-2. **`renderables.py`（純粋描画パーツ生成層）**:
-   `console.print()` を一切呼ばず、データを受け取って Rich の `Panel` / `Table` / `Group` オブジェクトやヘッダーHTML文字列を返す純粋関数群（`build_*_panel`）。Textual の `Static` や `RichLog` ウィジェットにそのまま渡して描画できます。また、ログ文字列から `AgentLogCategory` を判定する `classify_agent_log()` を備えています。
-3. **`prompts.py`（対話入力層）**:
-   `prompt_toolkit` によるマルチライン入力セッション（`Esc+Enter` 送信、`Esc+Backspace` Undo可能クリア）と、`rich.prompt` による確認・選択プロンプトを提供します。
-4. **`rich_ui.py` (`RichConsoleUI` 具象クラス)**:
-   `self.console` と進行中スピナー `self._active_status` を内部保持し、`prompt_approval_choice` や `prompt_ask_user_response` 等の対話プロンプト呼び出し時には内部で自動的に `with self.pause_status():` を適用してスピナー描画崩れを防ぎます。
+### 5.3 `gemio.cli`（プリフライト検証 & ブートストラップ層）
+* `src/gemio/cli/main.py` は引数解析（`parse_args`）、TTY接続検査（`check_tty_available`）、ディレクトリ・サンドボックス事前検証（`create_controller_from_args`）を行い、通過後に `GemioApp(controller).run()` を起動して終了コードを返します。
 
 ---
 
 ## 6. 主要処理のシーケンス・データフロー
 
-### 6.1 起動・初期化・サンドボックス検証フロー
-1. `main()` ➔ `parse_args()` でCLI引数を解析し、`GemioCLI(args)` を生成。
-2. `_resolve_project_path()` で対象ディレクトリの存在を検証。
-3. `_determine_initial_approval_mode()` で `--trust`（事前同意プロンプトあり、拒否時は `--edit` または `normal` へフォールバック）および `--edit` から初期承認モードを決定。
-4. `--dev` 指定時は `DeveloperProject` を初期化（コンテナ判定・脱獄構成チェック。違反時は `SandboxSecurityError` パネルを表示して終了）。`in_container` かつ環境変数にAPIキー未設定なら `prompt_api_key_for_container()` でマスク入力を取得。
-5. `ToolRegistry` に `project.agent_toolsets()` ＋ `get_builtin_toolset()` ＋ `load_project_toolsets()` を登録し、`--dynamic-tools` の有無に応じて `DynamicToolsetProvider` または `StaticToolProvider` を構築。
-6. `SkillLoader.load_all()` でスキルを読み込み、`SkillManager` のメタツール（`activate_skill`）をプロバイダへ登録し、`SystemPromptComposer`・`GenAIClient`・`ChatSession`・`ChatAgent`・`SearchAgent` を結線。
-7. `run()` でウェルカムバナー（および `--dev` 時は `/sandbox` 診断パネル）を表示し、REPLループを開始。
+### 6.1 起動・プリフライト検証・オンボーディングチェーン
+1. `main()` ➔ `run_cli()` ➔ `parse_args()` でCLI引数を解析。
+2. `check_tty_available()` で対話型TTYであることを確認し、`AppConfig.from_namespace()` でパス存在を検証。
+3. `GemioController(config)` を生成（`--dev` 時は `DeveloperProject` の脱獄構成チェックを実行し、違反時は TUI 起動前に `SandboxSecurityError` を標準エラー出力へ出して終了コード `1` で終了）。
+4. `GemioApp(controller).run()` を開始し、`on_mount` のオンボーディングチェーンを実行：
+   * `needs_api_key_input` なら `ApiKeyModal` でマスク入力を取得（キャンセル時は終了コード `1`）。
+   * `--trust` 指定時は `TrustConsentModal` で同意確認（拒否時は `--edit` または `normal` へフォールバック）。
+   * `has_pending_project_tools` なら `ProjectToolsTrustModal` で `.gemio/tools/*.py` ごとに TOFU 信頼確認を実施。
+   * `--dev` 指定時はワーカーでサンドボックス診断を実行し、`danger` 警告があれば自動で `SandboxStatusModal` を開いて通知。
 
 ---
 
-### 6.2 通常対話・Function Calling・承認/Abort・`ChatTurn` 確定フロー
+### 6.2 通常対話・Worker実行・モーダル承認・ターン中断フロー
 ```text
-User入力 ➔ GemioCLI.run_chat_prompt()
-  ├─ 1. search_agent.reset_history() (直前の検索深掘り文脈をクリア)
-  └─ 2. with ui.thinking_status(): chat_agent.process_prompt(user_input)
-        ├─ project.on_prompt_start() (_rejection_pending = False)
-        ├─ [Loop: 最大 max_iterations 回]
-        │    ├─ session.build_request_contents(turn_contents) (前提資料があれば先頭合成)
-        │    ├─ config = {tools: provider.get_active_tools(), system_instruction: composer.compose()}
-        │    ├─ client.generate_content(..., usage_source="chat") (リトライ + トークン記録)
-        │    ├─ [function_calls がある場合]
-        │    │    └─ 各 call について provider.execute(name, args)
-        │    │         ├─ 変更系ツールなら Project._check_circuit_breaker() ➔ _confirm()
-        │    │         │    └─ UI確認時は RichConsoleUI.pause_status() でスピナー自動一時停止
-        │    │         └─ AgentExecutionAborted 発生時は未実行call分もダミー応答を補完しループ脱出
-        │    └─ [最終テキスト応答の場合] ループ完了
-        ├─ ChatTurn を構築し session.history.append_turn(turn) で確定保存
-        └─ finally: project.on_prompt_end() (_rejection_pending = False)
+PromptSubmitted ➔ GemioApp._start_chat_worker()
+  ├─ 1. メインスレッドに TurnWidget(UserMessageCard: 生テキスト) を即時マウント
+  └─ 2. @work(thread=True): controller.run_chat_turn(prompt)
+        ├─ cancel_event 生成 & ターンログコールバック保持
+        ├─ ChatAgent.process_prompt(..., cancel_event=cancel_event)
+        │    ├─ ツール呼び出しログは call_from_thread で ActivityGroup (折りたたみ) へ追記
+        │    ├─ 変更承認 / ask_user 発生時:
+        │    │    └─ ThreadModalBridge がメインスレッドへ ApprovalModal / AskUserModal を push し Event.wait()
+        │    └─ 実行中に Esc が押された場合:
+        │         └─ cancel_active_execution() が子プロセスを即時中断し、未実行call補完後に aborted=True で終了
+        └─ 完了時: AssistantMessageCard (Markdown) と StatusHeader を更新し入力待ちへ復帰
 ```
 
 ---
 
-### 6.3 `/search` Web検索〜`MaterialStore` 蓄積〜プロンプト先頭インジェクションフロー
+### 6.3 `/materials` による作業前提資料登録・`MaterialStore` 蓄積〜プロンプト先頭注入フロー
 ```text
-`/search <query>` ➔ GemioCLI.handle_search_command()
-  ├─ 1. with ui.search_status(): result = search_agent.search(query, new_session=...)
-  │      └─ GenAIClient.generate_content(contents=search_history, tools=[google_search], usage_source="search")
-  ├─ 2. result.succeeded == True の場合のみ:
-  │      chat_session.materials.add_search_result(query, response_text, sources)
-  │      (本文の SHA-256 ハッシュで重複排除、物理パスや暗号化URLは非保持)
-  └─ 3. 次回の通常プロンプト送信時:
-         ChatSession.build_request_contents() が直近の user 発話先頭に【作業前提資料】を自動合成して送信
+/materials ➔ MaterialsModal（「手動で追加」タブ）
+  ├─ 1. ユーザーがタイトルと本文を入力 ➔ リアルタイムで diagnose_user_pasted_text() が機密/パス/不可視文字を診断
+  ├─ 2. [資料に追加] 押下 ➔ GemioController.add_user_material() 経由で最終機密検証後に MaterialStore へ登録
+  ├─ 3. 以降の対話ターンで ChatSession.build_request_contents() が直近ユーザー発話先頭へ【作業前提資料】を自動注入
+  │     （ChatHistory 本体は汚れないため肥大化しない）
+  └─ 4. 以降のターン中いつでも `/materials`（または `/materials rm` / `/materials clear`）で閲覧・削除・クリア可能
 ```
 
 ---
@@ -444,12 +487,14 @@ User入力 ➔ GemioCLI.run_chat_prompt()
 ## 7. Pythonライブラリとしての公開APIリファレンス
 
 ### 7.1 `gemio` トップレベル公開シンボル一覧
-`src/gemio/__init__.py` は、`cli`（`rich` や `prompt_toolkit`）をインポートせず、外部のPythonアプリケーションや自動化スクリプトから軽量にインポートできるよう設計されています。
+`src/gemio/__init__.py` は、`tui` や `cli` をインポートせず、外部のPythonアプリケーションや自動化スクリプトから軽量にインポートできるよう設計されています。
 
-* **エージェント & クライアント**: `GenAIClient`, `TokenUsageTracker`, `ChatAgent`, `ChatTurnResult`, `SearchAgent`, `SearchResult`
-* **コンテキスト & セッション**: `ChatSession`, `ChatHistory`, `ChatTurn`, `MaterialStore`, `ReferenceMaterial`, `MaterialKind`, `ContextCompactor`, `CompactionResult`, `compute_sha256`
-* **プロンプト & モデル設定**: `SystemPromptComposer`, `build_system_instruction`, `DEFAULT_SYSTEM_INSTRUCTION`, `DEVELOPER_MODE_INSTRUCTION_ADDON`, `DEFAULT_SEARCH_INSTRUCTION`, `DEFAULT_COMPACTION_INSTRUCTION`, `DEFAULT_AI_MODEL_NAME`, `MODEL_PRESETS`, `MODEL_ALIASES`, `resolve_model_name`, `AgentLogCategory`
-* **Skills & ツール基盤**: `SkillLoader`, `SkillManager`, `SkillSpec`, `parse_skill_markdown`, `ToolRegistry`, `Toolset`, `ToolSpec`, `ToolProvider`, `StaticToolProvider`, `DynamicToolsetProvider`, `get_builtin_toolset`, `load_project_toolsets`, `agent_tools`, `get_current_date`, `get_current_time`
+* **パッケージメタ情報**: `__version__` (`"0.4.0"`)
+* **アプリケーション制御 (`app`)**: `AppConfig`, `AppStartupError`, `GemioController`, `InteractionHandler`, `SessionSnapshot`, `SecretStore`, `TrustedProjectToolsStore`, `TrustStatus`, `ToolsCommand`, `get_default_trust_store_path`, `parse_slash_command`, `validate_project_dir`, `APP_DEFAULT_MAX_ITERATIONS`
+* **エージェント・通信**: `GenAIClient`, `TokenUsageTracker`, `ChatAgent`, `ChatTurnResult`
+* **コンテキスト & セッション・入力診断**: `ChatSession`, `ChatHistory`, `ChatTurn`, `MaterialStore`, `ReferenceMaterial`, `MaterialKind`, `ContextCompactor`, `CompactionResult`, `compute_sha256`, `DIAGNOSIS_CAUTION_CHARS`, `DIAGNOSIS_WARNING_CHARS`, `SizeLevel`, `InputTextDiagnosis`, `diagnose_user_pasted_text`, `sanitize_pasted_text`
+* **プロンプト & モデル設定**: `SystemPromptComposer`, `DEFAULT_SYSTEM_INSTRUCTION`, `DEFAULT_COMPACTION_INSTRUCTION`, `PROJECT_SYSTEM_INSTRUCTION`, `DEVELOPER_PROJECT_INSTRUCTION`, `DEFAULT_AI_MODEL_NAME`, `MIN_SUPPORTED_GEMINI_MAJOR`, `EXCLUDED_MODEL_KEYWORDS`, `MODEL_PRESETS`, `MODEL_ALIASES`, `ModelInfo`, `extract_model_version`, `normalize_model_id`, `resolve_model_name`, `is_text_generation_model`, `is_thinking_supported`, `model_info_from_sdk`, `get_fallback_model_catalog`, `sort_model_catalog`, `AgentLogCategory`
+* **Skills & ツール基盤・ガバナンス**: `SkillLoader`, `SkillManager`, `SkillSpec`, `get_user_skills_dir`, `parse_skill_markdown`, `ApprovalRequirement`, `ToolPolicy`, `format_tool_approval_description`, `summarize_arg_value`, `ToolRuntimeContext`, `bind_tool_context`, `get_current_tool_context`, `reset_tool_context`, `CircuitBreaker`, `ToolQuotaManager`, `ToolExecutionGuard`, `apply_output_governance`, `truncate_tool_output`, `wrap_untrusted_external_output`, `TrustOrigin`, `ToolRegistry`, `Toolset`, `ToolSpec`, `ToolProvider`, `StaticToolProvider`, `DynamicToolsetProvider`, `get_builtin_toolset`, `ProjectToolCandidate`, `get_user_tools_dir`, `scan_project_tool_candidates`, `load_tool_candidate`, `load_user_toolsets`, `load_project_toolsets`, `agent_tools`, `get_current_date`, `get_current_time`
 * **プロジェクト & セキュリティ**: `Project`, `DeveloperProject`, `APPROVAL_MODE_NORMAL`, `APPROVAL_MODE_EDIT`, `APPROVAL_MODE_TRUST`, `AgentExecutionAborted`, `SandboxSecurityError`, `scrub_environment`, `is_sensitive_env_key`, `truncate_command_output`, `summarize_text_for_display`
 
 ---
@@ -486,7 +531,10 @@ for ts in project.agent_toolsets():
 registry.register_toolset(get_builtin_toolset())
 
 provider = StaticToolProvider(registry=registry)
-composer = SystemPromptComposer(dev_mode=False, tool_provider=provider)
+composer = SystemPromptComposer(
+    tool_provider=provider,
+    extra_sections=[project.get_system_instruction()],
+)
 
 # 3. クライアント・セッション・エージェントの生成と実行
 client = GenAIClient(model_name="flash")
@@ -518,3 +566,13 @@ finally:
 | 日付 | 更新者 | ステータス | 変更内容の要約 |
 | :--- | :--- | :--- | :--- |
 | 2026-11-14 | AI Agent | 運用中 | 初版作成。3層レイヤー構造、全モジュール責務マップ、`core` / `project` / `cli` の詳細仕様、CLI接続状態マトリクス、主要シーケンス、公開ライブラリAPIを体系化。 |
+| 2026-11-16 | AI Agent | 運用中 | システムインストラクションの3層責務分離（`project/prompts.py`, `cli/prompts.py` の新設、`Project.get_system_instruction()` の導入、`core` からの `dev_mode` 廃止）および `__version__`（`v0.1.1`）公開APIを反映。 |
+| 2026-11-17 | AI Agent | 運用中 | Textual TUI 一本化・4層パッケージ再編（`#014` / `v0.2.0`）に伴い、4層単方向依存（`cli` ➔ `tui` ➔ `app` ➔ `project` ➔ `core`）、`GemioController`、`GemioApp` / `ThreadModalBridge` / 9種モーダル、安全なターン中断、および公開APIを更新。 |
+| 2026-11-21 | AI Agent | 運用中 | 動的モデルカタログ・スペックキャッシュと Thinking 自動統合（`#015`：`ModelInfo`、`GenAIClient.list_available_models` / `supports_thinking`、`AgentLogCategory.THOUGHT`、`ModelSelectModal` 動的更新）およびクロスプラットフォーム向けキーバインド刷新（`Ctrl+J`送信・`F4`入力欄移動・`Ctrl+Y` Redo維持）を反映。 |
+| 2026-11-22 | AI Agent | 運用中 | 動的モデル抽出条件の厳密化（`gemini-3` 以上＋7除外語部分一致除外）、ソート仕様変更（動的優先➔新バージョン順・同一バージョン順序維持）、デフォルトモデル `gemini-4-neon` および `carbon`/`hydrogen` 追加、ならびに `ModelSelectModal` のワイド化・余白解消を反映。 |
+| 2026-11-23 | AI Agent | 運用中 | 作業エージェント連携型Web検索と検索スイッチ（`#016` / `v0.3.0`：`SearchAgent` ステートレス化、`web_search` ツールのプリフライト検査＋全モード全文常時確認、`Toolset.enabled`、`+WEB`/`-WEB` ヘッダーバッジ、および `/search` 単発検索＋任意資料追加）を反映。 |
+| 2026-11-24 | AI Agent | 運用中 | Google Search Grounding 廃止と人間介在型 Web 検索支援（`#017`：`request_user_search`、`UserSearchModal`、入力テキスト診断 `diagnose_user_pasted_text`、`/web`・`/materials`・`MaterialsModal`、同ターン資料即反映フロー）を反映。 |
+| 2026-11-24 | AI Agent | 運用中 | Web検索・Web検索支援機能の全面廃止（`#018`：`core/search.py` 廃止と入力テキスト診断の `core/context/materials.py` 統合、`UserSearchModal`/`+WEB`/`-WEB`/`/web` 撤去、`/materials` 手動専用化、公開API整理）を反映。 |
+| 2026-11-25 | AI Agent | 運用中 | Tools ガバナンス基盤強化・外部拡張基盤（`#019`：`ToolPolicy`, `ToolRuntimeContext`, `CircuitBreaker`, `ToolQuotaManager`, `ToolExecutionGuard`, `~/.gemio/` グローバルロード, TOFU 検証 `TrustedProjectToolsStore`, `SecretStore`, `/tools` コマンド & `ToolsModal` 等全15種モーダル構成）を反映。 |
+| 2026-11-28 | AI Agent | 運用中 | `#020` 実装に伴い、`app/prompts.py`（`APP_MATERIALS_GUIDANCE_INSTRUCTION`）の撤去、`examples/tools/` リファレンス構成、および全12テストモジュール構成を反映。 |
+| 2026-11-29 | AI Agent | 運用中 | マイナーバージョン更新（`v0.4.0`）に伴い、公開パッケージメタ情報（`__version__`）を `"0.4.0"` に同期。 |

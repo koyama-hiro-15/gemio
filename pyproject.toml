@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gemio"
-version = "0.1.0"
-description = "Gemio: AI Assistant & Sandbox-Ready Development Agent Library and CLI"
+version = "0.4.0"
+description = "Gemio: AI Assistant & Sandbox-Ready Development Agent Library and TUI"
 readme = "README.md"
 license = { file = "LICENSE" }
 authors = [
@@ -34,13 +34,20 @@ classifiers = [
 ]
 dependencies = [
     "google-genai",
-    "prompt_toolkit",
     "rich",
+    "textual",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "pytest-asyncio",
 ]
 
 [project.urls]
 Homepage = "https://github.com/koyama-hiro-15/gemio"
 Repository = "https://github.com/koyama-hiro-15/gemio"
+Changelog = "https://github.com/koyama-hiro-15/gemio/blob/main/CHANGELOG.md"
 Issues = "https://github.com/koyama-hiro-15/gemio/issues"
 
 [project.scripts]
@@ -52,3 +59,5 @@ where = ["src"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

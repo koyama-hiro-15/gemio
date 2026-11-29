@@ -3,7 +3,8 @@
 
 本ドキュメントでは、これまでに実施したAIコーディングエージェントプロジェクトの構成整理、自動テスト導入、機能拡張、およびバグ修正などの主な作業内容を要約して記録します。
 
-> **⚠️ 注意:** サマリに内容を追記する際は、必ず末尾に追記し、作業日付を付加すること。
+> **⚠️ 注意:** サマリに内容を追記する際は、必ず末尾に追記し、作業日付を付加すること。  
+> **💡 参照ガイド:** 以下の第1章〜第4章はプロジェクト初期構築時（2026年10月時点）の記録です。現行のパッケージ構成・最新アーキテクチャ仕様については **[`manuals/07_ARCHITECTURE_REFERENCE.md`](../manuals/07_ARCHITECTURE_REFERENCE.md)** を、各機能設計書の一覧は **[`docs/README.md`](./README.md)** を参照してください。
 
 ---
 
@@ -380,3 +381,113 @@
     - `07_ARCHITECTURE_REFERENCE.md`: 3層レイヤー単方向依存ルール、全モジュール責務マップ、`core` / `project` / `cli`（4層UI）の詳細内部仕様、CLI接続状態マトリクス、主要処理シーケンス、および公開ライブラリAPIリファレンスを策定。
     - `08_CONTRIBUTING_GUIDE.md`: 開発環境セットアップ、アーキテクチャ制約、5つの機能拡張レシピ、セキュリティ定数変更時の同期チェックリスト、全12単体テストモジュールの責務・モック鉄則、およびドキュメント運用規約を策定。
     - 旧 `06_MANUAL_TEST_GUIDELINE.md` を `09_MANUAL_TEST_GUIDELINE.md` へ繰り下げて新機能の手動テストケースを拡充し、`manuals/README.md` およびルート `README.md` のナビゲーションをエンドユーザー編（`01`〜`06`）・コントリビューター編（`07`〜`09`）の2部構成へ更新。
+- **2026年11月16日**: Gemioリポジトリのオープンソース公開（`v0.1.0`）およびバージョン番号管理運用の開始
+  - **プロトタイプ版の一般公開**:
+    - 本日（2026年11月16日）付けで、Gemio リポジトリをプロトタイプ版（**`v0.1.0`**）としてオープンソース公開。
+  - **バージョン番号管理の導入**:
+    - 以降の変更についてセマンティックバージョニングに準拠したバージョン番号管理を開始し、`pyproject.toml`、`src/gemio/__init__.py`（`__version__`）、`README.md`、および本サマリーにてバージョン番号を同期・記録する運用を策定。
+- **2026年11月16日**: システムインストラクションの3層パッケージ責務分離（`core` ➔ `project` / `cli`）およびパッチバージョン更新（**`v0.1.1`**）
+  - **`gemio.core` の純粋汎用化と上位層依存の完全排除 (`src/gemio/core/prompts.py`, `src/gemio/core/__init__.py`)**:
+    - `DEFAULT_SYSTEM_INSTRUCTION` から `Project` 固有ツール（`ask_user`, `syntax_check`, `get_structure` 等）および `CLI` 固有コマンド（`/search`）への言及を分離し、コマンド名非依存の「外部情報および不確実な事実に関するルール」と「作業前提資料の取り扱いに関するルール」のみに整理。
+    - `DEVELOPER_MODE_INSTRUCTION_ADDON`、`build_system_instruction`、および `SystemPromptComposer` の `dev_mode` 引数を後方互換なしで撤去し、`base_instruction` ➔ `extra_sections` ➔ `tool_catalog` ➔ `skills` の順で動的に合成する設計へ整理。
+  - **`gemio.project` および `gemio.cli` へのプロンプト移設 (`src/gemio/project/prompts.py`, `src/gemio/cli/prompts.py`)**:
+    - `src/gemio/project/prompts.py` を新設し、`PROJECT_SYSTEM_INSTRUCTION` および `DEVELOPER_PROJECT_INSTRUCTION` を定義。`Project.get_system_instruction()` と `DeveloperProject.get_system_instruction()` による継承ポリモーフィズムで動作モードに応じたルールを提供するよう実装。
+    - `src/gemio/cli/prompts.py` を新設し、`/search`・`/s` コマンドの案内を行う `CLI_SEARCH_GUIDANCE_INSTRUCTION` を定義して `GemioCLI` から `SystemPromptComposer(extra_sections=[...])` へ注入するよう更新。
+  - **バージョン更新（`v0.1.0` ➔ `v0.1.1`）とテスト・マニュアル同期**:
+    - 機能変化を伴わない内部設計整理のため、パッチバージョンを1つ上げて **`v0.1.1`** に更新（`pyproject.toml`, `src/gemio/__init__.py` の `__version__`, `README.md`）。
+    - `tests/test_core_tools_and_prompts.py`, `tests/test_project_base.py`, `tests/test_project_developer.py`, `tests/test_cli_main.py` の単体テストおよび `manuals/07_ARCHITECTURE_REFERENCE.md`, `08_CONTRIBUTING_GUIDE.md` を最新仕様に更新。
+- **2026年11月17日**: 設計書管理方式のADR型3桁連番・ステータス運用への移行および `docs/README.md` の新設（`v0.1.1`）
+  - **ドキュメント運用ルールの刷新 (`docs/DOCUMENTATION_RULE.md`, `manuals/08_CONTRIBUTING_GUIDE.md`)**:
+    - 現行アーキテクチャ仕様の唯一の正（Single Source of Truth）を `manuals/07_ARCHITECTURE_REFERENCE.md` と定め、`docs/design/` は設計意図・経緯（Why）を残すADR型の3桁連番ログ（`NNN_*.md`）として分離管理する方針を策定。
+    - ライフサイクルを表すステータス区分（`実装完了（現行）` / `一部更新（#NNN 参照）` / `置換済み（Superseded by #NNN）`）と、後続リファクタリング時の軽量メンテナンス手順（本文書き直し不要・ヘッダー注記方式）を規定。
+  - **既存設計書13ファイルの連番リネームと最新ステータス反映 (`docs/design/001_` 〜 `013_`)**:
+    - `docs/design/` 配下の全13設計書を作成順の `001_web_search.md` 〜 `013_core_package_refactoring.md` へリネームし、現行コードとの整合に応じたステータス更新、後続設計書・現行仕様書への案内注記追加、および設計書間の相互リンク更新を実施。
+  - **設計書インデックスの新設とナビゲーション整備 (`docs/README.md`, `README.md`, `manuals/README.md`, `docs/PROJECT_SUMMARY.md`)**:
+    - 全設計書・技術資料のステータス一覧とレイヤー別逆引きを備えた `docs/README.md` を新設し、ルート `README.md`・`manuals/README.md` からの導線および本サマリー冒頭の初期構築章に関する参照ガイド注記を追加。
+- **2026年11月17日**: Textual フルスクリーン TUI への完全一本化、4層パッケージ再編（`app` / `tui` / `cli`）、およびマイナーバージョン更新（**`v0.2.0`**）
+  - **UI基盤の Textual 完全一本化と要求システム要件の策定 (`pyproject.toml`, `docs/design/014_textual_tui_architecture.md`)**:
+    - 旧 `rich + prompt_toolkit` ストリーム型コンソールUI（`src/gemio/cli/ui/`）および `prompt_toolkit` 依存を完全撤廃し、Textual ベースのフルスクリーン TUI へ一本化。
+    - 最小 `80×24` 端末・256色互換・特殊フォント非依存・キーボード完結＋マウス操作・OSC 52 クリップボード連携・非TTYプリフライト検証を標準仕様として定義。
+  - **4層アーキテクチャへの再編と第3層 `gemio.app` の新設 (`src/gemio/app/`, `src/gemio/core/`)**:
+    - パッケージ構成を `cli` ➔ `tui` ➔ `app` ➔ `project` ➔ `core` の4層単方向依存へ刷新し、UI非依存の制御層 `src/gemio/app/`（`AppConfig`, `SessionSnapshot`, `SearchOutcome`, `InteractionHandler`, `parse_slash_command`, `GemioController`）を新設。
+    - `ChatAgent` / `SearchAgent` に `cancel_event` 連携を追加し、アプリを終了させずに実行中ターンと稼働中子プロセスのみを安全に停止してロール整合性を維持する `GemioController.cancel_active_execution()` を実装。
+    - Core先行実装機能であった `/copy`（回答コピー）、`/compact`（履歴要約圧縮）、`/rewind`（直近ターン巻き戻し）をコントローラおよびコマンド体系へ統合。
+  - **第4層 `gemio.tui`・`gemio.cli` の構築 (`src/gemio/tui/`, `src/gemio/cli/`)**:
+    - 4ゾーン画面（`StatusHeader`, `ChatTimeline`, `ActivityBar` + `PromptComposer`, `Footer`）と `TurnWidget` を実装。ユーザー入力プロンプト（`UserMessageCard`）および検索クエリは `markup=False` により生テキストをそのまま表示し、AI回答（`AssistantMessageCard`）は `Markdown` レンダリング、途中のツール・思考ログは `ActivityGroup`（`Collapsible`）へ折りたたみ集約。
+    - ワーカースレッドとメインスレッドを安全に仲介する `ThreadModalBridge`、全9種の `ModalScreen`（`ApprovalModal`, `AskUserModal`, `IterationLimitModal`, `SandboxStatusModal`, `TokenUsageModal`, `ModelSelectModal`, `TrustConsentModal`, `ApiKeyModal`, `HelpModal`）、および `Ctrl+P` コマンドパレット（`GemioCommandProvider`）を実装。
+    - `src/gemio/cli/main.py` を TTY・ディレクトリ・サンドボックス事前検証を行う薄いブートストラップ層へ刷新。
+  - **バージョン更新（`v0.1.1` ➔ `v0.2.0`）・ヘッドレスTUIテスト整備・ドキュメント完全同期**:
+    - バージョンを **`v0.2.0`** に更新（`pyproject.toml`, `src/gemio/__init__.py`, `README.md`）。
+    - `tests/test_app_controller_and_commands.py`, `tests/test_tui_app.py`, `tests/test_tui_modals.py`, `tests/test_cli_main.py` を整備して全12テストモジュール・80件の自動テスト合格を確認し、設計書（`#012` 置換ステータス更新、`#014` 実装完了）および `manuals/01`, `07`, `08`, `09` を最新仕様へ同期。
+- **2026年11月21日**: Textual TUI レイアウト・キーバインド改善、および動的モデルカタログ・Thinking（思考ログ）統合（`v0.2.0` / 設計書 `#015`）
+  - **TUI レイアウト崩れ・自動高さ調整の修正 (`src/gemio/tui/styles/app.tcss`, `src/gemio/tui/widgets/composer.py`)**:
+    - `StatusHeader` の全ステータスバッジ表示、対話カード・検索カード右上の `[Copy]` ボタン表示、および `HelpModal` の「閉じる」ボタン表示が画面外へ押し出されていた CSS レイアウト不具合を修正。
+    - `PromptTextArea` のボーダー高さ（2行分）およびソフトラップ行数を考慮した自動伸縮計算へ修正し、1行目改行時から即座にエディタが伸長するように改善。
+    - `ActivityGroup`（折りたたみログ）展開時の高さ、および全9種 `ModalScreen` のダイアログ高さを表示内容の行数に合わせてフィットさせるよう最適化（最小 `80×24` でも下部ボタンが隠れないことを自動テストで保証）。
+  - **クロスプラットフォーム向けキーバインド刷新 (`src/gemio/tui/app.py`, `composer.py`, `welcome.py`, `screens/help.py`)**:
+    - Windows Terminal 等で衝突する `Alt+Enter`（送信）および `Alt+Backspace`（全消去）の独自割り当てを撤廃し、`Ctrl+J` 送信 / `Enter` 改行 / `F7`➔`Backspace` 全消去に統一。
+    - プロンプトエディタへフォーカスを戻す `F4` ショートカットをフッターに追加し、`Ctrl+Y` はエディタ標準の Redo を維持して回答コピーを `[Copy]` ボタン・`/copy` (`/cp`)・コマンドパレットへ集約。
+  - **動的モデルカタログ・スペック取得基盤と Thinking 思考ログ統合 (`docs/design/015_dynamic_model_catalog_and_thinking.md`, `core/`, `app/`, `tui/`)**:
+    - `core/models.py`（SDK非依存維持）に `ModelInfo`、テキスト生成モデル抽出フィルタ（`is_text_generation_model`）、Thinking 対応判定（`is_thinking_supported`）、および `AgentLogCategory.THOUGHT` を実装。
+    - `GenAIClient` に `models.list()` / `models.get()`（`v1beta` 優先＋フォールバック）を用いたセッション内モデルキャッシュ基盤と、Thinking 対応モデルでの自動 `ThinkingConfig(include_thoughts=True)` 付与（万一の400エラー時自動解除フォールバック付き）を実装。
+    - `ChatAgent` から思考テキストを逐次通知して `ActivityGroup` へリアルタイム表示するよう統合し、`ModelSelectModal`（`F2` / `/model`）およびコマンドパレットで API モデル一覧・`[Think]` バッジ・最大コンテキスト長を動的表示できるよう刷新（全86テスト合格）。
+- **2026年11月22日**: モデル選択ダイアログのレイアウト改善、および動的モデル抽出・ソート仕様・デフォルトモデルの刷新（設計書 `#015` 更新）
+  - **テキスト生成モデルの絞り込み・ソート条件とプリセットの刷新 (`src/gemio/core/models.py`)**:
+    - `is_text_generation_model()` の対象を `generateContent` 対応・`'gemini-'` 直後が数字かつメジャーバージョン `3` 以上（`gemini-2` 以下を除外）・除外キーワード（`tts`, `image`, `live`, `transcribe`, `translate`, `omni`, `nano-banana`）不含へと厳密化。
+    - `ModelInfo.is_dynamic` と `extract_model_version()` を追加し、`sort_model_catalog()` を「動的取得モデル優先 ➔ バージョン番号降順（同一バージョン内の並び順は維持）」へ刷新。
+    - デフォルトモデル（`DEFAULT_AI_MODEL_NAME`）を `"gemini-4-neon"` へ変更し、Gemini 4 新モデル（`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`）を `MODEL_PRESETS` / `MODEL_ALIASES` に追加（既存の `gemini-flash-latest` 等も削除せず保持し直接指定互換を維持）。
+  - **`ModelSelectModal` のワイド化と下部余白の解消 (`src/gemio/tui/screens/model.py`, `src/gemio/tui/styles/app.tcss`)**:
+    - ダイアログ幅を `max-width: 112` へ拡大し、リスト領域を `height: 1fr` 化してモデル件数・端末サイズに応じた高さ算出を行うことでダイアログ下部の空白を解消。あわせて各行をセル幅基準の `Text.truncate` で1行省略描画に統一。
+- **2026年11月23日**: 作業エージェント連携型Web検索（Agent-as-a-Tool）、`+WEB`/`-WEB` 検索スイッチ、単発 `/search` ＋任意資料追加の実装、およびマイナーバージョン更新（**`v0.3.0`** / 設計書 `#016`）
+  - **`SearchAgent` の完全ステートレス化と3層ガードレールの実装 (`src/gemio/core/search.py`, `prompts.py`, `tools/`)**:
+    - 旧 `search_history`（連続検索履歴）を撤廃し、ローカル履歴・`MaterialStore`・過去検索文脈を一切引き継がない完全1問1答（ステートレス）な `SearchAgent` へ刷新。
+    - プリフライト安全性検査 `validate_search_query_safety()`（ローカル物理パス・秘密鍵やAPIキー等の機密パターン・600文字上限による原稿/コード丸ごと貼り付け阻止）および暗号化リダイレクトURLを除いて整形する `format_search_result_for_tool()` を実装。
+    - `Toolset` に `enabled: bool = True` を追加し、`StaticToolProvider` / `DynamicToolsetProvider` 双方で有効ツール一覧・動的カタログを自動同期する基盤を整備。
+  - **`ChatAgent` からの `web_search` ツール統合と常時全文確認・汎用機密保護ルール (`src/gemio/app/`, `src/gemio/cli/main.py`)**:
+    - `GemioController` に `web_search(query)` ツールを結線し、`NORMAL` / `EDIT` / `TRUST` の承認モードに関わらず**常に送信プロンプト全文（省略なし）を `ApprovalModal` で人間が確認**する仕様を実装（拒否時はファイル操作用サーキットブレーカーに非干渉、実行中は `Esc` ターン中断と完全連動）。
+    - 検索プロンプトおよび機密除外ルールをコーディング以外の文書作成・企画・一般リサーチにも対応するよう3領域（①文書・業務情報、②個人情報・非公開固有名詞、③コード・環境・認証情報）で定義し、`+WEB` / `-WEB`（一律デフォルトON、`--no-web-search` 対応、`/search on|off` 切替）と動的同期。
+    - 既存の `/search <query>` は `MaterialStore` へ自動蓄積しない単発検索へ変更し、`save_search_result_to_materials()`（`/search --save`）による任意での資料追加に対応。
+  - **TUI `+WEB` / `-WEB` バッジ・`[+ 資料に追加]` ボタン・テスト・ドキュメント同期 (`src/gemio/tui/`, `tests/`, `docs/`, `manuals/`)**:
+    - `StatusHeader` の承認バッジ右隣にクリックで切り替え可能な `+WEB`（強調色） / `-WEB`（太字解除・減光グレー `.badge-web-off`）バッジを配置し、`SearchTurnWidget` に `[+ 資料に追加]` ボタンとフォーカス自動復帰を実装。
+    - バージョンを **`v0.3.0`** に更新（`pyproject.toml`, `src/gemio/__init__.py`, `CHANGELOG.md`, `README.md`, `manuals/07_ARCHITECTURE_REFERENCE.md`）。
+    - 全12テストモジュール・88件の単体・統合・ヘッドレスTUIテスト合格を確認し、`#016`・`#001`・`#002`・`docs/README.md`・`manuals/01,02,03,05,07,08,09`・`README.md` を同期更新。
+- **2026年11月24日**: Google Search Grounding 廃止および人間介在型 Web 検索支援（Human-Assisted Web Search）・作業前提資料管理の実装（設計書 `#017` / 議事録 `docs/tech_docs/web_search_design_minutes.md`）
+  - **Core 層の刷新 (`src/gemio/core/search.py`, `prompts.py`, `context/materials.py`)**:
+    - 正式リリースに向けた利用規約適合性レビューの結果、Google Search Grounding（`SearchAgent`・`DEFAULT_SEARCH_INSTRUCTION`・`MaterialKind.WEB_SEARCH`・`SearchTurnWidget`・`/search`）を廃止。
+    - 新規に貼り付け入力テキスト診断 `diagnose_user_pasted_text()`（APIキー/秘密鍵等の機密混入ブロック、ローカルパス注意喚起、不可視文字・チャット制御トークン検知、IPI疑い/HTML/サイズ警告）、無害化 `sanitize_pasted_text()`、Spotlighting 境界整形 `format_user_search_response()` を実装。
+  - **App / TUI 層の刷新 (`src/gemio/app/`, `src/gemio/tui/`)**:
+    - `request_user_search` ツールを結線し、AI提案クエリのプリフライト検査後に専用モーダル `UserSearchModal`（推奨クエリごとの `[Copy]` / ホスト環境限定 Google検索 `[Open]`、複数行 `TextArea`、リアルタイム入力テキスト診断、`[通常応答で送信]` vs `[前提資料に追加し送信]` 選択）を表示するフローを実装（`TRUST` モード維持、前提資料登録時は二重送信を避け同ターン次イテレーションへ即反映）。
+    - コマンドを `/web [on|off]`（`+WEB` / `-WEB` 切替）と `/materials [clear | rm <id>]`（管理モーダル `MaterialsModal` 開覧・手動追加・削除）へ再編し、`TokenUsageModal` からの資料管理導線および全91件の単体・ヘッドレスTUIテスト合格を確認。
+- **2026年11月24日**: Web検索・Web検索支援機能の全面廃止と作業前提資料（`/materials`）の手動専用化（設計書 `#018`）
+  - **Web機能の全面撤去 (`src/gemio/core/`, `app/`, `tui/`, `cli/`)**:
+    - 実用面・操作負担の検証判断に基づき、`request_user_search` ツール、`UserSearchModal`、`UserSearchRequest` / `UserSearchReply`、`+WEB` / `-WEB` スイッチ（`/web` コマンド・`--no-web-search` CLIオプション・`#hdr-web` ヘッダーバッジ・`SessionSnapshot.web_search_enabled`）、`AgentLogCategory.SEARCH`、`TokenUsageTracker.search_api_calls`、`APP_WEB_SEARCH_*` インストラクションをすべて廃止。
+  - **作業前提資料管理（`/materials`）と入力診断の統合維持 (`src/gemio/core/context/materials.py`, `app/prompts.py`, `tests/`)**:
+    - `src/gemio/core/search.py` を廃止し、汎用的な入力テキスト診断・無害化機能（`diagnose_user_pasted_text()`, `sanitize_pasted_text()`, `InputTextDiagnosis`）を `src/gemio/core/context/materials.py` へ移設統合。
+    - `app/prompts.py` を `APP_MATERIALS_GUIDANCE_INSTRUCTION` へ整理し、テストスイートを整理・更新して全89件の単体・ヘッドレスTUIテスト合格を確認。
+- **2026年11月25日**: Tools ガバナンス基盤強化（承認機構・AI制御・統一サーキットブレーカー統合）および外部拡張基盤の実装（設計書 `#019`）
+  - **Core 層ツールガバナンス基盤とグローバルロード (`src/gemio/core/tools/`, `skills/`, `prompts.py`, `agent.py`)**:
+    - `policy.py`（`ApprovalRequirement` 4段階リスク区分・`ToolPolicy`・`EXTERNAL_EGRESS` 全モード全文確認）、`context.py`（APIスキーマ非干渉の `ContextVar` ベース `ToolRuntimeContext`：`check_cancelled()`, `emit_log()`, スコープ限定 `get_secret()`）、および `guard.py`（統一 `CircuitBreaker`, `ToolQuotaManager`, `ToolExecutionGuard`, 不可視文字無害化＋汎用 Spotlighting タグ `[EXTERNAL_UNTRUSTED_DATA: ...]`）を新設。
+    - `load_user_toolsets()`（`~/.gemio/tools/*.py`）および `SkillLoader` の `~/.gemio/skills/` 3階層ロード対応、さらに `.gemio/tools/*.py` を `exec_module()` なしで SHA-256 事前スキャンする `scan_project_tool_candidates()` を実装。
+    - `SystemPromptComposer` への有効/アクティブ `Toolset.system_instruction` 自動合成統合、および `ChatAgent` からのライフサイクル連携・`cancel_event` 継承伝播を実装。
+  - **`Project` / `DeveloperProject` との統一 `CircuitBreaker` 共存統合 (`src/gemio/project/`)**:
+    - 既存の直接利用 API の後方互換を維持（`_rejection_pending` を共有 `CircuitBreaker.pending` への `@property` 化、`self_managed_guard=True` 付与）しつつ、`Project` と拡張ツール間の相互遮断・`ask_user` 解除を一元化。
+  - **App / TUI 層統合（TOFU・オンデマンドシークレット・クォータ・`/tools` 管理画面）(`src/gemio/app/`, `src/gemio/tui/`)**:
+    - `SecretStore`（メモリ保持のみ）および `TrustedProjectToolsStore`（`~/.gemio/trusted_project_tools.json` による TOFU 検証）を新設し、`GemioController` へ統合。
+    - `ThreadModalBridge`・`GemioApp` へオンボーディング TOFU モーダル（`ProjectToolsTrustModal`）、オンデマンド・マスク入力（`SecretInputModal`）、回数上限確認（`ToolQuotaModal`）、および `/tools` 管理画面（`ToolsModal`, `ToolQuotaEditModal`）を統合。
+  - **検証およびドキュメント同期 (`tests/`, `manuals/`, `docs/`)**:
+    - 単体・結合・ヘッドレス TUI テストを拡充して全97件合格を確認し、設計書 `#019`、`docs/README.md`、および `manuals/01`, `02`, `06`, `07`, `08`, `09` を最新仕様へ同期（`examples/tools/` への個別 API サンプルは公式仕様資料提供後の別タスクとして切り出し）。
+- **2026年11月28日**: Tavily Web検索・ページ本文抽出 外部拡張ツールの実装および本体整合整理（設計書 `#020` / `v0.3.0`）
+  - **Tavily 外部拡張ツールリファレンス (`examples/tools/tavily_search.py`, `examples/tools/README.md`)**:
+    - 外部パッケージ非依存の標準ライブラリ（`urllib.request`）ベースで `tavily_search`（`POST /search`）および `tavily_extract`（`POST /extract`）を実装し、`Toolset`（`tavily_web_search`, `required_secrets=("TAVILY_API_KEY",)`）として公開。
+    - 多層防御として、送信前静的検証（`tvly-` 等機密トークン・ローカルパス・長文/改行・SSRF対象ホスト/IP直指定ブロック）、`EXTERNAL_EGRESS` 全モード全文承認、`HTTPRedirectHandler` オーバーライドによるリダイレクト全面禁止、2MBレスポンス上限、`ctx.check_cancelled()` 連携、ログ/エラーからのキーマスク、`[TAG_REMOVED]` による境界タグ無害化置換、セッション内 LRU キャッシュ（最大50件）、およびクォータ上限（1ターン5回 / 1セッション30回）を組み込み。
+  - **本体側整理 (`src/gemio/core/context/materials.py`, `src/gemio/app/`)**:
+    - `materials.py` の `_SECRET_RULES` へ Tavily API キー形式（`tvly-...`）を追加。
+    - 不要となった `APP_MATERIALS_GUIDANCE_INSTRUCTION` および `src/gemio/app/prompts.py` を廃止・削除。
+  - **検証およびドキュメント同期 (`tests/`, `manuals/`, `docs/`)**:
+    - `tests/test_example_tavily_tools.py` 等を拡充し、全12テストモジュール・133件の単体・統合・ヘッドレス TUI テスト合格を確認。設計書 `#020`、`docs/README.md`、および `manuals/06`, `07`, `08` を最新仕様へ同期。
+- **2026年11月29日**: マイナーバージョン更新（**`v0.4.0`**）および使用ライブラリのクレジット記載
+  - **バージョン番号更新 (`v0.3.0` ➔ `v0.4.0`)**:
+    - `#017`〜`#020` における内蔵 Web 検索機能の廃止、`/materials` 管理・入力診断、Tools ガバナンス＆外部拡張基盤（`/tools`, `~/.gemio/`, TOFU 信頼検証, オンデマンドシークレット, クォータ制御）、および Tavily 外部拡張ツールリファレンス（`examples/tools/tavily_search.py`）の追加を反映し、`pyproject.toml`、`src/gemio/__init__.py`、`tests/test_core_tools_and_prompts.py`、`CHANGELOG.md`、`README.md`、`manuals/07_ARCHITECTURE_REFERENCE.md` を **`0.4.0`** へ同期更新。
+  - **`CHANGELOG.md` および `README.md` の整備とクレジット追加**:
+    - `CHANGELOG.md` に `v0.4.0`（2026-11-29）の変更履歴と比較リンクを整理・確定。
+    - `README.md` へ外部拡張基盤・`/tools` コマンド・`examples/tools/`・`docs/design/ 001_〜020_` の案内を反映し、第9章「ライセンス・クレジット」にランタイム直接依存（`google-genai`, `textual`, `rich`）および開発・テスト依存（`pytest`, `pytest-asyncio`）のクレジット一覧を追記。

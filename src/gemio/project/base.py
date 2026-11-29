@@ -8,7 +8,10 @@ from pathlib import Path
 from typing import Callable
 
 from gemio.core.exceptions import AgentExecutionAborted
+from gemio.core.tools.guard import CircuitBreaker
+from gemio.core.tools.policy import ApprovalRequirement, ToolPolicy
 from gemio.core.tools.registry import Toolset
+from gemio.project.prompts import PROJECT_SYSTEM_INSTRUCTION
 
 
 # 読み取り・書き込みともに完全拒否する機密ファイルパターン（多言語・クラウド対応）
@@ -203,6 +206,7 @@ class Project:
         approval_callback: Callable[[str], bool | str] | None = None,
         ask_user_callback: Callable[[str, list[str] | None, str], str] | None = None,
         approval_mode: str | None = None,
+        circuit_breaker: CircuitBreaker | None = None,
     ):
         """
         プロジェクトインスタンスを初期化します。
@@ -225,7 +229,22 @@ class Project:
             self._approval_mode = APPROVAL_MODE_NORMAL if require_approval else APPROVAL_MODE_TRUST
         self.approval_callback = approval_callback
         self.ask_user_callback = ask_user_callback
-        self._rejection_pending: bool = False
+        self._circuit_breaker: CircuitBreaker = (
+            circuit_breaker if circuit_breaker is not None else CircuitBreaker()
+        )
+
+    @property
+    def circuit_breaker(self) -> CircuitBreaker:
+        """共有または内部保持しているサーキットブレーカーインスタンスを返します。"""
+        return self._circuit_breaker
+
+    @property
+    def _rejection_pending(self) -> bool:
+        return self._circuit_breaker.pending
+
+    @_rejection_pending.setter
+    def _rejection_pending(self, value: bool) -> None:
+        self._circuit_breaker.pending = bool(value)
 
     @property
     def path(self) -> str:
@@ -331,12 +350,7 @@ class Project:
         直前の操作が拒否されているにもかかわらず、ユーザーへの報告・相談なしに連続して
         変更操作（ファイル書き換え等を含む）が試行された場合、サーキットブレーカーを作動させます。
         """
-        if self._rejection_pending:
-            self._rejection_pending = False
-            raise AgentExecutionAborted(
-                "承認拒否後にユーザーへの説明・確認を行わず連続して変更操作が試行されたため、"
-                "安全保護（サーキットブレーカー）により作業を強制中止しました。"
-            )
+        self._circuit_breaker.check_and_raise()
 
     def _confirm(self, action_description: str, *, force_confirm_in_edit: bool = False) -> bool:
         """
@@ -1316,12 +1330,20 @@ class Project:
 
     def agent_toolsets(self) -> list[Toolset]:
         """AIエージェントに提供するツール群を論理ツールセット（Toolset）のリストとして返します。"""
+        read_only_policy = ToolPolicy(
+            approval=ApprovalRequirement.READ_ONLY,
+            triggers_circuit_breaker=False,
+            blocked_when_rejection_pending=False,
+        )
         return [
             Toolset.from_callables(
                 name="project_interaction",
                 description="仕様確認や作業方針の相談をユーザーへ行う対話ツールセット",
                 funcs=[self.ask_user],
                 always_active=True,
+                default_policy=read_only_policy,
+                self_managed_guard=True,
+                trust_origin="builtin",
             ),
             Toolset.from_callables(
                 name="project_explore",
@@ -1333,6 +1355,9 @@ class Project:
                     self.get_file_metadata,
                 ],
                 always_active=False,
+                default_policy=read_only_policy,
+                self_managed_guard=True,
+                trust_origin="builtin",
             ),
             Toolset.from_callables(
                 name="project_read",
@@ -1344,6 +1369,9 @@ class Project:
                     self.syntax_check,
                 ],
                 always_active=False,
+                default_policy=read_only_policy,
+                self_managed_guard=True,
+                trust_origin="builtin",
             ),
             Toolset.from_callables(
                 name="project_write",
@@ -1357,5 +1385,15 @@ class Project:
                     self.delete_path,
                 ],
                 always_active=False,
+                default_policy=ToolPolicy(approval=ApprovalRequirement.WRITE_LOCAL),
+                tool_policies={
+                    "delete_path": ToolPolicy(approval=ApprovalRequirement.HIGH_RISK),
+                },
+                self_managed_guard=True,
+                trust_origin="builtin",
             ),
         ]
+
+    def get_system_instruction(self) -> str:
+        """Project の提供ツールおよび承認・探索仕様に対応するシステムインストラクションを返します。"""
+        return PROJECT_SYSTEM_INSTRUCTION.strip()

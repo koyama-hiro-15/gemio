@@ -10,6 +10,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 from gemio.core.exceptions import AgentExecutionAborted
+from gemio.core.tools.guard import CircuitBreaker
+from gemio.core.tools.policy import ApprovalRequirement, ToolPolicy
 from gemio.core.tools.registry import Toolset
 from gemio.project.base import (
     ALLOWED_ENV_FILES,
@@ -19,6 +21,7 @@ from gemio.project.base import (
     SENSITIVE_ENV_DIR_NAMES,
     Project,
 )
+from gemio.project.prompts import DEVELOPER_PROJECT_INSTRUCTION
 
 
 class SandboxSecurityError(PermissionError):
@@ -374,6 +377,7 @@ class DeveloperProject(Project):
         ask_user_callback: Callable[[str, list[str] | None, str], str] | None = None,
         container_name: str | None = None,
         approval_mode: str | None = None,
+        circuit_breaker: CircuitBreaker | None = None,
     ):
         """
         DeveloperProjectを初期化し、サンドボックス環境の安全性検証を行います。
@@ -385,6 +389,7 @@ class DeveloperProject(Project):
             ask_user_callback: AIからユーザーへの質問・確認（ask_userツール）実行時に呼び出されるUIコールバック。
             container_name: ホストOS起動時に委譲先とするDockerコンテナ名またはID（省略時は自動探索）。
             approval_mode: 承認モード（"normal" | "edit" | "trust"）。指定時は require_approval より優先。
+            circuit_breaker: 拡張ツールと共有する統一サーキットブレーカーインスタンス（任意）。
         """
         super().__init__(
             project_path,
@@ -392,6 +397,7 @@ class DeveloperProject(Project):
             approval_callback=approval_callback,
             ask_user_callback=ask_user_callback,
             approval_mode=approval_mode,
+            circuit_breaker=circuit_breaker,
         )
         self.container_name: str | None = container_name
         self.execution_mode: str = ""  # "in_container" または "host_docker"
@@ -1404,5 +1410,12 @@ class DeveloperProject(Project):
             description="隔離されたDockerサンドボックス内でビルド・テスト・検証コマンドを実行するツールセット",
             funcs=[self.run_sandbox_command],
             always_active=False,
+            default_policy=ToolPolicy(approval=ApprovalRequirement.HIGH_RISK),
+            self_managed_guard=True,
+            trust_origin="builtin",
         )
         return base_toolsets + [sandbox_toolset]
+
+    def get_system_instruction(self) -> str:
+        """基本の Project ルールに加え、開発者モード（サンドボックス実行）のシステムインストラクションを返します。"""
+        return f"{super().get_system_instruction()}\n\n{DEVELOPER_PROJECT_INSTRUCTION.strip()}"

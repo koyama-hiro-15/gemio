@@ -1,9 +1,9 @@
 # 🛠️ Gemio コントリビューション & 拡張開発ガイド
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年11月14日  
+**最終更新日:** 2026年11月28日  
 **ステータス:** 運用中  
-**対象システム:** Gemio リポジトリ全体 (`src/gemio/`, `tests/`, `manuals/`, `docs/`, `Dockerfile`, `compose.yaml`)  
+**対象システム:** Gemio リポジトリ全体 (`src/gemio/`, `examples/`, `tests/`, `manuals/`, `docs/`, `Dockerfile`, `compose.yaml`)  
 
 ### 【要約】
 本マニュアルは、Gemio本体への機能追加・バグ修正・コードレビューを行うコントリビューター向けの実践開発ガイドです。開発環境の構築、厳守すべきアーキテクチャ制約、よく行う機能拡張（スラッシュコマンド追加、Projectツール追加、標準スキル追加、Core基盤APIのUI接続）の具体的な実装手順、セキュリティ定数変更時の同期チェックリスト、全12モジュールの単体テスト設計、およびドキュメント運用ルールを定めます。
@@ -21,8 +21,8 @@
    - [3.1 新しいスラッシュコマンドを追加する](#31-新しいスラッシュコマンドを追加する)
    - [3.2 `Project` / `DeveloperProject` に新しいツールを追加する](#32-project--developerproject-に新しいツールを追加する)
    - [3.3 パッケージ標準の組み込みスキル（`builtin/`）を追加する](#33-パッケージ標準の組み込みスキルbuiltinを追加する)
-   - [3.4 UIパネル・対話プロンプトを追加・変更する（4層UI規約）](#34-uiパネル対話プロンプトを追加変更する4層ui規約)
-   - [3.5 先行実装済みのCoreコンテキストAPIをCLI/TUIへ接続する](#35-先行実装済みのcoreコンテキストapiをclituiへ接続する)
+   - [3.4 Textual TUI ウィジェット・モーダル画面を追加・変更する](#34-textual-tui-ウィジェットモーダル画面を追加変更する)
+   - [3.5 先行実装済みのCoreコンテキストAPIをApp/TUIへ接続する](#35-先行実装済みのcoreコンテキストapiをapptuiへ接続する)
 4. [セキュリティ・定数変更時の同期チェックリスト](#4-セキュリティ定数変更時の同期チェックリスト)
 5. [単体テストスイート（`pytest`）の構成とテスト作成ガイド](#5-単体テストスイートpytestの構成とテスト作成ガイド)
    - [5.1 全12テストモジュールの責務一覧](#51-全12テストモジュールの責務一覧)
@@ -69,8 +69,8 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 ---
 
 ### 1.3 改修作業の標準ステップ
-1. **現状コードと設計書の確認**: 関連する `src/gemio/` の最新コードおよび `docs/design/` の設計書を確認します（推論や記憶だけで修正しないこと）。
-2. **設計書の作成・更新（中規模以上の機能変更時）**: `docs/DOCUMENTATION_RULE.md` に従い、`docs/design/` に設計書を作成または更新します。
+1. **現状コードと設計書の確認**: 関連する `src/gemio/` の最新コード、現行仕様の正である [`07_ARCHITECTURE_REFERENCE.md`](./07_ARCHITECTURE_REFERENCE.md)、および [`docs/README.md`](../docs/README.md) から関連する `docs/design/NNN_*.md` 設計書（ステータス・注記を含む）を確認します（推論や記憶だけで修正しないこと）。
+2. **設計書の作成・更新（中規模以上の機能変更時）**: [`docs/DOCUMENTATION_RULE.md`](../docs/DOCUMENTATION_RULE.md) に従い、`docs/design/` に3桁連番（`NNN_*.md`）で設計書を作成して [`docs/README.md`](../docs/README.md) に登録します（後続のリファクタリングで旧設計書を置き換える場合は、旧設計書先頭のステータス・注記を更新します）。
 3. **実装と構文検証**: コード修正後、Pythonファイルの構文エラーがないことを確認します。
 4. **単体テストの追加と全件実行**: `tests/` の対応モジュールにテストを追加し、`pytest` が全件合格することを確認します。
 5. **隔離環境での手動テスト（UI・対話挙動変更時）**: [`09_MANUAL_TEST_GUIDELINE.md`](./09_MANUAL_TEST_GUIDELINE.md) の `git worktree` 手順に従い、メインツリーを汚さずに実機確認を行います。
@@ -82,12 +82,11 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 
 コントリビューション時は、以下のアーキテクチャ制約を必ず守ってください（一部は単体テストで自動検査されています）。
 
-1. **レイヤー単方向依存（`cli` ➔ `project` ➔ `core`）の維持**:
-   * `core` から `project` や `cli` をインポートしてはいけません。
-   * `project` から `cli` をインポートしてはいけません。
-2. **UI依存の完全隔離**:
-   * `core`、`project`、および `src/gemio/__init__.py` に `rich` や `prompt_toolkit` をインポートさせないでください。
-   * `src/gemio/cli/main.py` にも `rich` や `prompt_toolkit` を直接インポートしてはいけません（`test_main_py_has_no_direct_prompt_toolkit_or_rich_imports` で検証）。必ず `GemioUI` インターフェース経由で呼び出してください。
+1. **4層レイヤー単方向依存（`cli` ➔ `tui` ➔ `app` ➔ `project` ➔ `core`）の維持**:
+   * 下位レイヤーから上位レイヤーをインポートしてはいけません。
+2. **UIフレームワーク依存の完全隔離**:
+   * `core`、`project`、`app`、および `src/gemio/__init__.py` に `textual` や `rich` をインポートさせないでください（`test_app_controller_and_commands.py` および `test_cli_main.py` でAST自動検証されています）。
+   * 旧 `prompt_toolkit` への依存は撤去済みのため、再導入しないでください。
 3. **軽量モジュールのSDK非依存**:
    * `src/gemio/core/exceptions.py` と `src/gemio/core/models.py` には `google.genai` をインポートしないでください。
 4. **ローカル物理パスの秘匿**:
@@ -99,20 +98,19 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 
 ## 3. 機能拡張レシピ（How-To ガイド）
 
-### 3.1 新しいスラッシュコマンドを追加する
+### 3.1 新しいスラッシュコマンド・コマンドパレット操作を追加する
 
 例として `/example` コマンドを追加する場合、以下の4ステップで実装します：
 
-1. **純粋パネル生成関数の追加 (`src/gemio/cli/ui/renderables.py`)**:
-   * `build_example_panel(...) -> Panel` を実装します（ここでは `console.print` を呼ばず `Panel` を返します）。
-   * あわせて `build_help_panel()` のコマンド一覧にも `/example` の説明を追記します。
-2. **UIインターフェースと具象実装への追加 (`base.py`, `rich_ui.py`, `ui/__init__.py`)**:
-   * `GemioUI` (`src/gemio/cli/ui/base.py`) に `@abstractmethod def print_example_panel(...) -> None:` を追加します。
-   * `RichConsoleUI` (`src/gemio/cli/ui/rich_ui.py`) で `self.console.print(build_example_panel(...))` を実装します（対話入力を伴う場合は `with self.pause_status():` で囲みます）。
-3. **コマンドハンドラの実装 (`src/gemio/cli/main.py`)**:
-   * `GemioCLI` に `handle_example_command(self, user_input: str) -> None` を実装し、`dispatch_input()` に分岐を追加します。
-4. **単体テストの追加**:
-   * `tests/test_ui_renderables.py`（パネル描画検証）、`tests/test_ui_rich.py`（出力委譲検証）、`tests/test_cli_main.py`（`dispatch_input` 検証）にテストを追加します。
+1. **コマンド構造体とパーサの追加 (`src/gemio/app/commands.py`)**:
+   * `@dataclass(frozen=True) class ExampleCommand:` を定義して `ParsedInput` に加え、`parse_slash_command()` に解析分岐を追加します。
+2. **コントローラのユースケース実装 (`src/gemio/app/controller.py`)**:
+   * UI非依存の型付きメソッド `GemioController.run_example(...)` を実装します。
+3. **TUIアクション・ヘルプ・コマンドパレット連携 (`src/gemio/tui/`)**:
+   * `GemioApp.on_prompt_submitted` (`app.py`) で `ExampleCommand` をハンドリングします（重い処理は必ず `@work(thread=True)` で実行）。
+   * `GemioCommandProvider` (`commands_palette.py`) にエントリを追加して `Ctrl+P` からも呼び出せるようにし、`HelpModal` (`screens/help.py`) のコマンド一覧に説明を追記します。
+4. **単体テスト & ヘッドレスTUIテストの追加**:
+   * `tests/test_app_controller_and_commands.py`（コマンド解析・コントローラ検証）および `tests/test_tui_app.py` / `test_tui_modals.py`（`size=(80, 24)` Pilot検証）にテストを追加します。
 
 ---
 
@@ -129,8 +127,9 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 3. **Docstring の記述**:
    * 先頭1行目に簡潔な機能概要（`extract_tool_summary` で動的カタログに使われます）を書き、`Args:` と `Returns:` を明記します。
 4. **`agent_tools()` と `agent_toolsets()` の両方へ登録（必須）**:
-   * `agent_tools()` リストに追加すると同時に、`agent_toolsets()` の適切な論理ツールセット（`project_explore`, `project_read`, `project_write`, `sandbox` 等）にも必ず追加してください。
+   * `agent_tools()` リストに追加すると同時に、`agent_toolsets()` の適切な論理ツールセット（`project_explore`, `project_read`, `project_write`, `sandbox` 等）に `self_managed_guard=True` および対応 `ToolPolicy` と合わせて必ず追加してください。
    * ※ `tests/test_core_tools_and_prompts.py` の `test_project_and_developer_project_agent_toolsets_match_agent_tools` により、両者の関数集合が完全一致していることがテスト強制されています。
+   * *(※外部拡張ツールとして追加する場合は `Project` 側ではなく [`06_SKILLS_AND_TOOLS_MANUAL.md`](./06_SKILLS_AND_TOOLS_MANUAL.md) の `ToolPolicy` / `ToolRuntimeContext` 仕様に従って作成してください。)*
 
 ---
 
@@ -143,23 +142,20 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 
 ---
 
-### 3.4 UIパネル・対話プロンプトを追加・変更する（4層UI規約）
+### 3.4 Textual TUI ウィジェット・モーダル画面を追加・変更する
 
-将来の `Textual` TUI 移行を妨げないため、UI変更時は以下のルールを守ってください：
-* **Rich マークアップのエスケープ**: ユーザー入力値、ファイルパス、例外メッセージ、コマンド出力などの動的文字列をマークアップ文字列に埋め込む際は、必ず `from rich.markup import escape` でエスケープしてください（例: `[a]` のような角括弧がマークアップタグと誤認されて消えるバグを防ぎます）。
-* **描画と出力の分離**: 色分けやテーブル構築ロジックはすべて `renderables.py` の `build_*` 関数内に書き、`rich_ui.py` はそれを `self.console.print()` するだけの薄い層に保ちます。
+`src/gemio/tui/` を変更・拡張する際は、以下の設計規約を守ってください：
+* **ユーザー入力のプレーンテキスト表示厳守**: ユーザー入力プロンプト（`UserMessageCard`）や検索クエリ表示、ファイルパス表示などの生テキストには必ず `Static(..., markup=False)` または `rich.text.Text` オブジェクトを使用し、Markdown解釈やマークアップ誤認が起きないようにしてください。一方、AIからの回答（`AssistantMessageCard`）は `Markdown` ウィジェットで描画します。
+* **環境互換性の維持（`80×24`・256色・特殊フォント非依存）**: 最小 `80×24` 端末で見切れないレスポンシブ設計とし、Nerd Fonts 専用アイコンは使用しないでください。また、すべての `ModalScreen` はキーボード操作のみで完結し `Esc` で安全に閉じられるようにしてください。
+* **メインイベントループの非ブロッキング厳守**: API通信や `docker inspect` 等のI/O処理は必ず `@work(thread=True)` で実行し、ワーカースレッドからモーダル確認を行う際は `ThreadModalBridge` (`tui/bridge.py`) を経由してください。
 
 ---
 
-### 3.5 先行実装済みのCoreコンテキストAPIをCLI/TUIへ接続する
+### 3.5 先行実装済みのCoreコンテキストAPIをApp/TUIへ接続する
 
-[`07_ARCHITECTURE_REFERENCE.md` (3.2節)](./07_ARCHITECTURE_REFERENCE.md#32-コンテキストセッション管理-corecontext) に記載の通り、以下の機能はすでに `gemio.core.context` に実装・テスト済みです。今後これらをスラッシュコマンドやTUI操作として公開する際は、以下の設計ルールに従ってください。
+`rewind`（`/rewind`）、`compact`（`/compact`）、および回答コピー（`/copy`、各カードの `[Copy]` ボタン、コマンドパレット）はすでに `GemioController` と `GemioApp` に接続済みです。残るユーザー資料管理API等を今後TUIへ公開する際は、以下のセキュリティルールに従ってください。
 
-1. **対話の巻き戻し (`self.chat_session.rewind(steps=1)`)**:
-   * `ChatTurn` 単位で安全に履歴が巻き戻されます（ローカルファイルへの変更自体はGit管理領域の責務であるため、「対話記憶のみを巻き戻した」旨をUIパネルで明示してください）。
-2. **コンテキスト要約圧縮 (`self.chat_session.compact(self.ai_client, keep_recent_turns=2)`)**:
-   * 実行中は `self.ui.thinking_status()` 等のスピナーを表示し、結果（`CompactionResult.compacted`, `summarized_turns`, `retained_turns`）を通知パネルで表示します。
-3. **ユーザー指定ファイルの作業前提資料への追加 (`self.chat_session.materials.add_user_document(...)`)**:
+1. **ユーザー指定ファイルの作業前提資料への追加 (`self.chat_session.materials.add_user_document(...)`)**:
    * **【最重要セキュリティ規約】** ファイルを読み込む際は生で `open()` せず、必ず `self.project.read_file(rel_path)`（または `_verify_and_get_path`）を通して**プロジェクト境界チェックと `.env` 等の機密ファイルブロックを通過**させてください。
    * `MaterialStore` には物理パスを渡さず、`title` にはファイル名のみ（またはユーザー指定ラベル）、`source_hash` には `compute_sha256(正規化相対パス)` でハッシュ化した不透明なダイジェストのみを渡してください。
    * また、この操作は**人間のコマンド/UI操作専用**とし、AIが呼び出せるツール関数として公開しないでください。
@@ -176,8 +172,9 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 | **自動走査除外ディレクトリの追加**<br>(`IGNORED_DIRS`, `IGNORED_DIR_PATTERNS`) | 1. `src/gemio/project/base.py`<br>2. `src/gemio/project/developer.py`（`_collect_local_workspace_raw_entries` 内のスキップ判定確認）<br>3. `tests/test_project_base.py` |
 | **管理・仮想環境ディレクトリの追加**<br>(`SENSITIVE_ENV_DIR_NAMES`) | 1. `src/gemio/project/base.py`<br>2. `src/gemio/project/developer.py`（`classify_workspace_entry` の警告文分岐）<br>3. `manuals/02_DEVELOPER_MODE_MANUAL.md`, `04_SANDBOX_PROTECTION_GUIDELINE.md` |
 | **子プロセス除去環境変数の追加**<br>(`SCRUBBED_ENV_KEYS`, `SCRUBBED_ENV_SUFFIXES`) | 1. `src/gemio/project/developer.py`<br>2. `tests/test_project_developer.py`<br>3. `manuals/02_DEVELOPER_MODE_MANUAL.md` |
-| **AIモデルプリセット・エイリアスの追加・変更**<br>(`DEFAULT_AI_MODEL_NAME`, `MODEL_PRESETS`, `MODEL_ALIASES`) | 1. `src/gemio/core/models.py`<br>2. `src/gemio/cli/ui/renderables.py`（`build_help_panel` 内の例示）<br>3. `tests/test_core_client_and_models.py`, `tests/test_cli_main.py` |
+| **AIモデルプリセット・エイリアスの追加・変更**<br>(`DEFAULT_AI_MODEL_NAME`, `MODEL_PRESETS`, `MODEL_ALIASES`) | 1. `src/gemio/core/models.py`<br>2. `src/gemio/tui/screens/help.py`（ヘルプ内の例示）<br>3. `tests/test_core_client_and_models.py`, `tests/test_tui_modals.py` |
 | **公開コアAPI（新クラス・定数）の追加** | 1. 各サブパッケージの `__init__.py`<br>2. `src/gemio/core/__init__.py` および `src/gemio/__init__.py` (`__all__`) |
+| **バージョン番号の更新（セマンティックバージョニング）** | 1. `pyproject.toml` (`version`)<br>2. `src/gemio/__init__.py` (`__version__`)<br>3. `CHANGELOG.md`（ユーザー向けリリース変更履歴の追記）<br>4. `README.md`（ステータスバッジ・プロトタイプ版表記）<br>5. `tests/test_core_tools_and_prompts.py`（バージョン整合性テスト）<br>6. `docs/PROJECT_SUMMARY.md`（更新履歴へのバージョン記載） |
 
 ---
 
@@ -185,22 +182,22 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 
 ### 5.1 全12テストモジュールの責務一覧
 
-`tests/` 配下は、パッケージ構造と1対1に対応する12モジュールに整理されています。
+`tests/` 配下は、パッケージ構造およびリファレンス拡張ツールに対応する12モジュールに整理されています。
 
 | レイヤー | テストファイル | 主な検証内容 |
 | :--- | :--- | :--- |
-| **Core** | `tests/test_core_client_and_models.py` | モデル名・エイリアス解決、`GenAIClient` の初期化・モデル切替・503リトライ回復、`TokenUsageTracker` の `chat`/`search`/`compaction` 分離集計 |
-| **Core** | `tests/test_core_context.py` | `ChatTurn` 履歴管理・`rewind`・範囲抽出・Markdown整形、`MaterialStore` の物理パス非保持・SHA-256重複排除・`source_hash` 更新、`ContextCompactor`、`ChatSession` 先頭注入 |
-| **Core** | `tests/test_core_tools_and_prompts.py` | 標準日時ツール、`ToolRegistry` / `StaticToolProvider`、`.gemio/tools/` ローダーと物理パス秘匿、`agent_tools` と `agent_toolsets` の一致検証、`SystemPromptComposer` |
-| **Core** | `tests/test_core_skills_and_dynamic_tools.py` | `parse_skill_markdown`、固定2箇所からの `SkillLoader`・優先上書き・遅延ロード例外時のパス秘匿、`DynamicToolsetProvider` (`request_tools`) と `activate_skill` のループ途中即時反映 |
+| **Core** | `tests/test_core_client_and_models.py` | `ModelInfo`・テキスト生成/Thinking対応判定・エイリアス解決、`GenAIClient` の動的モデルカタログキャッシュ・Thinking 400フォールバック・503リトライ回復、`TokenUsageTracker` の分離集計 |
+| **Core** | `tests/test_core_context.py` | `ChatTurn` 履歴管理・`rewind`・範囲抽出・Markdown整形、`MaterialStore` の物理パス非保持・SHA-256重複排除・`source_hash` 更新、入力テキスト診断 `diagnose_user_pasted_text` / `sanitize_pasted_text`、`ContextCompactor`、`ChatSession` 先頭注入 |
+| **Core** | `tests/test_core_tools_and_prompts.py` | 標準日時ツール、`ToolRegistry` / `StaticToolProvider`、`ToolPolicy` 4×3承認マトリクス・`ToolExecutionGuard` パイプライン・`ToolQuotaManager`・`ToolRuntimeContext`・Spotlighting、`~/.gemio/tools/` ロード・`.gemio/tools/` 未実行スキャンと物理パス秘匿、`agent_tools` と `agent_toolsets` の一致検証、`SystemPromptComposer` |
+| **Core** | `tests/test_core_skills_and_dynamic_tools.py` | `parse_skill_markdown`、固定3箇所（`builtin/`, `~/.gemio/skills/`, `.gemio/skills/`）からの `SkillLoader`・優先上書き・遅延ロード例外時のパス秘匿、`DynamicToolsetProvider` (`request_tools`) と `activate_skill` のループ途中即時反映 |
 | **Core** | `tests/test_core_agent_chat.py` | `ChatAgent` のFunction Callingループ、`ask_user` / Abort時の複数 `function_call` ペア整合性、ループ上限継続とロールバック、503中断時のツール結果保持、`MaterialStore` 操作非露出検証 |
-| **Core** | `tests/test_core_agent_search.py` | `SearchAgent` のGoogle検索専用Config、出典抽出・重複排除、ローカル履歴・ユーザー資料の非送信（機密隔離）、連続深掘り検索、通信エラー時のロールバックと `succeeded=False` |
-| **Project** | `tests/test_project_base.py` | ファイル操作一式、パストラバーサル・シンボリックリンク遮断、機密ファイル/ディレクトリ・`.git`・`.devcontainer`・`.gemio`・`*.egg-info` 保護、BFS探索と省略通知、3段階承認、サーキットブレーカー |
+| **Project** | `tests/test_project_base.py` | ファイル操作一式、パストラバーサル・シンボリックリンク遮断、機密ファイル/ディレクトリ・`.git`・`.devcontainer`・`.gemio`・`*.egg-info` 保護、BFS探索と省略通知、3段階承認、サーキットブレーカー（`ToolExecutionGuard` との共有CB相互遮断含む） |
 | **Project** | `tests/test_project_developer.py` | コンテナ実体判定、脱獄構成の `SandboxSecurityError` 拒否、環境変数スクラブ、値非保持の機密キー名検出、`parse_proc_mountinfo` / `classify_workspace_entry` / `inspect_sandbox_status`、`run_sandbox_command` 全文表示・タイムアウト・プロセスキル |
-| **CLI** | `tests/test_cli_main.py` | `main.py` のUI直接インポート禁止AST検査、`parse_args`、モック `GemioUI` 注入による起動フロー・全スラッシュコマンド・コールバック・`Ctrl+C` 2段階挙動・`--dynamic-tools`/Skillsリセット連携 |
-| **CLI/UI** | `tests/test_ui_renderables.py` | `format_prompt_header`（モード・トークン閾値色分け）、`classify_agent_log`、全 `build_*_panel` の純粋生成と出力テキスト検証 |
-| **CLI/UI** | `tests/test_ui_prompts.py` | バッファクリア（Undo維持）、キーバインド（`Esc+Enter`, `Esc+Backspace`）、コンテナ用APIキーマスク入力、承認4択・上限継続・`ask_user`・モデル選択プロンプト |
-| **CLI/UI** | `tests/test_ui_rich.py` | `RichConsoleUI` へのカスタム `Console` 注入、スピナーのライフサイクル管理、対話プロンプト呼び出し時の自動 `pause_status()` 動作、ログ分類出力 |
+| **App** | `tests/test_app_controller_and_commands.py` | `app/` のUI非依存AST検査、`AppConfig`、全スラッシュコマンド解析（`/tools`, `/materials` 含む）、`GemioController` のAPIキー遅延設定・TOFU 信頼ストア・オンデマンドシークレット・クォータ制御・資料管理API・安全なターン中断 |
+| **TUI** | `tests/test_tui_app.py` | 最小 `80×24` での4ゾーンマウント、`PromptComposer` キー操作・Undo全消去、ユーザー入力の生テキスト保持描画 vs AI回答のMarkdown描画、`ActivityGroup` 折りたたみ、`MaterialsModal` 登録資料のプロンプト注入、`Esc` ターン中断 |
+| **TUI** | `tests/test_tui_modals.py` | 全15種 `ModalScreen`（`ToolsModal`, `ProjectToolsTrustModal`, `ToolQuotaModal`, `SecretInputModal`, `MaterialsModal` 等）の80×24表示・TOFUオンボーディング・オンデマンド入力・クォータ追加許可・`Ctrl+P` コマンドパレットの往復検証 |
+| **CLI** | `tests/test_cli_main.py` | コードベースからの `prompt_toolkit` 完全撤去＆トップレベルUI非依存AST検査、`parse_args`、非TTY/不正パス/セキュリティ違反時のプリフライト検証、`GemioApp` 起動・終了コード伝播 |
+| **Examples** | `tests/test_example_tavily_tools.py` | `examples/tools/tavily_search.py` のローダー互換・`google-genai` スキーマ生成、`POST /search`・`POST /extract` モック通信、プリフライト機密/SSRF検証、リダイレクト禁止、2MB上限、シークレットスクラブ、`[TAG_REMOVED]` 無害化、セッションLRUキャッシュ、および `ToolExecutionGuard` 連携 |
 
 ---
 
@@ -223,21 +220,28 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 | 配置場所 | 目的・対象読者 | 運用方針 |
 | :--- | :--- | :--- |
 | **`manuals/01`〜`06`** | **エンドユーザー向けマニュアル**<br>（導入、開発者モード、Docker構築、保護基準、Q&A、Skills/Tools） | 現在利用可能な機能の使い方・ベストプラクティスを平易かつ最新に保つ。 |
-| **`manuals/07`〜`09`** | **コントリビューター向けリファレンス & ガイド**<br>（アーキテクチャ仕様、拡張開発ガイド、手動テスト手順） | コードベース全体の見取り図・拡張手順・検証手順を最新に保つ。 |
-| **`docs/design/`** | **個別機能の詳細設計書**<br>（背景課題 As-Is、採用した設計 To-Be、代替案検討の記録） | 新機能や大規模リファクタリング実施時に作成・更新し、設計意図（Why）を保存する。 |
+| **`manuals/07`〜`09`** | **コントリビューター向けリファレンス & ガイド**<br>（現行アーキテクチャ仕様の唯一の正、拡張開発ガイド、手動テスト手順） | コードベース全体の最新構造（Single Source of Truth）・拡張手順・検証手順を常に最新に保つ。 |
+| **`docs/README.md`** | **設計書・技術ドキュメント目次インデックス** | `docs/design/` の連番・ステータス一覧および技術資料へのナビゲーションを最新に保つ。 |
+| **`docs/design/NNN_*.md`** | **個別機能・改修の設計書（ADR型3桁連番ログ）**<br>（解決課題 As-Is、採用した設計意図 Why / To-Be の記録） | 作成順の3桁連番（`001_...`）で蓄積する。後続のリファクタリング実施時は過去の本文を無理に書き直さず、ヘッダーのステータス（`一部更新` / `置換済み`）と注記ブロックで軽量に管理する。 |
 | **`docs/PROJECT_SUMMARY.md`** | **開発履歴サマリー（時系列ログ）** | 改修完了ごとに作業内容の要約を**末尾へ日付付きで追記**する。 |
 
 ---
 
-### 6.2 `docs/DOCUMENTATION_RULE.md` 準拠の必須ヘッダーと更新履歴
+### 6.2 `docs/DOCUMENTATION_RULE.md` 準拠の必須ヘッダー・連番・ステータス管理
 `manuals/` および `docs/design/` のドキュメントを新規作成・更新する際は、[`docs/DOCUMENTATION_RULE.md`](../docs/DOCUMENTATION_RULE.md) に従い、タイトル直下に以下のメタデータと【要約】を記載し、更新時は `最終更新日` と末尾の `更新履歴` テーブルを更新してください。
 
+* **`docs/design/` のステータス区分**:
+  * `ドラフト` / `設計完了（実装準備中）` / `実装中`
+  * `実装完了（現行）`（現行コードの構造・仕様と一致）
+  * `一部更新（#NNN 参照）`（基本仕様は有効だが、内部クラス構成等が後続 `#NNN` で刷新済み）
+  * `置換済み（Superseded by #NNN）`（設計対象全体が後続 `#NNN` で再設計・置換済み）
+
 ```markdown
-# ドキュメントタイトル
+# #NNN ドキュメントタイトル
 
 **作成日:** YYYY年MM月DD日  
 **最終更新日:** YYYY年MM月DD日  
-**ステータス:** 運用中（または 設計完了 / 実装完了 等）  
+**ステータス:** 運用中（または 実装完了（現行） / 一部更新（#NNN 参照） 等）  
 **対象システム:** `src/gemio/...`  
 
 ### 【要約】
@@ -246,8 +250,9 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 
 ---
 
-### 6.3 `docs/PROJECT_SUMMARY.md` への追記ルール
-機能追加・リファクタリング・ドキュメント整備などの作業を完了した際は、[`docs/PROJECT_SUMMARY.md`](../docs/PROJECT_SUMMARY.md) の既存履歴を書き換えたり削除したりせず、**必ずファイル末尾の「更新履歴」セクションに作業日付（`YYYY年MM月DD日`）付きで要約を追記**してください。
+### 6.3 `docs/PROJECT_SUMMARY.md` への追記ルールとバージョン管理
+* 2026年11月16日のリポジトリ公開（初版 `v0.1.0`）以降、変更規模に応じてセマンティックバージョニング（機能追加はマイナー、バグ修正・機能変化のない内部リファクタリング等はパッチ）でバージョン番号を更新・管理します。
+* 機能追加・リファクタリング・ドキュメント整備などの作業を完了した際は、[`docs/PROJECT_SUMMARY.md`](../docs/PROJECT_SUMMARY.md) の既存履歴を書き換えたり削除したりせず、**必ずファイル末尾の「更新履歴」セクションに作業日付（`YYYY年MM月DD日`）および対応バージョン番号付きで要約を追記**してください。
 
 ---
 
@@ -256,3 +261,12 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 | 日付 | 更新者 | ステータス | 変更内容の要約 |
 | :--- | :--- | :--- | :--- |
 | 2026-11-14 | AI Agent | 運用中 | 初版作成。開発環境構築、アーキテクチャ遵守規約、5つの機能拡張レシピ、セキュリティ同期チェックリスト、全12単体テストモジュールの構成・鉄則、およびドキュメント運用ルールを策定。 |
+| 2026-11-16 | AI Agent | 運用中 | リポジトリ公開に伴うバージョン番号管理・同期チェックリストおよび `PROJECT_SUMMARY.md` へのバージョン記録ルールを追加。 |
+| 2026-11-17 | AI Agent | 運用中 | `docs/design/` のADR型3桁連番管理・新ステータス区分（`実装完了（現行）` / `一部更新` / `置換済み`）および `docs/README.md` インデックス運用ルールを反映。 |
+| 2026-11-17 | AI Agent | 運用中 | Textual TUI 一本化・4層パッケージ再編（`#014` / `v0.2.0`）に伴い、4層単方向依存ルール、スラッシュコマンド＆コマンドパレット拡張手順、TUIウィジェット規約（ユーザー生テキスト表示原則）、および新テストモジュール構成へ更新。 |
+| 2026-11-21 | AI Agent | 運用中 | 動的モデルカタログ・Thinking統合（`#015`）および回答コピー操作の整理（`Ctrl+Y` を Redo 維持とし `/copy`・`[Copy]` ボタンへ集約）に伴い該当記載を更新。 |
+| 2026-11-23 | AI Agent | 運用中 | 作業エージェント連携型Web検索と `+WEB`/`-WEB` スイッチ（`#016`）の実装に伴い、単体テストモジュールの責務一覧を更新。 |
+| 2026-11-24 | AI Agent | 運用中 | 人間介在型 Web 検索支援（`#017`）の実装に伴い、テスト一覧表の `test_core_agent_search.py`・`test_app_controller_and_commands.py`・`test_tui_modals.py` 記述を更新。 |
+| 2026-11-24 | AI Agent | 運用中 | Web検索支援機能の全面廃止（`#018`）に伴い、テストモジュール一覧を11モジュール構成（`test_core_agent_search.py` 削除・入力診断を `test_core_context.py` へ統合）に更新。 |
+| 2026-11-25 | AI Agent | 運用中 | Tools ガバナンス基盤強化・外部拡張基盤（`#019`）に伴い、ツール追加ガイドおよびテストモジュール一覧の検証範囲を更新。 |
+| 2026-11-28 | AI Agent | 運用中 | `#020`（Tavily 外部拡張ツール実装）に伴い、テストモジュール一覧を全12モジュール構成へ更新。 |

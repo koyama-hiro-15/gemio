@@ -19,6 +19,12 @@ SKILL_FILENAME = "SKILL.md"
 MAX_SKILL_FILE_BYTES = 256 * 1024  # 256 KB 上限
 
 
+def get_user_skills_dir(home_dir: str | Path | None = None) -> Path:
+    """ユーザー共通のスキル定義ディレクトリ (`~/.gemio/skills`) を返します。"""
+    base_home = Path(home_dir).resolve() if home_dir is not None else Path.home().resolve()
+    return base_home / ".gemio" / "skills"
+
+
 def _strip_quotes(value: str) -> str:
     val = value.strip()
     if len(val) >= 2 and (
@@ -233,10 +239,14 @@ class SkillLoader:
         cls,
         project_root: str | Path | None = None,
         on_warning: Callable[[str], None] | None = None,
+        *,
+        user_skills_dir: str | Path | None = None,
+        include_user_skills: bool = True,
     ) -> list[SkillSpec]:
         """
-        固定2箇所（パッケージ内 `builtin/` とプロジェクト直下 `.gemio/skills/`）から
-        SkillSpec を読み込みます。同名スキルが存在する場合はプロジェクト側を優先します。
+        固定3箇所（パッケージ内 `builtin/`、ユーザー共通 `~/.gemio/skills/`、
+        およびプロジェクト直下 `<project_root>/.gemio/skills/`）から順に SkillSpec を読み込みます。
+        同名スキルが存在する場合は後の階層（グローバル < プロジェクト側）が優先して上書きします。
         """
         merged: dict[str, SkillSpec] = {}
 
@@ -248,7 +258,24 @@ class SkillLoader:
         ):
             merged[spec.name] = spec
 
-        # 2. プロジェクト直下の固定ディレクトリ (<project_root>/.gemio/skills/)
+        # 2. ユーザー共通の固定ディレクトリ (~/.gemio/skills/)
+        if include_user_skills:
+            try:
+                target_user_dir = (
+                    Path(user_skills_dir).resolve()
+                    if user_skills_dir is not None
+                    else get_user_skills_dir()
+                )
+                for spec in cls._scan_single_fixed_root(
+                    target_user_dir,
+                    target_user_dir,
+                    on_warning=on_warning,
+                ):
+                    merged[spec.name] = spec
+            except Exception:
+                pass
+
+        # 3. プロジェクト直下の固定ディレクトリ (<project_root>/.gemio/skills/)
         if project_root is not None:
             try:
                 resolved_proj = Path(project_root).resolve()

@@ -1,6 +1,9 @@
 services:
   sandbox:
-    container_name: gemio-sandbox
+    # どのフォルダでコンテナを起動しても、共通のイメージを使用する
+    image: gemio-sandbox
+    # Gemioが自動でコンテナを探して接続するため不要だが、固定の名前が必要な場合に有効にする
+    # container_name: gemio-sandbox
     build:
       context: .
       dockerfile: Dockerfile
@@ -44,6 +47,8 @@ services:
       - ./.dockerignore:/app/.dockerignore:ro
       - ./requirements.txt:/app/requirements.txt:ro
       - ./pyproject.toml:/app/pyproject.toml:ro
+      # （プロジェクト直下に .gemio/ を作成した場合は以下も有効化して :ro 保護）
+      # - ./.gemio:/app/.gemio:ro
       # ③ ホスト側と混ぜない仮想環境領域（匿名ボリュームで隔離）
       - /app/.venv
       # ④ AIに見せない機密領域（ホスト側に .env がある場合はコメントを外す）

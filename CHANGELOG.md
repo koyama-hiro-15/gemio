@@ -1,0 +1,157 @@
+# Changelog
+
+このファイルには、**Gemio** のオープンソース公開（`v0.1.0`）以降の主な変更点（新機能・仕様変更・修正・削除）をユーザー向けに記録します。
+
+フォーマットは [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に基づき、バージョン管理は [セマンティック バージョニング](https://semver.org/lang/ja/) に準拠しています。
+
+> **Note:** 本プロジェクトは現在プロトタイプ段階（`0.y.z`）のため、マイナーバージョン更新時にインターフェースや操作体系の刷新が含まれる場合があります。内部設計の詳細な経緯については [`docs/README.md`](./docs/README.md) および [`docs/PROJECT_SUMMARY.md`](./docs/PROJECT_SUMMARY.md) を参照してください。
+
+---
+
+## [Unreleased]
+
+---
+
+## [0.4.0] - 2026-11-29
+
+内蔵 Web 検索機能の廃止（`#017` / `#018`）に伴う対話設計の整理に加え、**作業前提資料管理（`/materials`）**、**Tools ガバナンス基盤強化・外部拡張基盤（`/tools`・`~/.gemio/`・TOFU 信頼検証・オンデマンドシークレット・クォータ制御）**、およびコア非依存の **Tavily Web検索・本文抽出 外部拡張ツールリファレンス（`examples/tools/tavily_search.py`）** を追加しました。
+
+### Added（追加）
+- **作業前提資料管理コマンド (`/materials`) と専用モーダル (`MaterialsModal`)**:
+  - セッション内で保持している「作業前提資料（`MaterialStore`）」の一覧閲覧・プレビュー・手動追加・個別削除・全クリアを行う **`/materials [clear | rm <id>]`**（`/mat`）コマンドおよび `MaterialsModal`（`TokenUsageModal` からの遷移ボタン付き）を追加しました。
+  - 手動登録時のリアルタイム**入力テキスト診断**（APIキー/秘密鍵等の機密情報ブロック、ローカルパス注意喚起、不可視文字・制御トークンのワンクリック無害化、IPI疑い/サイズ警告）を備えています。
+- **Tools ガバナンス基盤強化と外部拡張管理 (`/tools`, `#019`)**:
+  - 拡張ツール向けの 4 段階承認ポリシー（`ApprovalRequirement`：`READ_ONLY` / `LOCAL_WRITE` / `DESTRUCTIVE` / `EXTERNAL_EGRESS`）、3段階承認モード連動、クォータ制御（ターン・セッション回数上限と超過時の `ToolQuotaModal` 追加許可）、実行コンテキスト（`ToolRuntimeContext`：`Esc` キャンセル・逐次ログ・スコープ限定シークレット取得）、および非信頼出力境界ラッピング（Spotlighting）を実装しました。
+  - ユーザー共通領域 **`~/.gemio/tools/*.py`** および **`~/.gemio/skills/*/SKILL.md`** からの読み込みに対応し、プロジェクト固有ツール（`.gemio/tools/*.py`）に対しては実行前にコードと SHA-256 ハッシュを確認する **TOFU 信頼検証（`ProjectToolsTrustModal`）** を導入しました。
+  - 拡張ツール向けのオンデマンド・マスク API キー入力（`SecretInputModal` / `SecretStore`：メモリ保持のみ・子プロセス非公開）、および登録済みツールセットの有効/無効切替・クォータ設定・APIキー設定を行う **`/tools [enable <名> | disable <名>]`**（`/tool`）コマンドと `ToolsModal` を追加しました。
+- **Tavily Web検索・ページ本文抽出 外部拡張リファレンス (`examples/tools/tavily_search.py`, `#020`)**:
+  - Python 標準ライブラリのみで動作する `tavily_search`（`POST /search`）および `tavily_extract`（`POST /extract`）外部拡張ツールセット（`tavily_web_search`）と導入ガイド（`examples/tools/README.md`）を追加しました。
+  - `EXTERNAL_EGRESS` 全文承認、送信前機密/SSRF検証、HTTP リダイレクト全面禁止、2MB上限、セッション内 LRU キャッシュ（最大 50 件）を備えています。
+
+### Changed（変更）
+- **統一サーキットブレーカーによる `Project` と拡張ツールの連携強化**:
+  - 承認拒否後の無断強行を遮断する `CircuitBreaker` を `Project` 操作と拡張ツールの双方で共有統合し、ツール種別を跨いだ相互遮断と `ask_user` による解除を一元化しました。
+- **入力テキスト診断の機密検知パターン拡充**:
+  - `diagnose_user_pasted_text()` の機密ルールに Tavily API キー形式（`tvly-...`）を追加しました。
+
+### Removed（削除）
+- **Web検索およびWeb検索支援機能の全面廃止 (`#017` / `#018`)**:
+  - 利用規約適合性および実用面・操作負担の検証結果に基づき、本体内蔵のすべてのWeb検索・Web検索支援機能を廃止しました。
+  - 旧 Google Search Grounding 関連（`SearchAgent`、`SearchResult`、`/search`・`/s` コマンド、`SearchTurnWidget`、`MaterialKind.WEB_SEARCH`）および人間介在型Web検索支援関連（`request_user_search` ツール、`UserSearchModal`、`+WEB` / `-WEB` スイッチ、`/web` コマンド、`--no-web-search` CLIオプション、`core/search.py`）を削除しました。
+- **不要となった `src/gemio/app/prompts.py`（`APP_MATERIALS_GUIDANCE_INSTRUCTION`）の廃止**:
+  - ツール定義有無の自律判断および `gemio.core` 標準ルールへの一本化に伴い、`src/gemio/app/prompts.py` を削除しました。
+
+---
+
+## [0.3.0] - 2026-11-23
+
+作業エージェントから隔離された検索エージェントを直接呼び出せる **Agent-as-a-Tool 型 Web 検索機能（`web_search` ツール・`+WEB` / `-WEB` スイッチ）**、および API からの **動的モデルカタログ取得・Thinking（思考ログ）統合** を追加しました。
+
+### Added（追加）
+- **作業エージェント連携型 Web 検索ツール (`web_search`) と `+WEB` / `-WEB` スイッチ**:
+  - 通常対話中の `ChatAgent` が必要に応じて、ローカル履歴やファイルから完全隔離されたステートレス `SearchAgent` へ質問を委譲し、最新情報を作業文脈へ直接統合できる機能を追加（一律デフォルト `ON`、起動時無効化オプション `--no-web-search` 対応）。
+  - 外部データ送信に伴う機密漏洩を防止するため、①3領域（文書・業務情報／個人情報・非公開固有名詞／コード・環境・認証情報）の転記禁止プロンプト、②ローカル物理パス・機密キー形式・600文字上限のプリフライト静的検査、③承認モード（`NORMAL` / `EDIT` / `TRUST`）を問わない**送信プロンプト全文の常時承認確認**の3層ガードレールを実装。
+  - ステータスヘッダーの承認バッジ右隣にクリックで切り替え可能な **`+WEB` / `-WEB`（減光表示）バッジ**を追加し、`/search on|off`（`/s on|off`）やコマンドパレット（`Ctrl+P`）からも即時切替可能に拡張。
+- **単発検索結果の任意資料追加UI (`[+ 資料に追加]` / `/search --save`)**:
+  - `/search <内容>` で実行した単発検索カード（`SearchTurnWidget`）に `[+ 資料に追加]` ボタンを追加し、`/search --save`（`/s -s`）コマンドとともに必要な検索結果のみを選択的に「作業前提資料」へ保持できる機能を追加。
+- **動的モデルカタログ・スペック取得と Thinking（思考ログ）統合**:
+  - `models.list()` / `models.get()` により利用可能なテキスト生成モデル一覧・最大コンテキスト長・Thinking対応可否（`[Think]`）を動的取得・キャッシュし、`/model`（`F2`）選択モーダルおよびコマンドパレットへ反映。
+  - Thinking 対応モデル使用時に `ThinkingConfig(include_thoughts=True)` を自動有効化し、推論過程をターンの折りたたみログ（`ActivityGroup`）へリアルタイム表示（非対応400エラー時の自動解除フォールバック付き）。
+- **入力欄フォーカス復帰ショートカット (`F4`)**:
+  - タイムライン閲覧中などにワンキーでプロンプト入力欄へフォーカスを戻せる `F4` キーバインドを追加。
+
+### Changed（変更）
+- **`SearchAgent` の完全ステートレス（1問1答）化と `/search` の挙動見直し**:
+  - 送信プロンプトの透明性（承認画面の表示内容＝外部送信データの完全一致）を保証し検索過程のトークン浪費を防ぐため、`SearchAgent` を履歴非保持の1問1答へ変更し、`/search <内容>` 実行時の `MaterialStore` への無条件自動蓄積を廃止。
+- **デフォルトモデルおよびモデルカタログ抽出基準の更新**:
+  - デフォルトモデルを `gemini-4-neon` へ更新し、Gemini 4 シリーズ（`neon`, `carbon`, `argon`, `hydrogen`）のプリセット・エイリアスとバージョン降順ソートを導入。
+- **クロスプラットフォーム向けキーバインドの整理**:
+  - 端末間で競合しやすい独自ショートカットを整理し、プロンプト送信を `Ctrl+J`、改行を `Enter`、入力欄全選択消去を `F7` ➔ `Backspace`（`Ctrl+Z` / `Ctrl+Y` で Undo / Redo 維持）へ統一。
+
+### Fixed（修正）
+- 最小 `80×24` 端末を含む各画面サイズにおける `StatusHeader` バッジ、各カードのボタン行、`PromptTextArea` の自動高さ伸縮、および各モーダルダイアログ（特に `ModelSelectModal` の下部余白）のレイアウト表示を改善。
+
+### Removed（削除）
+- `SearchAgent` の連続検索履歴（`search_history`）および `/search` コマンドの旧 `-n` / `--new` オプションを廃止。
+
+---
+
+## [0.2.0] - 2026-11-17
+
+UI基盤を従来のストリーム型コンソールUI（`rich + prompt_toolkit`）から **Textual フルスクリーン TUI** へ完全移行し、操作性・ログ閲覧性・セッション管理機能を大幅に強化しました。
+
+### Added（追加）
+- **Textual フルスクリーン TUI (`gemio.tui`)**:
+  - 上部常駐ステータスヘッダー、独立スクロール可能な中央対話タイムライン、進行状況＆経過秒数を表示するアクティビティバー、および入力行数に応じて自動伸縮（3〜8行）する下部マルチライン入力欄の4ゾーン画面を導入（最小 `80×24` 端末・256色環境対応）。
+- **コマンドパレット (`Ctrl+P`) とクイックショートカット**:
+  - スラッシュコマンドを暗記していなくても全機能・承認モード切替・各プリセットモデルへの変更を検索実行できるコマンドパレット（`Ctrl+P`）を追加。
+  - `F1`（3タブ構成のヘルプモーダル）、`F2`（AIモデル選択モーダル）、`F3`（承認モード切替）、および入力欄にフォーカスしたまま過去ログを参照できる `PageUp` / `PageDown` スクロールを追加。
+- **アプリを終了させない安全なターン中断 (`Esc`)**:
+  - AI思考・ツール実行・Web検索中に `Esc` キー（または `[Esc: ターン中断]` ボタン）を押すことで、Gemio 本体プロセスを落とすことなく、現在実行中のターンと稼働中のサンドボックス子プロセスのみを安全に停止して入力待ちへ復帰する機能を追加。
+- **新しいスラッシュコマンドとクリップボード連携**:
+  - `/copy`（エイリアス: `/cp`、キー: `Ctrl+Y`、および各メッセージカードの `[Copy]` ボタン）: OSC 52 対応により、ローカル端末だけでなく SSH や Dev Container 内からもホストPCのクリップボードへテキストをコピー可能。
+  - `/compact [残すターン数]`: 古い対話ターン群をLLMで4項目の構造化サマリへ要約圧縮し、直近ターンを維持したままコンテキスト肥大化を解消。
+  - `/rewind [ターン数]`（エイリアス: `/undo`）: Function Calling の整合性を保ったまま、直近の対話ターンを履歴とタイムラインから安全に巻き戻し。
+- **UI非依存のアプリケーション制御層 (`gemio.app`) の公開**:
+  - `AppConfig`、`GemioController`、`SessionSnapshot`、`SearchOutcome`、`parse_slash_command` 等を新設し、トップレベル `gemio` パッケージから外部Pythonスクリプトでも利用可能に拡張。
+- **起動前プリフライト検証**:
+  - 非TTY環境（`-it` を付け忘れた `docker exec` やパイプ経由等）での実行検知、およびホスト起動時の `GEMINI_API_KEY` 未設定に対する分かりやすいエラー案内を追加。
+
+### Changed（変更）
+- **対話タイムラインの表示改善（生テキスト入力表示 ＆ ツールログ折りたたみ）**:
+  - **ユーザー入力プロンプトおよび検索クエリ**は Markdown 変換を行わず、貼り付けたコード断片・記号（`#`, `*`, `__init__.py`, `[tag]`, `<tag>` 等）・インデントを**入力したままの生テキスト**で正確に表示するよう変更。
+  - **AIからの最終回答および検索回答**は従来通りシンタックスハイライト付きの Markdown として描画。
+  - ターン途中のツール呼び出し・リトライ警告・思考プロセス（Thinking）は折りたたみウィジェット（`▸ Tools (...)`）へ集約し、必要なときだけクリックや `Enter` で展開確認できる形式に変更。
+- **モーダル対話画面への刷新**:
+  - Human-in-the-loop 承認確認（`Y`/`N`/`A`/`K` 1キー応答対応）、`ask_user` 質問確認（`1`〜`9` 数字キー選択・`0` 自由記述切替対応）、連続実行上限確認、`/sandbox` 診断表（`DataTable`）、`/tokens` 診断表（ワンタッチ `/clear` ボタン付き）、`/model` 選択、トラストモード同意確認、およびコンテナ内起動時のセキュアAPIキーマスク入力をすべて専用モーダル画面（`ModalScreen`）へ刷新。
+- **キーボード操作体系の更新**:
+  - プロンプト送信: `Ctrl+J` または `Alt+Enter`（従来の `Esc` ➔ `Enter` 操作と互換）
+  - 入力欄全消去: `Alt+Backspace`（従来の `Esc` ➔ `Backspace` 操作と互換、`Ctrl+Z` で復元可能）
+  - アプリケーション終了: `Ctrl+Q`（または `/exit`, `exit`, `quit`）
+- **要求システム要件の明確化**:
+  - Windows Terminal、VS Code / Cursor 統合ターミナル、macOS Terminal / iTerm2、Linux 各種端末などのモダンな ANSI / 仮想ターミナル対応環境を対象要件として明文化（※Windows 旧レガシーコンソール `conhost.exe` 単体は非サポート）。
+
+### Fixed（修正）
+- `/search` 実行時に通信エラーが発生した場合や、同一内容の検索結果がすでに保持されている場合にも「作業前提資料として新規保持しました」と案内されてしまう問題を修正し、4状態（新規保持・重複スキップ・中断・エラー未保持）を正確に区別して表示するよう改善。
+
+### Removed（削除）
+- `prompt_toolkit` パッケージへの依存を削除（標準依存を `google-genai`, `textual`, `rich` に集約）。
+- 旧コンソールUIモジュール群（`gemio.cli.ui`、`GemioUI`、`RichConsoleUI`、および旧 `GemioCLI` クラス）を廃止。
+
+---
+
+## [0.1.1] - 2026-11-16
+
+### Changed（変更）
+- **システムインストラクションのレイヤー責務分離**:
+  - `gemio.core` の標準システムインストラクションから `Project` 固有ツールや CLI 固有コマンド（`/search`）への言及を分離し、`gemio.project` / アプリケーション層から動的に合成する構成へ整理（`gemio.core` 単体をPythonライブラリとして組み込む際の汎用性を向上）。
+- **設計ドキュメント管理の整備**（2026-11-17 反映）:
+  - `docs/design/` 配下の設計書を3桁連番（ADR形式）に整理し、目次インデックス [`docs/README.md`](./docs/README.md) を新設。
+
+---
+
+## [0.1.0] - 2026-11-16
+
+Gemio の初回プロトタイプ版（Apache License 2.0）をオープンソース公開しました。
+
+### Added（初回公開時の主な機能）
+- **用途に応じた2層動作モード**:
+  - **基本モード (`Project`)**: サブプロセス実行機能を持たず、指定フォルダ配下に限定した安全なファイル読み書き・幅優先探索（`get_structure`, `find_files`, `search_text`）・Python AST静的構文チェック（`syntax_check`）を提供。
+  - **開発者モード (`--dev` / `DeveloperProject`)**: 安全性が検証された Docker コンテナまたは Dev Container 内でのみシェルコマンド（`run_sandbox_command`）を実行。`--network none`（完全オフラインコンテナ）への `docker exec` 委譲、危険なコンテナ構成（`--privileged`, `docker.sock`, `--network host`, ルートマウント）の起動拒否、子プロセス環境変数スクラブ、および `/sandbox` によるマウント・機密キー露出診断を搭載。
+- **3段階の承認モードと暴走防止ガードレール**:
+  - 通常承認モード（デフォルト）、エディットモード（`--edit` / `/edit`：ファイル作成・編集は自動承認、削除とコマンド実行は都度確認）、トラストモード（`--trust` / `/trust`：事前同意の上で自動承認）の3段階制御。
+  - 承認拒否後の無断変更試行を自動遮断する**サーキットブレーカー**、AIから人間に方針を相談する **`ask_user`** ツール、および機密ファイル（`.env`, 秘密鍵, クラウド認証情報等）・`.git/`・既存 `.devcontainer/`・`.gemio/` の常時ハードブロック機構。
+- **機密隔離型 Web 検索連携 (`/search`, `/s`)**:
+  - ローカルの対話履歴やソースコードを検索APIへ一切送信せず、Google Search Grounding で取得した最新情報を「作業前提資料（`MaterialStore`）」としてSHA-256ハッシュ管理で保持・プロンプト先頭へ自動注入。
+- **セッション・モデル管理と自動エラー回復**:
+  - HTTP 503 / 429 等の指数バックオフ自動リトライとロール整合性保護、`/tokens` によるコンテキスト・累積トークン診断、`/clear` セッションリセット、および `/model` による Gemini モデルの動的切り替え。
+- **プロジェクト拡張機構 (Skills & カスタムツール)**:
+  - `.gemio/skills/*/SKILL.md` による専門手順書の段階的開示（`activate_skill`）、`.gemio/tools/*.py` からのカスタムツール読み込み、および実験的なオンデマンド動的ツールセット機能（`--dynamic-tools` / `request_tools`）。
+- **ドキュメント & テストスイート**:
+  - エンドユーザー向けおよびコントリビューター向けマニュアル一式（[`manuals/01`〜`09`](./manuals/README.md)）、標準サンドボックス構成（`Dockerfile`, `compose.yaml`）、およびオフライン実行可能な単体テストスイートを同梱。
+
+[0.4.0]: https://github.com/koyama-hiro-15/gemio/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/koyama-hiro-15/gemio/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/koyama-hiro-15/gemio/compare/v0.1.1...v0.2.0
+[0.1.1]: https://github.com/koyama-hiro-15/gemio/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/koyama-hiro-15/gemio/releases/tag/v0.1.0
