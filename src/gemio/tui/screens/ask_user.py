@@ -39,9 +39,9 @@ class AskUserModal(ModalScreen[str]):
             with VerticalScroll(classes="modal-scroll-body"):
                 if self.context:
                     yield Static("【背景・状況】", markup=False)
-                    yield Markdown(self.context)
+                    yield Markdown(self.context, open_links=False)
                 yield Static("【質問】", markup=False)
-                yield Markdown(self.question)
+                yield Markdown(self.question, open_links=False)
 
             if self.options:
                 opt_items: list[Option] = []

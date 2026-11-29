@@ -395,7 +395,9 @@ ToolsModal,
 ModelSelectModal,
 SandboxStatusModal,
 TokenUsageModal,
-HelpModal {
+HelpModal,
+LinkActionModal,
+FilePreviewModal {
     align: center middle;
     background: $background 60%;
 }
@@ -462,6 +464,21 @@ HelpModal {
 HelpModal > .modal-dialog-large {
     height: 90%;
     max-height: 34;
+}
+
+.file-preview-dialog {
+    height: 90%;
+    max-height: 36;
+    padding: 0 2;
+}
+
+.file-preview-scroll {
+    width: 100%;
+    height: 1fr;
+    background: $surface;
+    border: solid $primary-darken-2;
+    padding: 0 1;
+    margin-top: 1;
 }
 
 AskUserModal .modal-dialog,

@@ -99,6 +99,11 @@ class ToolsCommand:
     target: str = ""
 
 
+@dataclass(frozen=True)
+class RedrawCommand:
+    """TUI画面を強制再描画・復旧するコマンド (/redraw, /refresh)。"""
+
+
 ParsedInput = Union[
     ChatPromptInput,
     ExitCommand,
@@ -114,6 +119,7 @@ ParsedInput = Union[
     CompactCommand,
     RewindCommand,
     ToolsCommand,
+    RedrawCommand,
 ]
 
 
@@ -191,6 +197,9 @@ def parse_slash_command(raw_input: str) -> ParsedInput | None:
     if lower in {"/copy", "/cp"}:
         return CopyCommand()
 
+    if lower in {"/redraw", "/refresh"}:
+        return RedrawCommand()
+
     if lower == "/compact" or lower.startswith("/compact "):
         parts = lower.split()
         keep_n = 2
@@ -231,6 +240,7 @@ __all__ = [
     "MaterialsCommand",
     "ModelCommand",
     "ParsedInput",
+    "RedrawCommand",
     "RewindCommand",
     "SandboxCommand",
     "TokensCommand",

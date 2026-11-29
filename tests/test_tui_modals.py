@@ -14,9 +14,11 @@ from gemio.tui import (
     ApiKeyModal,
     ApprovalModal,
     AskUserModal,
+    FilePreviewModal,
     GemioApp,
     HelpModal,
     IterationLimitModal,
+    LinkActionModal,
     MaterialsModal,
     ModelSelectModal,
     ProjectToolsTrustModal,
@@ -391,8 +393,30 @@ async def test_modals_fit_content_height_and_keep_buttons_visible(tmp_path):
             ctrl = GemioController(cfg)
             app = GemioApp(ctrl)
             async with app.run_test(size=size) as pilot:
+                from gemio.tui.links import ParsedLink
+
                 modals = [
                     ApprovalModal("write_file: a.py"),
+                    LinkActionModal(
+                        ParsedLink(
+                            raw_href="src/app.py#L10",
+                            kind="local_file",
+                            display_address="src/app.py#L10",
+                            copy_text="src/app.py",
+                            resolved_path=tmp_path / "src" / "app.py",
+                            display_path="src/app.py",
+                            line_number=10,
+                        ),
+                        can_preview=True,
+                        can_open_external=True,
+                    ),
+                    FilePreviewModal(
+                        display_path="src/app.py",
+                        content="line 1\nline 2",
+                        copy_text="src/app.py",
+                        target_line=2,
+                        can_open_external=True,
+                    ),
                     AskUserModal("続行しますか？", ["はい", "いいえ"]),
                     IterationLimitModal(),
                     TrustConsentModal(),
@@ -436,7 +460,8 @@ async def test_modals_fit_content_height_and_keep_buttons_visible(tmp_path):
                     btns = modal.query_one(".modal-buttons")
                     assert dlg.region.contains_region(btns.region)
                     if size == (100, 48) and not isinstance(
-                        modal, (HelpModal, MaterialsModal, ToolsModal)
+                        modal,
+                        (HelpModal, MaterialsModal, ToolsModal, FilePreviewModal),
                     ):
                         # 内容が少ないダイアログが大画面一杯(92%=44行)に引き伸ばされていないこと
                         assert dlg.region.height <= 26

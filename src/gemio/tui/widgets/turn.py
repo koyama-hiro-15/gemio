@@ -245,7 +245,7 @@ class AssistantMessageCard(Widget):
                 classes="assistant-timestamp card-timestamp",
             )
             yield Button("Copy", classes="copy-btn", compact=True)
-        yield Markdown("", classes="assistant-markdown")
+        yield Markdown("", open_links=False, classes="assistant-markdown")
 
     def on_mount(self) -> None:
         self._dom_ready = True

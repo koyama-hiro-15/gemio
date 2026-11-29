@@ -9,10 +9,10 @@ ModalScreen 群、コマンドパレット (Ctrl+P)、ワーカースレッド�
 from typing import Any, Callable
 
 from textual import work
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, SuspendNotSupported
 from textual.binding import Binding
 from textual.screen import ModalScreen
-from textual.widgets import Footer
+from textual.widgets import Footer, Markdown
 
 from gemio.app import (
     ChatPromptInput,
@@ -25,6 +25,7 @@ from gemio.app import (
     HelpCommand,
     MaterialsCommand,
     ModelCommand,
+    RedrawCommand,
     RewindCommand,
     SandboxCommand,
     TokensCommand,
@@ -41,6 +42,14 @@ from gemio.project import (
 )
 from gemio.tui.bridge import ThreadModalBridge
 from gemio.tui.commands_palette import GemioCommandProvider
+from gemio.tui.links import (
+    ParsedLink,
+    can_open_browser,
+    can_open_local_file_externally,
+    open_local_file_externally,
+    open_url_in_browser,
+    parse_markdown_link,
+)
 from gemio.tui.messages import (
     CancelTurnRequested,
     CopyTextRequested,
@@ -51,8 +60,10 @@ from gemio.tui.screens import (
     ApiKeyModal,
     ApprovalModal,
     AskUserModal,
+    FilePreviewModal,
     HelpModal,
     IterationLimitModal,
+    LinkActionModal,
     MaterialsModal,
     ModelSelectModal,
     ProjectToolsTrustModal,
@@ -89,6 +100,8 @@ class GemioApp(App[int]):
         Binding("f2", "select_model", "モデル"),
         Binding("f3", "cycle_approval", "承認切替"),
         Binding("f4", "focus_composer", "入力欄"),
+        Binding("ctrl+l", "redraw_screen", "再描画", priority=True),
+        Binding("f8", "redraw_screen", "再描画", show=False, priority=True),
     ]
 
     def __init__(
@@ -324,6 +337,105 @@ class GemioApp(App[int]):
         self.copy_to_clipboard(message.text)
         self.notify(f"{message.label}をクリップボードにコピーしました。")
 
+    def on_markdown_link_clicked(self, event: Markdown.LinkClicked) -> None:
+        event.stop()
+        parsed = parse_markdown_link(
+            event.href,
+            project_path=self.controller.project_path,
+        )
+        allow_browser = False
+        can_preview = False
+        preview_note: str | None = None
+        can_open_external = False
+
+        if parsed.kind == "web":
+            allow_browser = can_open_browser(
+                in_container=self.controller.is_in_container
+            )
+        elif parsed.kind == "local_file":
+            if parsed.resolved_path is not None:
+                can_preview, _, preview_note = (
+                    self.controller.check_local_file_for_preview(
+                        parsed.resolved_path
+                    )
+                )
+                can_open_external = can_open_local_file_externally(
+                    parsed.resolved_path
+                )
+            else:
+                preview_note = "パスを解決できません。"
+
+        self.push_screen(
+            LinkActionModal(
+                parsed,
+                allow_browser=allow_browser,
+                can_preview=can_preview,
+                preview_note=preview_note,
+                can_open_external=can_open_external,
+            ),
+            callback=lambda act: self._handle_link_action(parsed, act),
+        )
+
+    def _handle_link_action(
+        self,
+        parsed: ParsedLink,
+        action: str | None,
+    ) -> None:
+        if not action:
+            return
+        if action == "copy":
+            if not parsed.copy_text:
+                self.notify("コピー対象が空です。", severity="warning")
+                return
+            self.copy_to_clipboard(parsed.copy_text)
+            self.notify("クリップボードにコピーしました。")
+        elif action == "open_browser":
+            ok, msg = open_url_in_browser(
+                parsed.raw_href,
+                in_container=self.controller.is_in_container,
+            )
+            self.notify(msg, severity="information" if ok else "warning")
+        elif action == "preview":
+            self._open_local_file_preview(parsed)
+        elif action == "open_external":
+            self._open_local_file_externally(parsed)
+
+    def _open_local_file_preview(self, parsed: ParsedLink) -> None:
+        target = parsed.resolved_path or parsed.raw_href
+        ok, content_or_err, truncated = self.controller.read_local_file_for_preview(
+            target
+        )
+        if not ok:
+            self.notify(content_or_err, severity="warning")
+            return
+        can_ext = can_open_local_file_externally(parsed.resolved_path)
+        self.push_screen(
+            FilePreviewModal(
+                display_path=parsed.display_path or parsed.display_address,
+                content=content_or_err,
+                copy_text=parsed.copy_text,
+                target_line=parsed.line_number,
+                truncated=truncated,
+                can_open_external=can_ext,
+            ),
+            callback=lambda act: (
+                self._open_local_file_externally(parsed)
+                if act == "open_external"
+                else None
+            ),
+        )
+
+    def _open_local_file_externally(self, parsed: ParsedLink) -> None:
+        if parsed.resolved_path is None:
+            self.notify("対象のファイルが見つかりません。", severity="warning")
+            return
+        ok, msg = open_local_file_externally(
+            parsed.resolved_path,
+            line_number=parsed.line_number,
+            suspend_cm=self.suspend,
+        )
+        self.notify(msg, severity="information" if ok else "warning")
+
     def on_cancel_turn_requested(self, message: CancelTurnRequested) -> None:
         self.action_cancel_turn()
 
@@ -358,6 +470,10 @@ class GemioApp(App[int]):
         if isinstance(parsed, CopyCommand):
             self.composer.clear_after_accept()
             self.action_copy_last_response()
+            return
+        if isinstance(parsed, RedrawCommand):
+            self.composer.clear_after_accept()
+            self.action_redraw_screen()
             return
 
         if self.controller.is_busy:
@@ -693,6 +809,18 @@ class GemioApp(App[int]):
             return
         self.copy_to_clipboard(last_resp)
         self.notify("直近のAI回答をクリップボードにコピーしました。")
+
+    def action_redraw_screen(self) -> None:
+        """端末画面を強制再初期化・再描画し、表示崩れを復旧します。"""
+        try:
+            with self.suspend():
+                pass
+        except SuspendNotSupported:
+            pass
+        for scr in self.screen_stack:
+            scr.refresh(repaint=True, layout=True)
+        self.refresh(repaint=True, layout=True)
+        self.notify("画面を再描画しました。")
 
     def action_focus_composer(self) -> None:
         """プロンプト入力エディタへフォーカスを移動します。"""

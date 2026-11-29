@@ -19,6 +19,7 @@ from gemio.app import (
     HelpCommand,
     MaterialsCommand,
     ModelCommand,
+    RedrawCommand,
     RewindCommand,
     SandboxCommand,
     TokensCommand,
@@ -140,6 +141,8 @@ def test_parse_slash_command_all_variants():
     )
 
     assert parse_slash_command("/copy") == CopyCommand()
+    assert parse_slash_command("/redraw") == RedrawCommand()
+    assert parse_slash_command("/refresh") == RedrawCommand()
     assert parse_slash_command("/compact") == CompactCommand(keep_recent_turns=2)
     assert parse_slash_command("/compact 4") == CompactCommand(keep_recent_turns=4)
     assert parse_slash_command("/rewind") == RewindCommand(steps=1)
@@ -543,3 +546,55 @@ def test_controller_tofu_project_tools_secrets_quota_and_toolset_management(tmp_
         assert len(ctrl3.get_skipped_project_tools()) == 1
         assert len(ctrl3.load_skipped_project_tool("ext_search", trust_and_load=True)) == 1
         assert marker.exists()
+
+
+def test_controller_local_file_preview_security_and_truncation(tmp_path):
+    """
+    check_local_file_for_preview / read_local_file_for_preview が:
+    1. プロジェクト内の通常テキストファイルを読み込めること
+    2. .env・プロジェクト外ファイルをブロックすること
+    3. バイナリファイルを拒否し、長大ファイルを安全に切り詰めること
+    """
+    normal_file = tmp_path / "src" / "sample.py"
+    normal_file.parent.mkdir(parents=True)
+    normal_file.write_text("line1\nline2\n", encoding="utf-8")
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("SECRET=1234", encoding="utf-8")
+
+    bin_file = tmp_path / "data.bin"
+    bin_file.write_bytes(b"\x00\x01\x02\x03")
+
+    big_file = tmp_path / "big.txt"
+    big_file.write_text("A" * 200, encoding="utf-8")
+
+    outside_file = tmp_path.parent / "outside_secret.txt"
+    outside_file.write_text("outside", encoding="utf-8")
+
+    cfg = AppConfig(project_path=tmp_path)
+    with patch("gemio.core.client.genai.Client"):
+        ctrl = GemioController(cfg)
+
+        ok, text, truncated = ctrl.read_local_file_for_preview(normal_file)
+        assert ok is True
+        assert text == "line1\nline2\n"
+        assert truncated is False
+
+        ok_env, _, err_env = ctrl.check_local_file_for_preview(env_file)
+        assert ok_env is False
+        assert err_env is not None
+
+        ok_out, _, err_out = ctrl.check_local_file_for_preview(outside_file)
+        assert ok_out is False
+        assert err_out is not None
+
+        ok_bin, msg_bin, _ = ctrl.read_local_file_for_preview(bin_file)
+        assert ok_bin is False
+        assert "バイナリ" in msg_bin
+
+        ok_big, text_big, trunc_big = ctrl.read_local_file_for_preview(
+            big_file, max_chars=50
+        )
+        assert ok_big is True
+        assert len(text_big) == 50
+        assert trunc_big is True

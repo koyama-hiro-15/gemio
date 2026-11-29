@@ -22,6 +22,8 @@ _KEYBINDINGS_MD = """\
 | **フォーカス移動** | `Tab` / `Shift+Tab` | 入力欄・タイムライン・折りたたみ要素間を移動します |
 | **実行中ターンの中断** | `Esc` *(AI処理中)* | **アプリを終了せず**、現在のターンと子プロセスのみを停止します |
 | **テキストのコピー** | `[Copy]` ボタン / `/cp` | 各カードの `[Copy]` ボタンまたは `/copy` (`/cp`) でコピーします |
+| **リンク操作** | 回答内リンクをクリック | アドレス表示・コピー・ブラウザ起動・ローカルファイルプレビュー等を選択します |
+| **画面の再描画・復旧** | `Ctrl+L` / `F8` / `/redraw` | 表示崩れが起きた際に画面を再初期化して再描画します（Footerクリック可） |
 | **コマンドパレット** | `Ctrl+P` | 全コマンド・モデル切替・設定変更を検索して実行します |
 | **クイック機能** | `F1`: ヘルプ / `F2`: モデル / `F3`: 承認切替 / `F4`: 入力欄 | ワンキーで各種画面・切替・フォーカス移動を行います |
 | **終了** | `Ctrl+Q` | Gemio TUI を安全に終了します |
@@ -40,6 +42,7 @@ _COMMANDS_MD = """\
 * **`/tools [enable <名> | disable <名>]`** (`/tool`) — 登録済みツールセットの有効/無効切替、APIキー設定、回数上限の管理画面を開きます。
 * **`/materials [clear | rm <id>]`** (`/mat`) — 作業前提資料の一覧閲覧・手動追加・削除・全クリアを行う管理画面を開きます。
 * **`/copy`** (`/cp`) — 直近の AI 回答をクリップボードへコピーします。
+* **`/redraw`** (`/refresh`) — 画面を再初期化して再描画します（表示崩れの復旧用。AI処理中も実行可）。
 * **`/compact [残すターン数]`** — 古い対話ターン群を構造化サマリへ要約圧縮します（デフォルトは直近2ターン維持）。
 * **`/rewind [ターン数]`** (`/undo`) — 直近の対話ターンを指定数だけ巻き戻してタイムラインから除去します。
 * **`/exit`** (`exit`, `quit`) — セッションを終了します。
@@ -84,13 +87,13 @@ class HelpModal(ModalScreen[None]):
             with TabbedContent(initial=self.initial_tab, id="help-tabs"):
                 with TabPane("キー操作", id="tab-keys"):
                     with VerticalScroll(classes="modal-scroll-fill"):
-                        yield Markdown(_KEYBINDINGS_MD)
+                        yield Markdown(_KEYBINDINGS_MD, open_links=False)
                 with TabPane("コマンド一覧", id="tab-commands"):
                     with VerticalScroll(classes="modal-scroll-fill"):
-                        yield Markdown(_COMMANDS_MD)
+                        yield Markdown(_COMMANDS_MD, open_links=False)
                 with TabPane("安全設計・承認", id="tab-safety"):
                     with VerticalScroll(classes="modal-scroll-fill"):
-                        yield Markdown(_SAFETY_MD)
+                        yield Markdown(_SAFETY_MD, open_links=False)
             with Horizontal(classes="modal-buttons"):
                 yield Button("閉じる (Esc)", id="btn-close", variant="primary", compact=True)
 

@@ -52,7 +52,7 @@ class ChatTimeline(VerticalScroll):
     def append_summary_card(self, summary_markdown: str) -> None:
         """コンテキスト圧縮（/compact）実行後の引き継ぎ要約カードをタイムラインに表示します。"""
         header = Static("Context Summary (圧縮済み履歴の引き継ぎ要約)", markup=False)
-        body = Markdown(summary_markdown)
+        body = Markdown(summary_markdown, open_links=False)
         self.mount_entry(header, force_scroll=True)
         self.mount_entry(body, force_scroll=True)
 

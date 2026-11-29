@@ -8,6 +8,7 @@ from gemio.tui.screens.ask_user import AskUserModal
 from gemio.tui.screens.consent import TrustConsentModal
 from gemio.tui.screens.help import HelpModal
 from gemio.tui.screens.iteration import IterationLimitModal
+from gemio.tui.screens.link_action import FilePreviewModal, LinkActionModal
 from gemio.tui.screens.materials import MaterialsModal
 from gemio.tui.screens.model import ModelSelectModal
 from gemio.tui.screens.project_tools_trust import ProjectToolsTrustModal
@@ -21,8 +22,10 @@ __all__ = [
     "ApiKeyModal",
     "ApprovalModal",
     "AskUserModal",
+    "FilePreviewModal",
     "HelpModal",
     "IterationLimitModal",
+    "LinkActionModal",
     "MaterialsModal",
     "ModelSelectModal",
     "ProjectToolsTrustModal",

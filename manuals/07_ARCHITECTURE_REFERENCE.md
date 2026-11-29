@@ -427,8 +427,10 @@ gemio/
      * **`ActivityGroup`**: ツール呼び出し・リトライ警告・思考テキストを `Collapsible` で折りたたみ集約します。
      * **`AssistantMessageCard`**: Textual `Markdown` ウィジェットでリッチ描画します。
   3. `ActivityBar` + `PromptComposer`: ASCIIスピナー・経過秒数・`[Esc: ターン中断]` と、改行・折り返し連動の自動高さ伸縮（3〜8行）・`Ctrl+J` 送信・`Enter` 改行・標準 `F7`➔`Backspace` 全消去・`Ctrl+Z`/`Ctrl+Y` Undo/Redoを備えた入力欄。
-  4. `Footer`: キーバインド表示（`F1`:ヘルプ / `F2`:モデル / `F3`:承認切替 / `F4`:入力欄 / `^Q`:終了）および `GemioCommandProvider`（`Ctrl+P` コマンドパレット）連携。
-* **`ThreadModalBridge` (`bridge.py`) と全15種 `ModalScreen` (`screens/`)**:
+  4. `Footer`: キーバインド表示（`^Q`:終了 / `F1`:ヘルプ / `F2`:モデル / `F3`:承認切替 / `F4`:入力欄 / `^L`:再描画）および `GemioCommandProvider`（`Ctrl+P` コマンドパレット）連携。
+  5. **リンククリック一元処理 (`links.py`, `screens/link_action.py`)**: タイムラインおよび各モーダル内の `Markdown` はすべて `open_links=False` で構築し、`GemioApp.on_markdown_link_clicked()` で `LinkActionModal`（コピー・ブラウザ起動・`FilePreviewModal`・`app.suspend()` 併用外部エディタ起動）を表示します。
+  6. **画面復旧機構 (`action_redraw_screen`)**: `Ctrl+L` / `F8` / `/redraw`（`/refresh`）/ Footer クリック / コマンドパレットから `app.suspend()` 再初期化＋全スクリーン再描画を実行できます。
+* **`ThreadModalBridge` (`bridge.py`) と全17種 `ModalScreen` (`screens/`)**:
   * 重い AI 通信・`/sandbox` 診断はすべて `@work(thread=True)` ワーカースレッド上で実行します。
   * ワーカースレッドからの承認要求・`ask_user`・上限確認・未設定シークレット入力・ツールクォータ追加確認時は、`ThreadModalBridge` が `app.call_from_thread` ＋ `threading.Event` でメインスレッドに `ApprovalModal` / `AskUserModal` / `IterationLimitModal` / `SecretInputModal` / `ToolQuotaModal` をプッシュし、メインイベントループを一切ブロックせずにユーザーの応答を返します。
   * `/tools` からは `ToolsModal`（＋ `ToolQuotaEditModal` / `SecretInputModal` / `ProjectToolsTrustModal`）を開き、ツールセット一覧・ON/OFF・シークレット設定・回数上限上書き・スキップツールの後追い読み込みを行えます。
@@ -576,3 +578,4 @@ finally:
 | 2026-11-25 | AI Agent | 運用中 | Tools ガバナンス基盤強化・外部拡張基盤（`#019`：`ToolPolicy`, `ToolRuntimeContext`, `CircuitBreaker`, `ToolQuotaManager`, `ToolExecutionGuard`, `~/.gemio/` グローバルロード, TOFU 検証 `TrustedProjectToolsStore`, `SecretStore`, `/tools` コマンド & `ToolsModal` 等全15種モーダル構成）を反映。 |
 | 2026-11-28 | AI Agent | 運用中 | `#020` 実装に伴い、`app/prompts.py`（`APP_MATERIALS_GUIDANCE_INSTRUCTION`）の撤去、`examples/tools/` リファレンス構成、および全12テストモジュール構成を反映。 |
 | 2026-11-29 | AI Agent | 運用中 | マイナーバージョン更新（`v0.4.0`）に伴い、公開パッケージメタ情報（`__version__`）を `"0.4.0"` に同期。 |
+| 2026-11-30 | AI Agent | 運用中 | Markdown リンク操作（`links.py`, `LinkActionModal`, `FilePreviewModal`）および画面復旧（`RedrawCommand`, `Ctrl+L`/`F8`/`/redraw`）を反映。 |

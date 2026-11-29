@@ -63,6 +63,11 @@ class GemioCommandProvider(Provider):
                 app.action_copy_last_response,
             ),
             (
+                "Screen: 画面を再描画・復旧 (/redraw)",
+                "端末画面を再初期化・再描画して表示崩れを復旧します (Ctrl+L / F8)",
+                app.action_redraw_screen,
+            ),
+            (
                 "Session: 直近1ターンを巻き戻す (/rewind)",
                 "直前の対話ターンを取り消して履歴とタイムラインから除去します",
                 lambda: app._execute_rewind(1),

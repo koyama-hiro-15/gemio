@@ -298,6 +298,14 @@ class GemioController:
         return self._needs_api_key_input
 
     @property
+    def is_in_container(self) -> bool:
+        """現在 Dev Container 等のコンテナ内起動モード（in_container）で動作しているかを返します。"""
+        return (
+            isinstance(self.project, DeveloperProject)
+            and self.project.execution_mode == "in_container"
+        )
+
+    @property
     def is_client_ready(self) -> bool:
         """GenAIClient および ChatAgent が初期化完了しているかを返します。"""
         return self.ai_client is not None and self.chat_agent is not None
@@ -820,6 +828,71 @@ class GemioController:
     def get_last_user_prompt(self) -> str:
         """直近ターンのユーザー入力プロンプト文字列を返します（存在しない場合は空文字列）。"""
         return self.chat_session.history.get_last_prompt_text()
+
+    def check_local_file_for_preview(
+        self,
+        target_path: Path | str,
+    ) -> tuple[bool, Path | None, str | None]:
+        """
+        ローカルファイルパスがプロジェクト境界内かつ機密保護対象外の実在ファイルであるかを検証します。
+
+        Returns:
+            (プレビュー可能か, 解決済みPathまたはNone, 不可時の理由メッセージまたはNone)
+        """
+        try:
+            resolved = self.project._verify_and_get_path(target_path, is_write=False)
+        except PermissionError as err:
+            return False, None, str(err)
+        except Exception as err:
+            return False, None, f"パス解決エラー: {err}"
+
+        if not resolved.exists():
+            return False, resolved, "指定されたパスが存在しません。"
+        if not resolved.is_file():
+            return False, resolved, "ディレクトリはプレビュー対象外です。"
+        return True, resolved, None
+
+    def read_local_file_for_preview(
+        self,
+        target_path: Path | str,
+        *,
+        max_chars: int = 100_000,
+        max_lines: int = 2_000,
+    ) -> tuple[bool, str, bool]:
+        """
+        プロジェクト境界・機密保護検査を通した上で、プレビュー用にローカルファイルを安全に読み込みます。
+
+        Returns:
+            (成功フラグ, 本文またはエラーメッセージ, サイズ/行数上限で省略されたか)
+        """
+        ok, resolved, err = self.check_local_file_for_preview(target_path)
+        if not ok or resolved is None:
+            return False, err or "ファイルを読み込めません。", False
+
+        try:
+            with open(resolved, "rb") as f:
+                sample = f.read(8192)
+            if b"\x00" in sample:
+                return False, "バイナリファイルのためプレビューできません。", False
+
+            with open(resolved, "r", encoding="utf-8") as f:
+                raw_text = f.read(max_chars + 1)
+        except UnicodeDecodeError:
+            return False, "UTF-8 テキストではないためプレビューできません。", False
+        except Exception as err:
+            return False, f"ファイル読み込みエラー: {err}", False
+
+        truncated = False
+        if len(raw_text) > max_chars:
+            raw_text = raw_text[:max_chars]
+            truncated = True
+
+        lines = raw_text.splitlines()
+        if len(lines) > max_lines:
+            raw_text = "\n".join(lines[:max_lines])
+            truncated = True
+
+        return True, raw_text, truncated
 
     # =====================================================================
     # 6. AI対話実行および安全なターン中断制御
