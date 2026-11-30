@@ -1,8 +1,8 @@
 # #021-01 影響範囲調査 ＆ モジュール・クラス別対応一覧
 
 **作成日:** 2026年11月30日  
-**最終更新日:** 2026年11月30日  
-**ステータス:** ドラフト（レビュー待ち）  
+**最終更新日:** 2026年12月01日  
+**ステータス:** 確定（運用中）  
 **対象システム:** `src/gemio/core/`, `src/gemio/app/`, `src/gemio/__init__.py`, `tests/`  
 
 ### 【要約】
@@ -58,18 +58,19 @@
 | 新設ファイル | Stage | 定義するシンボル | 責務・設計要件 |
 | :--- | :---: | :--- | :--- |
 | `src/gemio/core/llm_types.py` | Stage 1 | `MessageRole` (`"user" \| "assistant" \| "tool"`), `ToolCall`, `ToolResult`, `ChatMessage`, `GenerationConfig`, `TokenUsage`, `LLMResponse` | **外部SDK完全非依存**の中立データ構造群。<br>・`ToolCall(id, name, arguments)` と `ToolResult(call_id, name, result)` で将来の OpenAI `tool_call_id` にも対応できる対称ペアを表現。<br>・`ChatMessage` は `user` / `assistant` / `tool` のファクトリメソッドと、プロバイダ固有パート（Gemini の `thought_signature` 等）を無損失往復させる `provider_payload` / `provider_name` 領域を持つ。 |
-| `tests/helpers/fake_client.py` *(または `tests/fake_llm_client.py`)* | Stage 1 | `FakeLLMClient(LLMClient)` | テスト共通の軽量フェイククライアント。<br>・スクリプト応答キュー（`LLMResponse` / 例外 / 関数コールバック）<br>・送信された `(messages, config, model, usage_source)` の呼び出し履歴記録<br>・`supports_thinking`, `list_available_models`, `count_tokens`, `token_tracker.record()` の制御 |
-| `tests/test_core_llm_types.py` | Stage 1 | 中立型単体テスト群 | `llm_types.py` の全データ構造・ファクトリ・`FakeLLMClient` の動作検証、および `core/llm_types.py` の外部SDK非依存 AST 検証。 |
-| `tests/test_architecture_boundaries.py` | Stage 4 | AST 境界ガードテスト群 | ・`src/gemio/` 内の `google` import が `core/client.py` のみであること<br>・`core/{exceptions,models,llm_types}.py` が外部SDK非依存であること<br>・`tests/` 内の `google` import が許可済み境界テストのみであること |
+| `src/gemio/core/llm_client.py` | Stage 1 | `LLMClient(ABC)`, `TokenUsageTracker`, 共通リトライ定数/ヘルパー | **外部SDK完全非依存**の抽象クライアント契約および使用量追跡モジュール（案B：先取り分離）。<br>・`FakeLLMClient` や `agent.py` / `context/` が実行時にも `google.genai` をロードしない境界を実現。 |
+| `tests/helpers/fake_client.py` | Stage 1 | `FakeLLMClient(LLMClient)` | テスト共通の軽量フェイククライアント。<br>・スクリプト応答キュー（`LLMResponse` / 例外 / 関数コールバック）<br>・送信された `(messages, config, model, usage_source)` の呼び出し履歴記録<br>・`supports_thinking`, `list_available_models`, `count_tokens`, `token_tracker.record()` の制御 |
+| `tests/test_core_llm_types.py` | Stage 1 | 中立型・抽象クライアント単体テスト群 | `llm_types.py` の全データ構造・ファクトリ・`FakeLLMClient`・`TokenUsageTracker` の動作検証、および `core/{llm_types,llm_client}.py` の外部SDK非依存 AST 検証。 |
+| `tests/test_architecture_boundaries.py` | Stage 4 | AST 境界ガードテスト群 | ・`src/gemio/` 内の `google` import が `core/client.py` のみであること<br>・`core/{exceptions,models,llm_types,llm_client}.py` が外部SDK非依存であること<br>・`tests/` 内の `google` import が許可済み境界テストのみであること |
 
 ---
 
-### 2.2 `src/gemio/core/client.py`（Stage 1, Stage 5）
+### 2.2 `src/gemio/core/llm_client.py` ＆ `src/gemio/core/client.py`（Stage 1, Stage 5）
 
 | クラス / メソッド | 現行実装の課題 | `#021` での必要対応 | 互換性・注意点 |
 | :--- | :--- | :--- | :--- |
-| `TokenUsageTracker.record()` | `getattr(response, "usage_metadata", None)` の Gemini 固有属性名（`prompt_token_count` 等）のみ参照 | 正規化 `TokenUsage`（または `LLMResponse` の `.usage`）を受け取る標準経路を追加。既存 `usage_metadata` 属性付きオブジェクトもフォールバック受理して完全後方互換を維持。 | スナップショット辞書キー名（`last_prompt_tokens`, `cumulative_candidates_tokens` 等）は一切変更しない。 |
-| `LLMClient(ABC)` *(新設)* | 抽象基底クラスが存在せず、全呼び出し元が具象 `GenAIClient` に依存 | `provider_name`, `model_name`, `token_tracker`, `set_model()`, `generate()`, `count_tokens()`, `list_available_models()`, `get_model_info()`, `get_cached_model_info()`, `get_cached_models()`, `supports_thinking()`, `close()` を抽象契約として定義。指数バックオフリトライの共通実行ヘルパーも提供。 | `ChatAgent`・`ContextCompactor`・`ChatSession`・`GemioController` は今後すべて `LLMClient` にのみ依存する。 |
+| `TokenUsageTracker.record()`<br>*(本体は `core/llm_client.py` へ分離)* | `getattr(response, "usage_metadata", None)` の Gemini 固有属性名（`prompt_token_count` 等）のみ参照 | 正規化 `TokenUsage`（または `LLMResponse` の `.usage`）を受け取る標準経路を追加。既存 `usage_metadata` 属性付きオブジェクトもフォールバック受理して完全後方互換を維持。 | `core/client.py` から再エクスポートして後方互換維持。スナップショット辞書キー名（`last_prompt_tokens`, `cumulative_candidates_tokens` 等）は一切変更しない。 |
+| `LLMClient(ABC)`<br>*(新設：`core/llm_client.py`)* | 抽象基底クラスが存在せず、全呼び出し元が具象 `GenAIClient` に依存 | `provider_name`, `model_name`, `token_tracker`, `set_model()`, `generate()`, `count_tokens()`, `list_available_models()`, `get_model_info()`, `get_cached_model_info()`, `get_cached_models()`, `supports_thinking()`, `close()` を抽象契約として定義。指数バックオフリトライの共通実行ヘルパーも提供。 | `core/client.py` からも再エクスポート。`ChatAgent`・`ContextCompactor`・`ChatSession`・`GemioController` は今後すべて `LLMClient` にのみ依存する。 |
 | `GenAIClient(LLMClient)` | `generate_content()` が生 `types.Content` / `dict` を受け取り生 `GenerateContentResponse` を返却 | **Stage 1**: `LLMClient` を継承し、`generate(messages: list[ChatMessage], config: GenerationConfig | None, ...) -> LLMResponse` を実装。内部に変換ヘルパー（`_to_genai_contents`, `_to_genai_config`, `_from_genai_response`, `_extract_token_usage`）を集約。<br>・`ThinkingConfig(include_thoughts=True)` と `AutomaticFunctionCallingConfig(disable=True)` の生成責務を `ChatAgent` から `_to_genai_config()` へ移管。<br>・`count_tokens()` は `list[ChatMessage]` と従来の `list[types.Content]` の双方を安全に受け付けられるよう対応。<br>・既存の `generate_content()` は Stage 1〜4 の段階移行および外部ライブラリ互換のため維持し、Stage 5 で内部共有・整理方針を確定する。 | ・`genai.Client(...)` 呼び出し位置を維持し、境界テストでの `patch("google.genai.Client")` 互換を保つ。<br>・Gemini Thinking モデルの `thought_signature` 等を含む `response.candidates[0].content` を `ChatMessage.provider_payload` に保持し、同一プロバイダ送信時に無損失復元する。 |
 
 ---
@@ -154,3 +155,4 @@
 | :--- | :--- | :--- | :--- |
 | 2026-11-30 | AI Agent | ドラフト | 初版作成（OpenAI互換込みの全体影響範囲）。 |
 | 2026-11-30 | AI Agent | ドラフト | 案B採用に伴い、`#021` スコープ（`google-genai` 依存局所化およびテスト非依存化リファクタリング）へ再整理。Stage 1〜5 との対応マッピングおよび `#022` 先送り項目を明記。 |
+| 2026-12-01 | AI Agent | 確定（運用中） | Stage 0 計画確定に伴いステータスを確定へ更新し、`LLMClient` / `TokenUsageTracker` の `core/llm_client.py` 先取り分離（Stage 1 案B）を反映。 |

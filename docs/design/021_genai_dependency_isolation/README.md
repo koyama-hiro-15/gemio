@@ -1,8 +1,8 @@
 # #021 google-genai 依存の局所化およびテスト非依存化リファクタリング 全体計画
 
 **作成日:** 2026年11月30日  
-**最終更新日:** 2026年11月30日  
-**ステータス:** ドラフト（設計検討中）  
+**最終更新日:** 2026年12月01日  
+**ステータス:** 設計中（Stage 0 確定・Stage 1 設計完了）  
 **対象システム:** `src/gemio/core/`, `src/gemio/app/`, `src/gemio/__init__.py`, `tests/`  
 
 ### 【要約】
@@ -19,8 +19,8 @@
 
 ### 1.2 `#021` のスコープ（やること / やらないこと）
 * **✅ `#021` で実施すること（In Scope）**:
-  1. プロバイダ非依存の中立ドメイン型（`src/gemio/core/llm_types.py`）の新設
-  2. 抽象クライアントインターフェース（`LLMClient`）と `GenAIClient(LLMClient)` の SDK 変換境界確立
+  1. プロバイダ非依存の中立ドメイン型（`src/gemio/core/llm_types.py`）および抽象クライアント・使用量追跡モジュール（`src/gemio/core/llm_client.py`：`LLMClient`, `TokenUsageTracker`）の新設（案B：先取り分離）
+  2. `GenAIClient(LLMClient)` の SDK 変換境界確立（`core/client.py` からの後方互換再エクスポート含む）
   3. `core/agent.py`・`core/context/{history,session,compactor}.py` からの `google.genai` 依存完全撤去
   4. `GemioController` へのクライアント生成 DI（`client_factory`）導入
   5. テスト共通フェイク（`FakeLLMClient`）の整備と、SDK境界テスト以外の全テストの `google.genai` 非依存化
@@ -48,8 +48,8 @@
 
 | Stage | 段階名 | 主な作業内容 | 主な対象ファイル | 完了基準（Exit Criteria） | 状態 |
 | :---: | :--- | :--- | :--- | :--- | :---: |
-| **Stage 0** | **影響範囲調査 ＆ 計画策定** | `google.genai` 依存箇所の全量棚卸し、モジュール・クラス別対応一覧、段階計画の確定 | `docs/design/021_genai_dependency_isolation/` | 影響範囲と全 Stage の境界・完了条件が合意されている | 📝 作成済 |
-| **Stage 1** | **中立型・抽象クライアント・SDK変換層・テストフェイク導入** *(完全無破壊)* | ・`core/llm_types.py` 新設（SDK非依存の中立メッセージ/ツール呼び出し/設定/レスポンス/使用量型）<br>・`LLMClient(ABC)` 定義と `TokenUsageTracker` の中立 `TokenUsage` 対応（既存互換維持）<br>・`GenAIClient(LLMClient)` に中立API `generate()` / `count_tokens()` 中立対応および `google.genai.types` 相互変換を集約<br>・テスト用 `FakeLLMClient` 新設<br>・SDK変換の境界テスト追加 | `src/gemio/core/llm_types.py` *(新)*<br>`src/gemio/core/client.py`<br>`tests/helpers/fake_client.py` *(新)*<br>`tests/test_core_llm_types.py` *(新)*<br>`tests/test_core_client_and_models.py` | ・既存プロダクションの挙動変更ゼロ<br>・`core/llm_types.py` の SDK 非依存 AST テスト PASS<br>・既存全テスト + 新規テスト 100% PASS | ⏳ 設計予定 (`02_*`) |
+| **Stage 0** | **影響範囲調査 ＆ 計画策定** | `google.genai` 依存箇所の全量棚卸し、モジュール・クラス別対応一覧、段階計画の確定 | `docs/design/021_genai_dependency_isolation/` | 影響範囲と全 Stage の境界・完了条件が合意されている | ✅ 確定 |
+| **Stage 1** | **中立型・抽象クライアント・SDK変換層・テストフェイク導入** *(完全無破壊)* | ・`core/llm_types.py` 新設（SDK非依存の中立メッセージ/ツール呼び出し/設定/レスポンス/使用量型）<br>・`core/llm_client.py` 新設（案B：`LLMClient(ABC)` と中立 `TokenUsage` 対応 `TokenUsageTracker` を分離配置し、`core/client.py` で再エクスポート）<br>・`GenAIClient(LLMClient)` に中立API `generate()` / `count_tokens()` 中立対応および `google.genai.types` 相互変換を集約<br>・テスト用 `FakeLLMClient` 新設<br>・SDK変換の境界テスト追加 | `src/gemio/core/llm_types.py` *(新)*<br>`src/gemio/core/llm_client.py` *(新)*<br>`src/gemio/core/client.py`<br>`tests/helpers/fake_client.py` *(新)*<br>`tests/test_core_llm_types.py` *(新)*<br>`tests/test_core_client_and_models.py` | ・既存プロダクションの挙動変更ゼロ<br>・`core/{llm_types,llm_client}.py` の SDK 非依存 AST テスト PASS<br>・既存全テスト + 新規テスト 100% PASS | 📐 設計完了 (`02_*`・実装待ち) |
 | **Stage 2** | **App層クライアント生成の DI 化 ＆ 公開API整備** *(無破壊)* | ・`GemioController` の `self.ai_client` 型注釈を `LLMClient \| None` へ緩和し、`client_factory` DI 引数を追加（省略時は従来通り `GenAIClient` を生成）<br>・`core/__init__.py` / `gemio/__init__.py` に `LLMClient` および `llm_types` シンボルを公開 | `src/gemio/app/controller.py`<br>`src/gemio/core/__init__.py`<br>`src/gemio/__init__.py`<br>`tests/test_app_controller_and_commands.py` | ・`GemioController` へ `FakeLLMClient` を `genai.Client` モックなしで注入できる<br>・`gemio/__init__.py` の UI 非依存 AST テスト維持<br>・既存全テスト + DI テスト 100% PASS | ⏳ 設計予定 (`03_*`) |
 | **Stage 3** | **Core層（`context` / `agent`）の脱 `google.genai` 移行 ＆ Coreテスト非依存化** | ・`history.py`, `session.py`, `compactor.py`, `agent.py` から `google.genai` import を完全削除し、`ChatMessage` / `GenerationConfig` / `LLMResponse` / `LLMClient.generate()` へ全面移行<br>・`test_core_context.py`, `test_core_agent_chat.py`, `test_core_skills_and_dynamic_tools.py` を `FakeLLMClient` + `ChatMessage` へ全面移行<br>・App/TUI テストのうち `ChatTurn.contents`・`generate_content` を直接触る箇所を同期更新 | `src/gemio/core/context/{history,session,compactor}.py`<br>`src/gemio/core/agent.py`<br>`tests/test_core_context.py`<br>`tests/test_core_agent_chat.py`<br>`tests/test_core_skills_and_dynamic_tools.py`<br>*(他 App/TUI テストの同期箇所)* | ・**`src/gemio/` 内で `google` を import するファイルが `core/client.py` の1ファイルのみ**<br>・Core テスト3ファイルから `google.genai` import ゼロ<br>・全テスト 100% PASS | ⏳ 設計予定 (`04_*`) |
 | **Stage 4** | **App/CLI/TUI テスト全面非依存化 ＆ AST境界ガード確立** | ・`test_app_controller_and_commands.py`, `test_cli_main.py`, `test_tui_app.py`, `test_tui_modals.py` から残存する `patch("...genai.Client")` / `types.*` を完全撤去し、`client_factory` + `FakeLLMClient` ベースへ統一<br>・デフォルト `GenAIClient` 起動エラー確認など最小限の SDK 結合確認のみ境界テスト側へ整理<br>・AST静的ガードテストを新設し、プロダクション・テスト双方の `google` 依存境界を機械的に強制 | `tests/test_app_controller_and_commands.py`<br>`tests/test_cli_main.py`<br>`tests/test_tui_app.py`<br>`tests/test_tui_modals.py`<br>`tests/test_architecture_boundaries.py` *(新)* | ・**`tests/` で `google` を import するファイルが SDK 境界テスト（`test_core_client_and_models.py`, `test_example_tavily_tools.py`）のみ**<br>・AST 境界ガードテスト含む全テスト 100% PASS | ⏳ 設計予定 (`05_*`) |
@@ -63,9 +63,9 @@
 
 | 連番 | ファイル名 | 対応 Stage | 内容 | ステータス |
 | :---: | :--- | :---: | :--- | :---: |
-| **00** | [`README.md`](./README.md) | 全体 | リファクタリング全体計画・スコープ・段階ロードマップ・目次（本ファイル） | ドラフト |
-| **01** | [`01_impact_and_module_plan.md`](./01_impact_and_module_plan.md) | Stage 0 | 影響範囲の全量調査およびモジュール・クラス・テスト別の必要対応一覧 | ドラフト |
-| **02** | `02_stage1_llm_types_and_client_boundary.md` *(予定)* | Stage 1 | `core/llm_types.py`・`LLMClient(ABC)`・`GenAIClient` 変換層・`FakeLLMClient` 詳細設計 | 未作成 |
+| **00** | [`README.md`](./README.md) | 全体 | リファクタリング全体計画・スコープ・段階ロードマップ・目次（本ファイル） | 設計中（Stage 0確定・Stage 1設計完了） |
+| **01** | [`01_impact_and_module_plan.md`](./01_impact_and_module_plan.md) | Stage 0 | 影響範囲の全量調査およびモジュール・クラス・テスト別の必要対応一覧 | 確定（運用中） |
+| **02** | [`02_stage1_llm_types_and_client_boundary.md`](./02_stage1_llm_types_and_client_boundary.md) | Stage 1 | `core/llm_types.py`・`core/llm_client.py`・`GenAIClient` 変換層・`FakeLLMClient` 詳細設計 | 設計完了（実装準備中） |
 | **03** | `03_stage2_app_client_di.md` *(予定)* | Stage 2 | `GemioController` の `client_factory` DI 設計と公開API整理 | 未作成 |
 | **04** | `04_stage3_core_decoupling.md` *(予定)* | Stage 3 | `core/context/`・`core/agent.py` の中立型移行と Core テスト移行詳細設計 | 未作成 |
 | **05** | `05_stage4_test_decoupling_and_ast_guards.md` *(予定)* | Stage 4 | App/CLI/TUI テスト全面非依存化と AST 境界ガードテスト設計 | 未作成 |
@@ -103,3 +103,4 @@ Stage 5 (互換整理・ドキュメント同期 ➔ #021 完了)
 | 日付 | 更新者 | ステータス | 変更内容の要約 |
 | :--- | :--- | :--- | :--- |
 | 2026-11-30 | AI Agent | ドラフト | 計画構成を案B（`#021` を google-genai 依存局所化およびテスト非依存化リファクタリング専用として分離、OpenAI互換実装は後続 `#022` で別途設計）へ刷新し、Stage 0〜5 の段階的リファクタリング計画を策定。 |
+| 2026-12-01 | AI Agent | 設計中（Stage 0 確定・Stage 1 設計完了） | Stage 0 計画を確定し、`LLMClient` / `TokenUsageTracker` の `core/llm_client.py` 先取り分離方針（案B）を反映。Stage 1 詳細設計書 `02_stage1_llm_types_and_client_boundary.md` を作成。 |
