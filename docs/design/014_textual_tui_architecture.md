@@ -1,7 +1,7 @@
 # #014 Textual TUI 一本化・4層パッケージ再編・画面/操作体系 設計書
 
 **作成日:** 2026年11月17日  
-**最終更新日:** 2026年11月17日  
+**最終更新日:** 2026年11月30日  
 **ステータス:** 実装完了（現行）  
 **対象システム:** `pyproject.toml`, `requirements.txt`, `src/gemio/__init__.py`, `src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `tests/`  
 
@@ -339,7 +339,7 @@ Textual のメインイベントループ（`asyncio`）を決してブロック
 * `/clear [-a|--all]` (`/reset`, `/new`) ➔ セッション履歴・トークン・有効スキル・動的ツール状態をリセットしタイムラインを初期化
 * `/search <query>` (`/s`, `-n/--new`, `-c/--clear`) ➔ Workerで `SearchAgent` 実行・`SearchTurnWidget` 追加
 * `/copy` *(新規)* ➔ 直近のAI回答をクリップボードへコピー
-* `/compact` *(新規・Core接続)* ➔ `ContextCompactor` で古い対話履歴を構造化要約へ圧縮
+* `/compact` *(新規・Core接続)* ➔ `ContextCompactor` で古い対話履歴を構造化要約へ圧縮し、タイムラインの要約/保持ターン境界（保持0件時は末尾）へ初期折りたたみ・遅延レンダリング対応の `SummaryCard` を挿入（スクロール位置非移動・トースト通知）
 * `/rewind` *(新規・Core接続)* ➔ 直近1ターンを `ChatHistory.rewind(1)` で巻き戻し、タイムライン末尾の `TurnWidget` を除去
 * `/exit` (`exit`, `quit`) ➔ アプリケーション終了
 
@@ -376,3 +376,4 @@ Textual のメインイベントループ（`asyncio`）を決してブロック
 | 2026-11-17 | AI Agent | 実装中（Phase 2 完了） | Phase 2 実装完了。第4層A `src/gemio/tui/` の基本骨格（`GemioApp`、`ThreadModalBridge`、`StatusHeader`、`ChatTimeline`、`TurnWidget`［ユーザー生テキスト表示＋AI Markdown描画＋`ActivityGroup` 折りたたみ］、`SearchTurnWidget`、`ActivityBar`、`PromptComposer`）および `80×24` ヘッドレステストを実装。 |
 | 2026-11-17 | AI Agent | 実装中（Phase 3 完了） | Phase 3 実装完了。全9種の `ModalScreen`（`ApprovalModal`、`AskUserModal`、`IterationLimitModal`、`SandboxStatusModal`、`TokenUsageModal`、`ModelSelectModal`、`TrustConsentModal`、`ApiKeyModal`、`HelpModal`）、起動オンボーディングチェーン、`GemioCommandProvider`（`Ctrl+P` コマンドパレット）、および `tests/test_tui_modals.py` を実装。 |
 | 2026-11-17 | AI Agent | 実装完了（現行） | Phase 4 実装完了。`src/gemio/cli/` をプリフライト検証＋`GemioApp` 起動のブートストラップへ刷新し、旧 `src/gemio/cli/ui/`・`prompt_toolkit` 依存・旧UIテストを完全撤去。バージョンを `v0.2.0` に更新し、全80件のテスト合格および設計書・マニュアル群の同期を完了。 |
+| 2026-11-30 | AI Agent | 実装完了（現行） | `/compact` 実行後のタイムライン要約表示（`SummaryCard`：破線枠・初期折りたたみ・展開時遅延Markdownレンダリング・要約/保持ターン境界挿入・`[Copy]` ボタン・スクロール維持＋トースト通知）の仕様反映および実装を完了。 |

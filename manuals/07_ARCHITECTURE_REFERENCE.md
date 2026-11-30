@@ -1,7 +1,7 @@
 # 🏗️ Gemio アーキテクチャ & 内部仕様リファレンスマニュアル
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年11月29日  
+**最終更新日:** 2026年11月30日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 全パッケージ (`src/gemio/core/`, `src/gemio/project/`, `src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/__init__.py`)  
 
@@ -426,6 +426,7 @@ gemio/
      * **`UserMessageCard`**: `Static(..., markup=False)` により Markdown・Richマークアップを一切解釈せず、**入力されたプロンプト・記号・インデントを生テキストのまま正確に表示**します。
      * **`ActivityGroup`**: ツール呼び出し・リトライ警告・思考テキストを `Collapsible` で折りたたみ集約します。
      * **`AssistantMessageCard`**: Textual `Markdown` ウィジェットでリッチ描画します。
+     * **`SummaryCard`** (`/compact` 要約カード): 要約済みターンと保持ターンの境界（保持ターン0件時は末尾）へ破線枠のカードとして挿入されます（スクロール位置非変更＋トースト通知）。初期状態は `Collapsible(collapsed=True)` による折りたたみとし、展開時に Markdown 本文を遅延レンダリングし、`[Copy]` ボタンで全文コピーが可能です。
   3. `ActivityBar` + `PromptComposer`: ASCIIスピナー・経過秒数・`[Esc: ターン中断]` と、改行・折り返し連動の自動高さ伸縮（3〜8行）・`Ctrl+J` 送信・`Enter` 改行・標準 `F7`➔`Backspace` 全消去・`Ctrl+Z`/`Ctrl+Y` Undo/Redoを備えた入力欄。
   4. `Footer`: キーバインド表示（`^Q`:終了 / `F1`:ヘルプ / `F2`:モデル / `F3`:承認切替 / `F4`:入力欄 / `^L`:再描画）および `GemioCommandProvider`（`Ctrl+P` コマンドパレット）連携。
   5. **リンククリック一元処理 (`links.py`, `screens/link_action.py`)**: タイムラインおよび各モーダル内の `Markdown` はすべて `open_links=False` で構築し、`GemioApp.on_markdown_link_clicked()` で `LinkActionModal`（コピー・ブラウザ起動・`FilePreviewModal`・`app.suspend()` 併用外部エディタ起動）を表示します。
@@ -579,3 +580,4 @@ finally:
 | 2026-11-28 | AI Agent | 運用中 | `#020` 実装に伴い、`app/prompts.py`（`APP_MATERIALS_GUIDANCE_INSTRUCTION`）の撤去、`examples/tools/` リファレンス構成、および全12テストモジュール構成を反映。 |
 | 2026-11-29 | AI Agent | 運用中 | マイナーバージョン更新（`v0.4.0`）に伴い、公開パッケージメタ情報（`__version__`）を `"0.4.0"` に同期。 |
 | 2026-11-30 | AI Agent | 運用中 | Markdown リンク操作（`links.py`, `LinkActionModal`, `FilePreviewModal`）および画面復旧（`RedrawCommand`, `Ctrl+L`/`F8`/`/redraw`）を反映。 |
+| 2026-11-30 | AI Agent | 運用中 | `/compact` 実行時の `SummaryCard`（初期折りたたみ・展開時遅延Markdown描画・要約/保持ターン境界挿入・スクロール維持）仕様を反映。 |

@@ -230,6 +230,46 @@ AssistantMessageCard Markdown {
     padding: 0;
 }
 
+/* SummaryCard (/compact 要約カード: 破線枠で通常対話ターンと区別) */
+SummaryCard {
+    width: 100%;
+    height: auto;
+    border: dashed $warning;
+    background: $surface;
+    padding: 0 1;
+    margin: 1 0;
+}
+
+.card-role-summary {
+    text-style: bold;
+    color: $warning;
+    width: 1fr;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+
+SummaryCard Collapsible {
+    width: 100%;
+    height: auto;
+    border: none;
+    background: $surface;
+    padding: 0;
+}
+
+SummaryCard Collapsible > Contents {
+    width: 100%;
+    height: auto;
+    padding: 0 0 0 2;
+}
+
+SummaryCard Markdown {
+    width: 100%;
+    height: auto;
+    margin: 0;
+    padding: 0;
+}
+
 /* MaterialsModal 専用レイアウト (80x24 対応) */
 MaterialsModal {
     align: center middle;

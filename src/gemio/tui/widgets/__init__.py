@@ -11,7 +11,7 @@ from gemio.tui.widgets.composer import (
 )
 from gemio.tui.widgets.header import StatusHeader, format_compact_tokens
 from gemio.tui.widgets.text_area import SafeTextArea
-from gemio.tui.widgets.timeline import ChatTimeline
+from gemio.tui.widgets.timeline import ChatTimeline, SummaryCard
 from gemio.tui.widgets.turn import (
     ActivityGroup,
     AssistantMessageCard,
@@ -33,6 +33,7 @@ __all__ = [
     "PromptTextArea",
     "SafeTextArea",
     "StatusHeader",
+    "SummaryCard",
     "TurnWidget",
     "UserMessageCard",
     "WelcomeBanner",

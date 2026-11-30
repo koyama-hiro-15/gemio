@@ -1,14 +1,86 @@
 """
-対話ターン群を縦方向に積み上げ、スマートオートスクロールを提供する ChatTimeline ウィジェット。
+対話ターン群を縦方向に積み上げ、スマートオートスクロールを提供する ChatTimeline ウィジェット、
+およびコンテキスト圧縮（/compact）要約表示用の SummaryCard ウィジェット。
 """
 
-from textual.containers import VerticalScroll
+from textual.app import ComposeResult
+from textual.containers import Horizontal, VerticalScroll
 from textual.widget import Widget
-from textual.widgets import Markdown, Static
+from textual.widgets import Button, Collapsible, Markdown, Static
 
 from gemio.app.state import SessionSnapshot
+from gemio.core.models import get_now_time_text
+from gemio.tui.messages import CopyTextRequested
 from gemio.tui.widgets.turn import TurnWidget
 from gemio.tui.widgets.welcome import WelcomeBanner
+
+
+class SummaryCard(Widget):
+    """
+    コンテキスト圧縮（/compact）実行後の引き継ぎ要約を表示する折りたたみカードウィジェット。
+    初期状態は折りたたみ（collapsed=True）とし、展開時に Markdown 本文を遅延レンダリングします。
+    """
+
+    def __init__(
+        self,
+        summary_markdown: str,
+        *,
+        summarized_turns: int = 0,
+        retained_turns: int = 0,
+        timestamp: str = "",
+        id: str | None = None,
+    ) -> None:
+        super().__init__(id=id)
+        self.summary_markdown: str = summary_markdown
+        self.summarized_turns: int = max(0, int(summarized_turns))
+        self.retained_turns: int = max(0, int(retained_turns))
+        self.timestamp: str = timestamp or get_now_time_text()
+        self._markdown_loaded: bool = False
+
+    def compose(self) -> ComposeResult:
+        if self.summarized_turns > 0:
+            header_title = (
+                f"Context Summary ({self.summarized_turns}ターン要約"
+                f" / 直近{self.retained_turns}ターン保持)"
+            )
+        else:
+            header_title = "Context Summary (圧縮済み履歴の引き継ぎ要約)"
+
+        with Horizontal(classes="card-header-row"):
+            yield Static(
+                header_title,
+                markup=False,
+                classes="card-role-summary",
+            )
+            if self.timestamp:
+                yield Static(
+                    self.timestamp,
+                    markup=False,
+                    classes="card-timestamp",
+                )
+            yield Button("Copy", classes="copy-btn", compact=True)
+
+        char_count = len(self.summary_markdown)
+        with Collapsible(
+            title=f"要約内容を表示 ({char_count:,}文字)",
+            collapsed=True,
+            collapsed_symbol="▸",
+            expanded_symbol="▾",
+        ):
+            yield Markdown("", open_links=False, classes="summary-markdown")
+
+    def on_collapsible_expanded(self, event: Collapsible.Expanded) -> None:
+        if not self._markdown_loaded:
+            self._markdown_loaded = True
+            md_widget = self.query_one(".summary-markdown", Markdown)
+            md_widget.update(self.summary_markdown)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        if self.summary_markdown:
+            self.post_message(
+                CopyTextRequested(self.summary_markdown, label="圧縮サマリ")
+            )
 
 
 class ChatTimeline(VerticalScroll):
@@ -49,12 +121,30 @@ class ChatTimeline(VerticalScroll):
         if self.is_near_bottom():
             self.call_after_refresh(self.scroll_end, animate=False)
 
-    def append_summary_card(self, summary_markdown: str) -> None:
-        """コンテキスト圧縮（/compact）実行後の引き継ぎ要約カードをタイムラインに表示します。"""
-        header = Static("Context Summary (圧縮済み履歴の引き継ぎ要約)", markup=False)
-        body = Markdown(summary_markdown, open_links=False)
-        self.mount_entry(header, force_scroll=True)
-        self.mount_entry(body, force_scroll=True)
+    def append_summary_card(
+        self,
+        summary_markdown: str,
+        *,
+        summarized_turns: int = 0,
+        retained_turns: int = 0,
+    ) -> SummaryCard:
+        """
+        コンテキスト圧縮（/compact）実行後の引き継ぎ要約カードをタイムラインに挿入します。
+        残された直近ターンがある場合は要約済みターンと保持ターンの境界（先頭保持ターンの直前）に挿入し、
+        スクロール位置は移動しません。
+        """
+        card = SummaryCard(
+            summary_markdown,
+            summarized_turns=summarized_turns,
+            retained_turns=retained_turns,
+        )
+        turn_widgets = list(self.query(TurnWidget))
+        if retained_turns > 0 and len(turn_widgets) >= retained_turns:
+            target_turn = turn_widgets[-retained_turns]
+            self.mount(card, before=target_turn)
+        else:
+            self.mount(card)
+        return card
 
     def remove_last_turns(self, count: int = 1) -> int:
         """
@@ -84,4 +174,5 @@ class ChatTimeline(VerticalScroll):
 
 __all__ = [
     "ChatTimeline",
+    "SummaryCard",
 ]

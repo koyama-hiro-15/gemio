@@ -15,6 +15,7 @@ from gemio.tui.widgets import (
     ChatTimeline,
     PromptComposer,
     StatusHeader,
+    SummaryCard,
     TurnWidget,
 )
 
@@ -699,3 +700,158 @@ async def test_composer_multiline_paste_undo_and_redo_without_crash(tmp_path):
             assert editor.scroll_y == 14
             assert len(sel_events) == 1
             assert sel_events[0].end == (15, 2)
+
+
+async def test_compact_summary_card_insertion_collapsed_lazy_load_copy_and_no_scroll(tmp_path):
+    """
+    /compact 実行時の SummaryCard 表示仕様を検証:
+    1. 要約したターンの直後（残したターンの直前）の境界に挿入されること
+    2. 初期状態は折りたたみ（collapsed=True）で、展開前には Markdown が遅延ロードされていないこと
+    3. 挿入時にタイムラインのスクロール位置を移動しないこと
+    4. 折りたたみ状態でも [Copy] ボタンで要約全文をクリップボードへコピーできること
+    5. Collapsible 展開時に Markdown 本文が遅延レンダリングされること
+    6. その後の /rewind で保持ターンのみが削除され、SummaryCard が維持されること
+    7. retained_turns=0 (/compact 0) の場合はタイムライン末尾へ追加されること
+    """
+    from types import SimpleNamespace
+    from textual.widgets import Button, Markdown
+    from gemio.tui.widgets import WelcomeBanner
+
+    summary_md = (
+        "1. **目的・背景**: 要約テストの目的\n"
+        "2. **実施済みの作業・変更点**: 3つの手順を確認\n"
+        "3. **決定事項・制約条件**: 折りたたみ表示\n"
+        "4. **現在の状況・残課題**: 後続確認"
+    )
+    turn_counter = 0
+
+    def fake_generate_content(contents, config=None, model=None, on_retry_warning=None, usage_source="chat"):
+        nonlocal turn_counter
+        if usage_source == "compaction":
+            return SimpleNamespace(
+                text=summary_md,
+                candidates=[],
+                function_calls=None,
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=1_000,
+                    candidates_token_count=100,
+                    thoughts_token_count=0,
+                    cached_content_token_count=0,
+                    tool_use_prompt_token_count=0,
+                    total_token_count=1_100,
+                ),
+            )
+        turn_counter += 1
+        long_lines = "\n".join(f"- 回答{turn_counter}の明細行 {i}" for i in range(12))
+        return SimpleNamespace(
+            text=f"ターン{turn_counter}の回答:\n{long_lines}",
+            candidates=[],
+            function_calls=None,
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=500 * turn_counter,
+                candidates_token_count=100,
+                thoughts_token_count=0,
+                cached_content_token_count=0,
+                tool_use_prompt_token_count=0,
+                total_token_count=500 * turn_counter + 100,
+            ),
+        )
+
+    cfg = AppConfig(project_path=tmp_path)
+    with patch("gemio.core.client.genai.Client") as mock_sdk_cls:
+        mock_sdk = MagicMock()
+        mock_sdk_cls.return_value = mock_sdk
+        mock_sdk.models.count_tokens.return_value = SimpleNamespace(total_tokens=900)
+        ctrl = GemioController(cfg)
+
+        with patch.object(ctrl.ai_client, "generate_content", side_effect=fake_generate_content):
+            app = GemioApp(ctrl)
+            async with app.run_test(size=(80, 24)) as pilot:
+                for idx in range(1, 4):
+                    app.composer.editor.insert(f"質問{idx}")
+                    await pilot.press("ctrl+j")
+                    await app.workers.wait_for_complete()
+                    await pilot.pause()
+
+                turns_before = list(app.timeline.query(TurnWidget))
+                assert len(turns_before) == 3
+
+                # 任意のスクロール位置（最下部ではない位置）へ移動して /compact 1 を実行
+                app.timeline.scroll_to(0, 5, animate=False, force=True)
+                await pilot.pause()
+                scroll_before_compact = app.timeline.scroll_y
+                assert scroll_before_compact == 5
+
+                with patch.object(app, "notify", wraps=app.notify) as spy_notify:
+                    app.composer.editor.insert("/compact 1")
+                    await pilot.press("ctrl+j")
+                    await app.workers.wait_for_complete()
+                    await pilot.pause()
+
+                # スクロール位置が移動していないこと
+                assert app.timeline.scroll_y == scroll_before_compact
+                assert any(
+                    "タイムラインにサマリを挿入しました" in str(call.args[0])
+                    for call in spy_notify.call_args_list
+                    if call.args
+                )
+
+                # タイムラインの子要素順: WelcomeBanner, t1, t2, SummaryCard, t3
+                children = list(app.timeline.children)
+                assert isinstance(children[0], WelcomeBanner)
+                assert isinstance(children[1], TurnWidget)
+                assert isinstance(children[2], TurnWidget)
+                assert isinstance(children[3], SummaryCard)
+                assert isinstance(children[4], TurnWidget)
+                assert children[1].prompt_text == "質問1"
+                assert children[2].prompt_text == "質問2"
+                assert children[4].prompt_text == "質問3"
+
+                summary_card = children[3]
+                header_text = _render_widget_plain(
+                    summary_card.query_one(".card-role-summary", Static), width=80
+                )
+                assert "Context Summary (2ターン要約 / 直近1ターン保持)" in header_text
+
+                # 初期状態は折りたたみ・Markdown未ロード
+                collapsible = summary_card.query_one(Collapsible)
+                assert collapsible.collapsed is True
+                assert summary_card._markdown_loaded is False
+
+                # ユーザーがスクロールして表示領域に入れた上で、折りたたみ状態でも Copy ボタンで全文コピーできること
+                app.timeline.scroll_to_widget(summary_card, animate=False)
+                await pilot.pause()
+                with patch.object(app, "copy_to_clipboard") as mock_copy:
+                    await pilot.click(summary_card.query_one(".copy-btn", Button))
+                    await pilot.pause()
+                mock_copy.assert_called_once_with(summary_md)
+
+                # 展開したタイミングで Markdown が遅延レンダリングされること
+                collapsible.collapsed = False
+                await pilot.pause()
+                assert summary_card._markdown_loaded is True
+                md_widget = summary_card.query_one(".summary-markdown", Markdown)
+                assert "要約テストの目的" in md_widget.source
+
+                # /rewind 1 で保持ターンのみ削除され、SummaryCard は残ること
+                await pilot.press("f4")
+                app.composer.editor.insert("/rewind 1")
+                await pilot.press("ctrl+j")
+                await pilot.pause()
+                turns_after_rewind = list(app.timeline.query(TurnWidget))
+                assert len(turns_after_rewind) == 2
+                assert len(list(app.timeline.query(SummaryCard))) == 1
+
+                # 新規ターン追加後に /compact 0（保持ターン0件）を実行すると末尾に挿入されること
+                app.composer.editor.insert("質問4")
+                await pilot.press("ctrl+j")
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+
+                app.composer.editor.insert("/compact 0")
+                await pilot.press("ctrl+j")
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                children_after_zero = list(app.timeline.children)
+                assert isinstance(children_after_zero[-1], SummaryCard)
+                assert len(list(app.timeline.query(SummaryCard))) == 2

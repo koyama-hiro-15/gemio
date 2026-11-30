@@ -757,6 +757,16 @@ class GemioApp(App[int]):
         if not comp_res.compacted:
             self.notify(comp_res.reason or "圧縮対象のターンがありません。")
             return
+        if comp_res.summary_text:
+            self.timeline.append_summary_card(
+                comp_res.summary_text,
+                summarized_turns=comp_res.summarized_turns,
+                retained_turns=comp_res.retained_turns,
+            )
+            self.notify(
+                f"古い {comp_res.summarized_turns} ターンを要約圧縮し、タイムラインにサマリを挿入しました（直近 {comp_res.retained_turns} ターンを保持）。"
+            )
+            return
         self.notify(
             f"古い {comp_res.summarized_turns} ターンを要約圧縮しました（直近 {comp_res.retained_turns} ターンを保持）。"
         )

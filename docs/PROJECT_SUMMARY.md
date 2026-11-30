@@ -491,3 +491,10 @@
   - **`CHANGELOG.md` および `README.md` の整備とクレジット追加**:
     - `CHANGELOG.md` に `v0.4.0`（2026-11-29）の変更履歴と比較リンクを整理・確定。
     - `README.md` へ外部拡張基盤・`/tools` コマンド・`examples/tools/`・`docs/design/ 001_〜020_` の案内を反映し、第9章「ライセンス・クレジット」にランタイム直接依存（`google-genai`, `textual`, `rich`）および開発・テスト依存（`pytest`, `pytest-asyncio`）のクレジット一覧を追記。
+- **2026年11月30日**: `/compact` 実行後のタイムライン要約表示（`SummaryCard`）の実装および関連ドキュメント同期
+  - **タイムライン要約カード `SummaryCard` の実装 (`src/gemio/tui/widgets/timeline.py`, `src/gemio/tui/styles/app.tcss`, `src/gemio/tui/app.py`)**:
+    - 破線枠（`border: dashed $warning`）で通常対話カードと視覚分離し、圧縮/保持ターン数・実行時刻・`[Copy]` ボタンを備えた `SummaryCard` を新設。
+    - 本文は `Collapsible(collapsed=True)` により初期折りたたみ状態とし、展開時（`Collapsible.Expanded`）に初めて `Markdown` 本文を遅延レンダリングする方式を採用。
+    - `ChatTimeline.append_summary_card()` を保持された先頭 `TurnWidget` の直前（保持ターン0件時または未存在時は末尾）へスクロール位置を移動させずに挿入するよう拡張し、`GemioApp._finalize_compact_on_main()` から呼び出してトースト通知を出力するよう接続。
+  - **テスト・ドキュメント同期 (`tests/test_tui_app.py`, `docs/`, `manuals/`, `memo/todo.md`)**:
+    - 境界挿入・初期折りたたみ・展開時遅延レンダリング・`[Copy]` コピー・スクロール位置維持・`/rewind` 整合・`/compact 0` 末尾挿入を検証するテストを追加し、全テストスイート合格を確認。`docs/design/014_textual_tui_architecture.md`、`manuals/01_USER_MANUAL.md`、`manuals/07_ARCHITECTURE_REFERENCE.md` を更新。
