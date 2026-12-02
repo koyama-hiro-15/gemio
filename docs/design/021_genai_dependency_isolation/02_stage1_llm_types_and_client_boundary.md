@@ -2,7 +2,7 @@
 
 **作成日:** 2026年12月01日  
 **最終更新日:** 2026年12月01日  
-**ステータス:** 設計完了（実装準備中）  
+**ステータス:** 実装完了（現行）  
 **対象システム:** `src/gemio/core/llm_types.py`, `src/gemio/core/llm_client.py`, `src/gemio/core/client.py`, `tests/helpers/fake_client.py`, `tests/test_core_llm_types.py`, `tests/test_core_client_and_models.py`  
 
 ### 【要約】
@@ -313,3 +313,4 @@ Stage 3〜4 において `google.genai` 非依存テストを構築するため�
 | 日付 | 更新者 | ステータス | 変更内容の要約 |
 | :--- | :--- | :--- | :--- |
 | 2026-12-01 | AI Agent | 設計完了（実装準備中） | 初版作成。案B（`LLMClient` / `TokenUsageTracker` の `core/llm_client.py` 先取り分離）に基づき、Stage 1 の全モジュール・データ構造・変換仕様・テスト計画を策定。 |
+| 2026-12-01 | AI Agent | 実装完了（現行） | Stage 1 の実装（`core/llm_types.py`, `core/llm_client.py`, `core/client.py`, `tests/helpers/fake_client.py`）および全150件のテストPASSを確認。 |

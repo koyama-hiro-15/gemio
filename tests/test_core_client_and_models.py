@@ -1,7 +1,13 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from gemio.core.client import GenAIClient, TokenUsageTracker
+from gemio.core.client import GenAIClient, LLMClient, TokenUsageTracker
+from gemio.core.llm_types import (
+    ChatMessage,
+    GenerationConfig,
+    TokenUsage,
+    ToolResult,
+)
 from gemio.core.models import (
     AgentLogCategory,
     DEFAULT_AI_MODEL_NAME,
@@ -462,3 +468,157 @@ def test_token_usage_tracker_set_context_tokens_and_client_count_tokens():
         mock_sdk.models.count_tokens.side_effect = None
         mock_sdk.models.count_tokens.return_value = MagicMock()
         assert client.count_tokens(base_contents) is None
+
+
+def test_genai_client_neutral_generate_roundtrip_and_thought_signature_preservation():
+    """
+    1. GenAIClient が LLMClient を継承し provider_name == "gemini" であること
+    2. generate() で ChatMessage / GenerationConfig が google.genai.types へ適切に変換されること
+       （ツール有無に応じた AutomaticFunctionCallingConfig、ThinkingConfig の制御含む）
+    3. レスポンスの thoughts・tool_calls・thought_signature 付き provider_payload が無損失で次ターンへ往復すること
+    4. ThinkingConfig 400 エラー自動フォールバック・503 リトライ・count_tokens(list[ChatMessage]) が動作すること
+    """
+    from google.genai import types
+
+    def dummy_tool(path: str) -> str:
+        return path
+
+    with patch("google.genai.Client") as mock_sdk_cls, patch("time.sleep"):
+        mock_sdk = MagicMock()
+        mock_sdk_cls.return_value = mock_sdk
+        client = GenAIClient(model_name="gemini-4-carbon")
+        assert isinstance(client, LLMClient)
+        assert client.provider_name == "gemini"
+
+        # 1. thought パート + function_call + thought_signature 的付帯情報を含む応答の変換
+        thought_part = types.Part(text="内部思考プロセス", thought=True)
+        fc_part = types.Part.from_function_call(
+            name="dummy_tool",
+            args={"path": "src/main.py"},
+        )
+        # thought_signature 等を保持した元 Content オブジェクトを模倣
+        raw_model_content = types.Content(role="model", parts=[thought_part, fc_part])
+        sdk_fc = SimpleNamespace(name="dummy_tool", args={"path": "src/main.py"}, id="fc_1")
+        cand = SimpleNamespace(content=raw_model_content)
+        resp_tool = MagicMock(
+            function_calls=[sdk_fc],
+            candidates=[cand],
+            usage_metadata=_make_usage(prompt=300, candidates=40, thoughts=80, total=420),
+        )
+        # tool_calls がある場合は response.text を触らないことも併せて確認
+        type(resp_tool).text = property(
+            lambda self: (_ for _ in ()).throw(AssertionError("should not read .text when tool_calls exist"))
+        )
+
+        resp_final = MagicMock(
+            function_calls=None,
+            candidates=[
+                SimpleNamespace(
+                    content=types.Content(
+                        role="model",
+                        parts=[types.Part.from_text(text="完了しました。")],
+                    )
+                )
+            ],
+            text="完了しました。",
+            usage_metadata=_make_usage(prompt=450, candidates=30, total=480),
+        )
+
+        mock_sdk.models.generate_content.side_effect = [
+            Exception("503 Service Unavailable"),
+            resp_tool,
+            resp_final,
+        ]
+
+        warnings: list[str] = []
+        cfg_with_tools = GenerationConfig(
+            system_instruction="システム指示",
+            tools=(dummy_tool,),
+            temperature=0.0,
+            include_thoughts=True,
+        )
+        r1 = client.generate(
+            [ChatMessage.user("src/main.py を確認して")],
+            config=cfg_with_tools,
+            on_retry_warning=warnings.append,
+            usage_source="chat",
+        )
+        assert len(warnings) == 1
+        assert r1.has_tool_calls is True
+        assert r1.thoughts == ("内部思考プロセス",)
+        assert r1.tool_calls[0].name == "dummy_tool"
+        assert r1.tool_calls[0].arguments == {"path": "src/main.py"}
+        assert r1.tool_calls[0].id == "fc_1"
+        assert r1.usage == TokenUsage(
+            prompt_tokens=300,
+            completion_tokens=40,
+            thoughts_tokens=80,
+            cached_tokens=0,
+            tool_use_tokens=0,
+            total_tokens=420,
+        )
+        assert r1.assistant_message is not None
+        assert r1.assistant_message.provider_name == "gemini"
+        assert r1.assistant_message.provider_payload is raw_model_content
+        assert client.token_tracker.last_prompt_tokens == 300
+
+        first_call_cfg = mock_sdk.models.generate_content.call_args_list[0].kwargs["config"]
+        assert first_call_cfg["tools"] == [dummy_tool]
+        assert isinstance(
+            first_call_cfg["automatic_function_calling"],
+            types.AutomaticFunctionCallingConfig,
+        )
+        assert isinstance(first_call_cfg["thinking_config"], types.ThinkingConfig)
+
+        # 2. 次ターン送信時に provider_payload が無損失で復元され、tool_result が function_response になること
+        assert r1.assistant_message is not None
+        r2 = client.generate(
+            [
+                ChatMessage.user("src/main.py を確認して"),
+                r1.assistant_message,
+                ChatMessage.from_tool_results(
+                    [ToolResult(name="dummy_tool", result="ok", call_id="fc_1")]
+                ),
+            ],
+            config=GenerationConfig(system_instruction="要約なし", tools=()),
+        )
+        assert r2.text == "完了しました。"
+        second_req_kwargs = mock_sdk.models.generate_content.call_args_list[2].kwargs
+        sent_contents = second_req_kwargs["contents"]
+        assert sent_contents[1] is raw_model_content
+        assert sent_contents[2].role == "user"
+        assert sent_contents[2].parts[0].function_response.name == "dummy_tool"
+        assert sent_contents[2].parts[0].function_response.response == {"result": "ok"}
+        # ツール無し設定時は automatic_function_calling や thinking_config が付かないこと
+        assert "automatic_function_calling" not in second_req_kwargs["config"]
+        assert "thinking_config" not in second_req_kwargs["config"]
+
+        # 3. generate() における Thinking 400 エラー時の自動フォールバック
+        mock_sdk.models.generate_content.side_effect = [
+            Exception("400 INVALID_ARGUMENT: Thinking config is not supported"),
+            resp_final,
+        ]
+        r3 = client.generate(
+            [ChatMessage.user("思考テスト")],
+            config=GenerationConfig(include_thoughts=True),
+        )
+        assert r3.text == "完了しました。"
+        fallback_cfg = mock_sdk.models.generate_content.call_args_list[-1].kwargs["config"]
+        assert "thinking_config" not in fallback_cfg
+        assert client.supports_thinking("gemini-4-carbon") is False
+
+        # 4. count_tokens() が list[ChatMessage] を変換して処理できること
+        mock_sdk.models.count_tokens.return_value = SimpleNamespace(total_tokens=777)
+        counted = client.count_tokens(
+            [
+                ChatMessage.user("質問"),
+                ChatMessage.assistant("回答"),
+            ],
+            system_instruction="システム",
+        )
+        assert counted == 777
+        ct_contents = mock_sdk.models.count_tokens.call_args.kwargs["contents"]
+        assert len(ct_contents) == 3
+        assert ct_contents[0].parts[0].text == "システム"
+        assert ct_contents[1].role == "user"
+        assert ct_contents[2].role == "model"

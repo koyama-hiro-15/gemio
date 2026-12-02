@@ -1,21 +1,37 @@
 """
-Gemini API 通信基盤（指数バックオフ付き自動リトライ・動的モデルカタログ取得）およびトークン使用量集計モジュール。
+Gemini API 通信基盤（指数バックオフ付き自動リトライ・動的モデルカタログ取得）および
+中立 LLMClient 契約と google.genai.types 間の変換境界モジュール。
+
+プロジェクト内で唯一 google.genai SDK へ直接依存する境界モジュールです。
+抽象インターフェース（LLMClient）および TokenUsageTracker は外部SDK非依存の
+`gemio.core.llm_client` に配置し、後方互換のため本モジュールからも再エクスポートします。
 """
 
 from dataclasses import replace
-import random
-import threading
-import time
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from google import genai
 from google.genai import types
 
+from gemio.core.llm_client import (
+    DEFAULT_BACKOFF_FACTOR,
+    DEFAULT_INITIAL_BACKOFF,
+    DEFAULT_MAX_RETRIES,
+    LLMClient,
+    RETRYABLE_STATUS_CODES,
+    TokenUsageTracker,
+)
+from gemio.core.llm_types import (
+    ChatMessage,
+    GenerationConfig,
+    LLMResponse,
+    TokenUsage,
+    ToolCall,
+)
 from gemio.core.models import (
     DEFAULT_AI_MODEL_NAME,
     ModelInfo,
     get_fallback_model_catalog,
-    get_now_time_text,
     is_text_generation_model,
     model_info_from_sdk,
     resolve_model_name,
@@ -27,124 +43,10 @@ try:
 except ImportError:
     errors = None
 
-RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
-DEFAULT_MAX_RETRIES = 3
-DEFAULT_INITIAL_BACKOFF = 2.0
-DEFAULT_BACKOFF_FACTOR = 2.0
+import threading
 
 
-class TokenUsageTracker:
-    """
-    セッション内のAPI呼び出し回数、直近の対話コンテキスト量、および累積トークン消費量を追跡するクラス。
-    通常対話（chat）とコンテキスト要約（compaction）を呼び出し元種別ごとに区別して記録します。
-    """
-
-    def __init__(self) -> None:
-        self._usage: dict[str, int] = {}
-        self.reset()
-
-    def reset(self) -> None:
-        """統計カウンタをすべて初期状態（0）にリセットします。"""
-        self._usage = {
-            "last_prompt_tokens": 0,
-            "last_candidates_tokens": 0,
-            "last_total_tokens": 0,
-            "cumulative_prompt_tokens": 0,
-            "cumulative_candidates_tokens": 0,
-            "cumulative_thoughts_tokens": 0,
-            "cumulative_cached_tokens": 0,
-            "cumulative_tool_use_tokens": 0,
-            "cumulative_total_tokens": 0,
-            "chat_api_calls": 0,
-            "compaction_api_calls": 0,
-            "total_api_calls": 0,
-        }
-
-    @staticmethod
-    def _safe_int(value: Any) -> int:
-        """メタデータ属性値が正の整数（boolを除く）である場合のみその数値を返し、それ以外は0を返します。"""
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-            return value
-        return 0
-
-    def record(self, response: Any, source: str = "chat") -> None:
-        """
-        Gemini APIレスポンスの usage_metadata からトークン使用量を抽出し、統計を更新します。
-
-        Args:
-            response: Gemini API のレスポンスオブジェクト。
-            source: 呼び出し元種別 ("chat" | "compaction")。
-        """
-        if source == "compaction":
-            self._usage["compaction_api_calls"] += 1
-        else:
-            self._usage["chat_api_calls"] += 1
-        self._usage["total_api_calls"] += 1
-
-        usage = getattr(response, "usage_metadata", None)
-        if usage is None:
-            return
-
-        prompt_tokens = self._safe_int(getattr(usage, "prompt_token_count", 0))
-        candidates_tokens = self._safe_int(getattr(usage, "candidates_token_count", 0))
-        thoughts_tokens = self._safe_int(getattr(usage, "thoughts_token_count", 0))
-        cached_tokens = self._safe_int(getattr(usage, "cached_content_token_count", 0))
-        tool_use_tokens = self._safe_int(getattr(usage, "tool_use_prompt_token_count", 0))
-        total_tokens = self._safe_int(getattr(usage, "total_token_count", 0))
-
-        if total_tokens == 0 and (
-            prompt_tokens > 0 or candidates_tokens > 0 or thoughts_tokens > 0 or tool_use_tokens > 0
-        ):
-            total_tokens = prompt_tokens + candidates_tokens + thoughts_tokens + tool_use_tokens
-
-        if source == "chat":
-            self._usage["last_prompt_tokens"] = prompt_tokens
-            self._usage["last_candidates_tokens"] = candidates_tokens
-            self._usage["last_total_tokens"] = total_tokens
-
-        self._usage["cumulative_prompt_tokens"] += prompt_tokens
-        self._usage["cumulative_candidates_tokens"] += candidates_tokens
-        self._usage["cumulative_thoughts_tokens"] += thoughts_tokens
-        self._usage["cumulative_cached_tokens"] += cached_tokens
-        self._usage["cumulative_tool_use_tokens"] += tool_use_tokens
-        self._usage["cumulative_total_tokens"] += total_tokens
-
-    @property
-    def last_prompt_tokens(self) -> int:
-        return self._usage["last_prompt_tokens"]
-
-    def set_context_tokens(self, prompt_tokens: int) -> None:
-        """
-        コンテキスト圧縮（/compact）後などの再計測により、
-        直近コンテキスト量（last_prompt_tokens）のみを更新します。
-        累積トークン消費量や API 呼び出し回数は変更しません。
-        """
-        if (
-            isinstance(prompt_tokens, int)
-            and not isinstance(prompt_tokens, bool)
-            and prompt_tokens >= 0
-        ):
-            self._usage["last_prompt_tokens"] = prompt_tokens
-
-    @property
-    def cumulative_total_tokens(self) -> int:
-        return self._usage["cumulative_total_tokens"]
-
-    def get_snapshot(
-        self,
-        history_messages: int = 0,
-        materials_count: int = 0,
-    ) -> dict[str, int]:
-        """
-        現在のコンテキスト量、累積トークン量、API呼び出し回数、および履歴・資料件数のスナップショット辞書を返します。
-        """
-        snapshot = dict(self._usage)
-        snapshot["chat_history_messages"] = history_messages
-        snapshot["materials_count"] = materials_count
-        return snapshot
-
-
-class GenAIClient:
+class GenAIClient(LLMClient):
     """
     Google GenAI SDK クライアントの保持、モデル切替、モデルスペックキャッシュ、
     指数バックオフ付きリトライ、およびトークン使用量記録を一元管理する共通通信クライアントクラス。
@@ -167,6 +69,11 @@ class GenAIClient:
         self._model_info_cache: dict[str, ModelInfo] = {}
         self._cached_model_list: list[ModelInfo] | None = None
         self._thinking_disabled_models: set[str] = set()
+
+    @property
+    def provider_name(self) -> str:
+        """プロバイダ識別子 'gemini' を返します。"""
+        return "gemini"
 
     def set_model(self, model_name: str) -> None:
         """使用するAIモデルを変更します（エイリアス指定にも対応）。"""
@@ -300,7 +207,7 @@ class GenAIClient:
         return bool(info is not None and info.supports_thinking)
 
     # =====================================================================
-    # 2. エラー判定および指数バックオフ付きコンテンツ生成
+    # 2. エラー判定・中立型/SDK相互変換・コンテンツ生成
     # =====================================================================
 
     @staticmethod
@@ -312,10 +219,18 @@ class GenAIClient:
                 return False
         err_lower = str(err).lower()
         has_bad_req = any(
-            kw in err_lower for kw in ("400", "invalid_argument", "invalid argument", "not supported", "unsupported")
+            kw in err_lower
+            for kw in (
+                "400",
+                "invalid_argument",
+                "invalid argument",
+                "not supported",
+                "unsupported",
+            )
         )
         has_thinking_kw = any(
-            kw in err_lower for kw in ("thinking", "include_thoughts", "thinking_config", "thought")
+            kw in err_lower
+            for kw in ("thinking", "include_thoughts", "thinking_config", "thought")
         )
         return has_bad_req and has_thinking_kw
 
@@ -331,25 +246,249 @@ class GenAIClient:
             if code and 400 <= code < 500:
                 return False
 
-        if isinstance(err, (ConnectionError, TimeoutError, OSError)):
-            return True
+        return LLMClient.is_retryable_error(err)
 
-        err_str = str(err).lower()
-        retryable_keywords = [
-            "503",
-            "429",
-            "500",
-            "502",
-            "504",
-            "resource_exhausted",
-            "unavailable",
-            "rate limit",
-            "server is overloaded",
-            "internal error",
-            "timeout",
-            "timed out",
-        ]
-        return any(kw in err_str for kw in retryable_keywords)
+    @staticmethod
+    def _to_genai_contents(messages: Sequence[ChatMessage]) -> list[types.Content]:
+        """中立 ChatMessage シーケンスを Google GenAI SDK の types.Content リストへ変換します。"""
+        contents: list[types.Content] = []
+        for msg in messages:
+            if msg.provider_name == "gemini" and msg.provider_payload is not None:
+                contents.append(msg.provider_payload)
+                continue
+
+            if msg.role == "user":
+                contents.append(
+                    types.Content(
+                        role="user",
+                        parts=[types.Part.from_text(text=msg.text)],
+                    )
+                )
+            elif msg.role == "assistant":
+                parts: list[types.Part] = []
+                if msg.text:
+                    parts.append(types.Part.from_text(text=msg.text))
+                for tc in msg.tool_calls:
+                    parts.append(
+                        types.Part.from_function_call(
+                            name=tc.name,
+                            args=dict(tc.arguments),
+                        )
+                    )
+                if not parts:
+                    parts.append(types.Part.from_text(text=""))
+                contents.append(types.Content(role="model", parts=parts))
+            elif msg.role == "tool":
+                tool_parts: list[types.Part] = [
+                    types.Part.from_function_response(
+                        name=tr.name,
+                        response={"result": tr.result},
+                    )
+                    for tr in msg.tool_results
+                ]
+                contents.append(types.Content(role="user", parts=tool_parts))
+        return contents
+
+    def _to_genai_config(
+        self,
+        config: GenerationConfig | None,
+        *,
+        model: str,
+    ) -> dict[str, Any] | None:
+        """中立 GenerationConfig を Google GenAI SDK の generate_content 用辞書設定へ変換します。"""
+        if config is None:
+            return None
+
+        sdk_cfg: dict[str, Any] = {}
+        if config.response_mime_type:
+            sdk_cfg["response_mime_type"] = config.response_mime_type
+        if config.temperature is not None:
+            sdk_cfg["temperature"] = config.temperature
+        if config.system_instruction:
+            sdk_cfg["system_instruction"] = config.system_instruction
+        if config.max_output_tokens is not None:
+            sdk_cfg["max_output_tokens"] = config.max_output_tokens
+
+        if config.tools:
+            sdk_cfg["tools"] = list(config.tools)
+            if config.disable_automatic_function_calling:
+                sdk_cfg["automatic_function_calling"] = (
+                    types.AutomaticFunctionCallingConfig(disable=True)
+                )
+
+        if config.include_thoughts:
+            with self._cache_lock:
+                thinking_disabled = model in self._thinking_disabled_models
+            if not thinking_disabled:
+                sdk_cfg["thinking_config"] = types.ThinkingConfig(include_thoughts=True)
+
+        return sdk_cfg
+
+    @staticmethod
+    def _extract_token_usage_from_genai(response: Any) -> TokenUsage | None:
+        """Google GenAI SDK レスポンスの usage_metadata から正規化 TokenUsage を構築します。"""
+        usage = getattr(response, "usage_metadata", None)
+        if usage is None:
+            return None
+
+        safe_int = TokenUsageTracker._safe_int
+        prompt_tokens = safe_int(getattr(usage, "prompt_token_count", 0))
+        completion_tokens = safe_int(getattr(usage, "candidates_token_count", 0))
+        thoughts_tokens = safe_int(getattr(usage, "thoughts_token_count", 0))
+        cached_tokens = safe_int(getattr(usage, "cached_content_token_count", 0))
+        tool_use_tokens = safe_int(getattr(usage, "tool_use_prompt_token_count", 0))
+        total_tokens = safe_int(getattr(usage, "total_token_count", 0))
+
+        if total_tokens == 0 and (
+            prompt_tokens > 0
+            or completion_tokens > 0
+            or thoughts_tokens > 0
+            or tool_use_tokens > 0
+        ):
+            total_tokens = (
+                prompt_tokens + completion_tokens + thoughts_tokens + tool_use_tokens
+            )
+
+        return TokenUsage(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            thoughts_tokens=thoughts_tokens,
+            cached_tokens=cached_tokens,
+            tool_use_tokens=tool_use_tokens,
+            total_tokens=total_tokens,
+        )
+
+    @classmethod
+    def _from_genai_response(cls, response: Any) -> LLMResponse:
+        """Google GenAI SDK の GenerateContentResponse から中立 LLMResponse を構築します。"""
+        candidates = getattr(response, "candidates", None) or []
+        raw_content = getattr(candidates[0], "content", None) if candidates else None
+        parts = getattr(raw_content, "parts", None) or []
+
+        thoughts: list[str] = []
+        non_thought_texts: list[str] = []
+        for part in parts:
+            part_text = getattr(part, "text", None)
+            if getattr(part, "thought", False) is True:
+                if isinstance(part_text, str) and part_text.strip():
+                    thoughts.append(part_text.strip())
+            elif isinstance(part_text, str):
+                non_thought_texts.append(part_text)
+
+        raw_calls = getattr(response, "function_calls", None)
+        tool_calls_list: list[ToolCall] = []
+        if raw_calls:
+            for fc in raw_calls:
+                fname = getattr(fc, "name", None)
+                if isinstance(fname, str) and fname:
+                    fargs = getattr(fc, "args", None)
+                    fid = getattr(fc, "id", None)
+                    tool_calls_list.append(
+                        ToolCall(
+                            name=fname,
+                            arguments=dict(fargs) if isinstance(fargs, dict) else {},
+                            id=fid if isinstance(fid, str) else "",
+                        )
+                    )
+        else:
+            for part in parts:
+                fc = getattr(part, "function_call", None)
+                fname = getattr(fc, "name", None) if fc is not None else None
+                if isinstance(fname, str) and fname:
+                    fargs = getattr(fc, "args", None)
+                    fid = getattr(fc, "id", None)
+                    tool_calls_list.append(
+                        ToolCall(
+                            name=fname,
+                            arguments=dict(fargs) if isinstance(fargs, dict) else {},
+                            id=fid if isinstance(fid, str) else "",
+                        )
+                    )
+
+        tool_calls = tuple(tool_calls_list)
+        if tool_calls:
+            text = "".join(non_thought_texts)
+        else:
+            raw_text = getattr(response, "text", None)
+            if isinstance(raw_text, str):
+                text = raw_text
+            else:
+                text = "".join(non_thought_texts)
+
+        assistant_msg = ChatMessage.assistant(
+            text=text,
+            tool_calls=tool_calls,
+            thoughts=tuple(thoughts),
+            provider_name="gemini" if raw_content is not None else None,
+            provider_payload=raw_content,
+        )
+        usage = cls._extract_token_usage_from_genai(response)
+        return LLMResponse(
+            text=text,
+            tool_calls=tool_calls,
+            thoughts=tuple(thoughts),
+            usage=usage,
+            assistant_message=assistant_msg,
+            raw_response=response,
+        )
+
+    def generate(
+        self,
+        messages: Sequence[ChatMessage],
+        config: GenerationConfig | None = None,
+        *,
+        model: str | None = None,
+        on_retry_warning: Callable[[str], None] | None = None,
+        max_retries: int = DEFAULT_MAX_RETRIES,
+        initial_delay: float = DEFAULT_INITIAL_BACKOFF,
+        backoff_factor: float = DEFAULT_BACKOFF_FACTOR,
+        usage_source: str = "chat",
+    ) -> LLMResponse:
+        """
+        中立 ChatMessage 列と GenerationConfig からコンテンツ生成を実行し、
+        指数バックオフ付きリトライおよび Thinking 400 フォールバックを経て LLMResponse を返します。
+        """
+        target_model = resolve_model_name(model) if model else self.model_name
+        sdk_contents = self._to_genai_contents(messages)
+        active_config = self._to_genai_config(config, model=target_model)
+
+        def _invoke() -> Any:
+            nonlocal active_config
+            try:
+                return self._sdk_client.models.generate_content(
+                    model=target_model,
+                    contents=sdk_contents,
+                    config=active_config,
+                )
+            except Exception as err:
+                if (
+                    isinstance(active_config, dict)
+                    and "thinking_config" in active_config
+                    and self.is_thinking_unsupported_error(err)
+                ):
+                    with self._cache_lock:
+                        self._thinking_disabled_models.add(target_model)
+                    active_config = {
+                        k: v for k, v in active_config.items() if k != "thinking_config"
+                    }
+                    return self._sdk_client.models.generate_content(
+                        model=target_model,
+                        contents=sdk_contents,
+                        config=active_config,
+                    )
+                raise
+
+        sdk_response = self._execute_with_retry(
+            _invoke,
+            is_retryable=self.is_retryable_error,
+            on_retry_warning=on_retry_warning,
+            max_retries=max_retries,
+            initial_delay=initial_delay,
+            backoff_factor=backoff_factor,
+        )
+        llm_response = self._from_genai_response(sdk_response)
+        self.token_tracker.record(llm_response, source=usage_source)
+        return llm_response
 
     def generate_content(
         self,
@@ -363,69 +502,68 @@ class GenAIClient:
         usage_source: str = "chat",
     ) -> Any:
         """
-        サーバー混雑や一時的エラーに対して指数バックオフでリトライを行いながらコンテンツ生成を実行します。
-        万一 Thinking 設定に起因する 400 エラーが発生した場合は自動的に設定を外して再試行します。
+        従来の google.genai.types ベースの呼び出し互換を維持するコンテンツ生成メソッド。
+        段階移行完了まで維持し、内部ではリトライおよび Thinking 400 フォールバックを提供します。
         """
         target_model = resolve_model_name(model) if model else self.model_name
         active_config = dict(config) if isinstance(config, dict) else config
-        delay = initial_delay
 
-        for attempt in range(max_retries + 1):
+        def _invoke() -> Any:
+            nonlocal active_config
             try:
-                response = self._sdk_client.models.generate_content(
+                return self._sdk_client.models.generate_content(
                     model=target_model,
                     contents=contents,
                     config=active_config,
                 )
-                self.token_tracker.record(response, source=usage_source)
-                return response
-            except Exception as e:
+            except Exception as err:
                 if (
                     isinstance(active_config, dict)
                     and "thinking_config" in active_config
-                    and self.is_thinking_unsupported_error(e)
+                    and self.is_thinking_unsupported_error(err)
                 ):
                     with self._cache_lock:
                         self._thinking_disabled_models.add(target_model)
                     active_config = {
                         k: v for k, v in active_config.items() if k != "thinking_config"
                     }
-                    response = self._sdk_client.models.generate_content(
+                    return self._sdk_client.models.generate_content(
                         model=target_model,
                         contents=contents,
                         config=active_config,
                     )
-                    self.token_tracker.record(response, source=usage_source)
-                    return response
+                raise
 
-                if attempt < max_retries and self.is_retryable_error(e):
-                    jitter = random.uniform(-0.5, 0.5) * min(delay, 2.0)
-                    wait_time = max(1.0, delay + jitter)
-                    if on_retry_warning:
-                        on_retry_warning(
-                            f"{get_now_time_text()}\n"
-                            f"[警告] サーバー混雑または通信エラーを検知しました ({e})。\n"
-                            f"{wait_time:.1f}秒後に自動再試行します (試行 {attempt + 1}/{max_retries})..."
-                        )
-                    time.sleep(wait_time)
-                    delay *= backoff_factor
-                else:
-                    raise
+        response = self._execute_with_retry(
+            _invoke,
+            is_retryable=self.is_retryable_error,
+            on_retry_warning=on_retry_warning,
+            max_retries=max_retries,
+            initial_delay=initial_delay,
+            backoff_factor=backoff_factor,
+        )
+        self.token_tracker.record(response, source=usage_source)
+        return response
 
     def count_tokens(
         self,
-        contents: list,
+        messages: Sequence[Any],
         *,
         model: str | None = None,
         system_instruction: str | None = None,
     ) -> int | None:
         """
-        指定された contents（および任意で system_instruction）のトークン数を
-        models.count_tokens API で計測して返します。
+        指定されたメッセージ列（ChatMessage 列または従来の types.Content 列）および
+        任意で system_instruction のトークン数を models.count_tokens API で計測して返します。
         API エラー時や非整数応答（モック環境等）の場合は例外を送出せず None を返します。
         """
         target_model = resolve_model_name(model) if model else self.model_name
-        target_contents = list(contents)
+        raw_list = list(messages)
+        if raw_list and all(isinstance(item, ChatMessage) for item in raw_list):
+            target_contents: list[Any] = self._to_genai_contents(raw_list)
+        else:
+            target_contents = raw_list
+
         if system_instruction and system_instruction.strip():
             target_contents.insert(
                 0,
@@ -457,3 +595,14 @@ class GenAIClient:
     def close(self) -> None:
         """内部の Google GenAI SDK クライアントをクローズします。"""
         self._sdk_client.close()
+
+
+__all__ = [
+    "DEFAULT_BACKOFF_FACTOR",
+    "DEFAULT_INITIAL_BACKOFF",
+    "DEFAULT_MAX_RETRIES",
+    "GenAIClient",
+    "LLMClient",
+    "RETRYABLE_STATUS_CODES",
+    "TokenUsageTracker",
+]
