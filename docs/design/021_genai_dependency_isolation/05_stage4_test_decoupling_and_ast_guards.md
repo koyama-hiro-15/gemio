@@ -2,7 +2,7 @@
 
 **作成日:** 2026年12月04日  
 **最終更新日:** 2026年12月04日  
-**ステータス:** 設計完了（実装準備中）  
+**ステータス:** 実装完了（現行）  
 **対象システム:** `tests/test_app_controller_and_commands.py`, `tests/test_cli_main.py`, `tests/test_tui_app.py`, `tests/test_tui_modals.py`, `tests/test_tui_links_and_redraw.py`, `tests/test_example_tavily_tools.py`, `tests/test_core_client_and_models.py`, `tests/test_architecture_boundaries.py` *(新設)*  
 
 ### 【要約】
@@ -199,3 +199,4 @@
 | :--- | :--- | :--- | :--- |
 | 2026-12-04 | AI Agent | 設計完了（実装準備中） | 初版作成。App/CLI/TUI テスト 5 ファイルの非依存化、`test_core_client_and_models.py` への SDK 境界補完、および `tests/test_architecture_boundaries.py`（AST 境界ガード）詳細設計を策定。 |
 | 2026-12-04 | AI Agent | 設計完了（実装準備中） | `tests/test_example_tavily_tools.py` の `google.genai` 参照撤去（`inspect.signature` 検証へ移行）および `FunctionDeclaration.from_callable` 互換検証の `test_core_client_and_models.py` 集約を追加し、テスト側許可集合を `test_core_client_and_models.py` の 1 ファイルのみへ厳格化。 |
+| 2026-12-04 | AI Agent | 実装完了（現行） | App/CLI/TUI/ツールテスト 6 ファイルの非依存化、`test_core_client_and_models.py` への SDK 境界補完、`tests/test_architecture_boundaries.py` の新設、および全 159 件のテスト PASS を確認。 |

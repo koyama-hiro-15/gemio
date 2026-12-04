@@ -1,7 +1,6 @@
 import threading
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
-from google.genai import types
 from rich.console import Console
 from textual import events
 from textual.app import ComposeResult
@@ -9,7 +8,9 @@ from textual.screen import ModalScreen
 from textual.widgets import Collapsible, Footer, Static, TextArea
 
 from gemio.app import AppConfig, GemioController
+from gemio.core.llm_types import LLMResponse
 from gemio.tui import GemioApp, MaterialsModal
+from tests.helpers.fake_client import FakeLLMClient
 from gemio.tui.widgets import (
     ActivityBar,
     ChatTimeline,
@@ -49,50 +50,49 @@ async def test_tui_layout_80x24_and_composer_keybindings(tmp_path):
     F7->Backspace (全選択消去・Undo可能) および F4 (エディタへフォーカス移動) が動作すること
     """
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
-        app = GemioApp(ctrl)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
 
-        async with app.run_test(size=(80, 24)) as pilot:
-            assert app.query_one(StatusHeader) is not None
-            assert app.query_one(ChatTimeline) is not None
-            assert app.query_one(ActivityBar) is not None
-            assert app.query_one(PromptComposer) is not None
-            assert app.query_one(Footer) is not None
+    async with app.run_test(size=(80, 24)) as pilot:
+        assert app.query_one(StatusHeader) is not None
+        assert app.query_one(ChatTimeline) is not None
+        assert app.query_one(ActivityBar) is not None
+        assert app.query_one(PromptComposer) is not None
+        assert app.query_one(Footer) is not None
 
-            f4_bindings = [b for b in app.BINDINGS if b.key == "f4" and b.show]
-            assert len(f4_bindings) == 1
+        f4_bindings = [b for b in app.BINDINGS if b.key == "f4" and b.show]
+        assert len(f4_bindings) == 1
 
-            editor = app.composer.editor
-            assert app.focused is editor
-            assert editor.placeholder == " プロンプトまたはコマンド (/help 等) を入力..."
-            rendered_first_line = "".join(seg.text for seg in editor.render_line(0))
-            assert rendered_first_line.startswith(" プロンプト")
+        editor = app.composer.editor
+        assert app.focused is editor
+        assert editor.placeholder == " プロンプトまたはコマンド (/help 等) を入力..."
+        rendered_first_line = "".join(seg.text for seg in editor.render_line(0))
+        assert rendered_first_line.startswith(" プロンプト")
 
-            editor.insert("1行目のテキスト\n2行目のテキスト")
-            await pilot.pause()
-            assert "1行目のテキスト" in editor.text
+        editor.insert("1行目のテキスト\n2行目のテキスト")
+        await pilot.pause()
+        assert "1行目のテキスト" in editor.text
 
-            await pilot.press("f7")
-            await pilot.press("backspace")
-            await pilot.pause()
-            assert editor.text == ""
+        await pilot.press("f7")
+        await pilot.press("backspace")
+        await pilot.pause()
+        assert editor.text == ""
 
-            await pilot.press("ctrl+z")
-            await pilot.pause()
-            assert editor.text == "1行目のテキスト\n2行目のテキスト"
+        await pilot.press("ctrl+z")
+        await pilot.pause()
+        assert editor.text == "1行目のテキスト\n2行目のテキスト"
 
-            await pilot.press("ctrl+y")
-            await pilot.pause()
-            assert editor.text == ""
+        await pilot.press("ctrl+y")
+        await pilot.pause()
+        assert editor.text == ""
 
-            app.timeline.focus()
-            await pilot.pause()
-            assert app.focused is app.timeline
+        app.timeline.focus()
+        await pilot.pause()
+        assert app.focused is app.timeline
 
-            await pilot.press("f4")
-            await pilot.pause()
-            assert app.focused is editor
+        await pilot.press("f4")
+        await pilot.pause()
+        assert app.focused is editor
 
 
 async def test_user_prompt_renders_raw_plain_text_while_assistant_renders_markdown_and_tools_collapse(
@@ -166,46 +166,45 @@ async def test_slash_commands_header_updates_and_materials_management(tmp_path):
        ヘッダーの M: カウンタへ即座に反映されること
     """
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
-        app = GemioApp(ctrl)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
 
-        async with app.run_test(size=(80, 24)) as pilot:
-            assert len(app.status_header.query("#hdr-web")) == 0
+    async with app.run_test(size=(80, 24)) as pilot:
+        assert len(app.status_header.query("#hdr-web")) == 0
 
-            # /edit と /model の即時ヘッダー更新
-            app.composer.editor.insert("/edit on")
-            await pilot.press("ctrl+j")
-            await pilot.pause()
-            assert app.status_header.snapshot.approval_badge_text == "EDIT"
+        # /edit と /model の即時ヘッダー更新
+        app.composer.editor.insert("/edit on")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert app.status_header.snapshot.approval_badge_text == "EDIT"
 
-            app.composer.editor.insert("/model argon")
-            await pilot.press("ctrl+j")
-            await pilot.pause()
-            assert app.status_header.snapshot.current_model == "gemini-4-argon"
+        app.composer.editor.insert("/model argon")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert app.status_header.snapshot.current_model == "gemini-4-argon"
 
-            # /materials で管理モーダルが開くこと
-            ctrl.add_user_material("設計メモ", "前提仕様の内容")
-            app.composer.editor.insert("/materials")
-            await pilot.press("ctrl+j")
-            await pilot.pause()
-            assert isinstance(app.screen, MaterialsModal)
-            await pilot.press("escape")
-            await pilot.pause()
-            assert app.status_header.snapshot.materials_count == 1
+        # /materials で管理モーダルが開くこと
+        ctrl.add_user_material("設計メモ", "前提仕様の内容")
+        app.composer.editor.insert("/materials")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert isinstance(app.screen, MaterialsModal)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.status_header.snapshot.materials_count == 1
 
-            # /materials rm m1 で削除され M:0 になること
-            app.composer.editor.insert("/materials rm m1")
-            await pilot.press("ctrl+j")
-            await pilot.pause()
-            assert app.status_header.snapshot.materials_count == 0
+        # /materials rm m1 で削除され M:0 になること
+        app.composer.editor.insert("/materials rm m1")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert app.status_header.snapshot.materials_count == 0
 
-            # /clear --all が正常動作すること
-            ctrl.add_user_material("残存資料", "内容")
-            app.composer.editor.insert("/clear --all")
-            await pilot.press("ctrl+j")
-            await pilot.pause()
-            assert app.status_header.snapshot.materials_count == 0
+        # /clear --all が正常動作すること
+        ctrl.add_user_material("残存資料", "内容")
+        app.composer.editor.insert("/clear --all")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert app.status_header.snapshot.materials_count == 0
 
 
 async def test_thread_modal_bridge_and_esc_safe_turn_cancel(tmp_path):
@@ -300,60 +299,59 @@ async def test_phase1_layout_header_copy_buttons_collapsible_and_composer_height
     from textual.widgets import Button
 
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
-        app = GemioApp(ctrl)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
 
-        async with app.run_test(size=(80, 24)) as pilot:
-            await pilot.pause()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
 
-            hdr = app.status_header
-            for wid in (
-                "#hdr-project",
-                "#hdr-mode",
-                "#hdr-approval",
-                "#hdr-model",
-                "#hdr-tokens",
-            ):
-                badge = hdr.query_one(wid)
-                assert badge.region.width > 0
-                assert hdr.region.contains_region(badge.region), f"{wid} がヘッダー外にはみ出しています"
+        hdr = app.status_header
+        for wid in (
+            "#hdr-project",
+            "#hdr-mode",
+            "#hdr-approval",
+            "#hdr-model",
+            "#hdr-tokens",
+        ):
+            badge = hdr.query_one(wid)
+            assert badge.region.width > 0
+            assert hdr.region.contains_region(badge.region), f"{wid} がヘッダー外にはみ出しています"
 
-            tw = TurnWidget("hello\nworld")
-            app.timeline.mount_entry(tw, force_scroll=True)
-            tw.activity_group.add_tool_call("12:00:00", "Tool call: read_file (file_path='a.py')")
-            tw.activity_group.add_tool_call("12:00:01", "Tool call: write_file (file_path='b.py')")
-            tw.assistant_card.set_response("AI answer", timestamp="12:00:02")
-            await pilot.pause()
+        tw = TurnWidget("hello\nworld")
+        app.timeline.mount_entry(tw, force_scroll=True)
+        tw.activity_group.add_tool_call("12:00:00", "Tool call: read_file (file_path='a.py')")
+        tw.activity_group.add_tool_call("12:00:01", "Tool call: write_file (file_path='b.py')")
+        tw.assistant_card.set_response("AI answer", timestamp="12:00:02")
+        await pilot.pause()
 
-            for card in (tw.user_card, tw.assistant_card):
-                row = card.query_one(".card-header-row")
-                copy_btn = card.query_one(".copy-btn", Button)
-                assert copy_btn.region.width > 0
-                assert row.region.contains_region(copy_btn.region)
+        for card in (tw.user_card, tw.assistant_card):
+            row = card.query_one(".card-header-row")
+            copy_btn = card.query_one(".copy-btn", Button)
+            assert copy_btn.region.width > 0
+            assert row.region.contains_region(copy_btn.region)
 
-            col = tw.activity_group.query_one(Collapsible)
-            col.collapsed = False
-            await pilot.pause()
-            items = tw.activity_group.query_one(".activity-items")
-            assert items.region.height == 2
-            assert tw.activity_group.region.height == 3
+        col = tw.activity_group.query_one(Collapsible)
+        col.collapsed = False
+        await pilot.pause()
+        items = tw.activity_group.query_one(".activity-items")
+        assert items.region.height == 2
+        assert tw.activity_group.region.height == 3
 
-            ed = app.composer.editor
-            ed.load_text("line1")
-            await pilot.pause()
-            assert ed.region.height == 3
-            assert ed.content_region.height == 1
+        ed = app.composer.editor
+        ed.load_text("line1")
+        await pilot.pause()
+        assert ed.region.height == 3
+        assert ed.content_region.height == 1
 
-            ed.load_text("line1\nline2")
-            await pilot.pause()
-            assert ed.region.height == 4
-            assert ed.content_region.height == 2
+        ed.load_text("line1\nline2")
+        await pilot.pause()
+        assert ed.region.height == 4
+        assert ed.content_region.height == 2
 
-            ed.load_text("line1\nline2\nline3")
-            await pilot.pause()
-            assert ed.region.height == 5
-            assert ed.content_region.height == 3
+        ed.load_text("line1\nline2\nline3")
+        await pilot.pause()
+        assert ed.region.height == 5
+        assert ed.content_region.height == 3
 
 
 async def test_composer_scrolls_immediately_on_newline_at_max_height(tmp_path):
@@ -362,78 +360,63 @@ async def test_composer_scrolls_immediately_on_newline_at_max_height(tmp_path):
     文字入力を待たずに即座に新しい行へスクロール追従すること
     """
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
-        app = GemioApp(ctrl)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
 
-        async with app.run_test(size=(80, 24)) as pilot:
-            editor = app.composer.editor
-            editor.insert("1\n2\n3\n4\n5\n6")
+    async with app.run_test(size=(80, 24)) as pilot:
+        editor = app.composer.editor
+        editor.insert("1\n2\n3\n4\n5\n6")
+        await pilot.pause()
+        assert editor.outer_size.height == 8
+        assert editor.content_region.height == 6
+        assert editor.scroll_y == 0
+
+        for expected_row, expected_scroll in ((6, 1), (7, 2), (8, 3)):
+            await pilot.press("enter")
             await pilot.pause()
-            assert editor.outer_size.height == 8
-            assert editor.content_region.height == 6
-            assert editor.scroll_y == 0
-
-            for expected_row, expected_scroll in ((6, 1), (7, 2), (8, 3)):
-                await pilot.press("enter")
-                await pilot.pause()
-                assert editor.cursor_location == (expected_row, 0)
-                assert editor.max_scroll_y == expected_scroll
-                assert editor.scroll_y == expected_scroll
+            assert editor.cursor_location == (expected_row, 0)
+            assert editor.max_scroll_y == expected_scroll
+            assert editor.scroll_y == expected_scroll
 
 
 async def test_thinking_model_enables_thoughts_and_displays_in_activity_group(tmp_path):
     """
-    models.get() で thinking=True と判定されたモデルでは ThinkingConfig(include_thoughts=True) が付与され、
+    supports_thinking()=True のクライアントでは GenerationConfig(include_thoughts=True) が送信され、
     抽出された思考テキストが重複なく ActivityGroup に表示されること
     """
+    created: list[FakeLLMClient] = []
+    factory = FakeLLMClient.make_factory(
+        created_clients=created,
+        supports_thinking_default=True,
+        responses=[
+            LLMResponse(
+                text="最終的な結論です。",
+                thoughts=["問題を段階的に整理します。"],
+            )
+        ],
+    )
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client") as mock_sdk_cls:
-        mock_sdk = MagicMock()
-        mock_sdk_cls.return_value = mock_sdk
-        mock_sdk.models.get.return_value = types.Model(
-            name="models/gemini-2.5-flash",
-            display_name="Gemini 2.5 Flash",
-            supported_actions=["generateContent"],
-            thinking=True,
-            input_token_limit=1_048_576,
-        )
+    ctrl = GemioController(cfg, client_factory=factory)
+    app = GemioApp(ctrl)
+    async with app.run_test(size=(80, 24)) as pilot:
+        app.composer.editor.insert("推論テスト")
+        await pilot.press("ctrl+j")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
 
-        resp = types.GenerateContentResponse(
-            candidates=[
-                types.Candidate(
-                    content=types.Content(
-                        role="model",
-                        parts=[
-                            types.Part(text="問題を段階的に整理します。", thought=True),
-                            types.Part(text="最終的な結論です。"),
-                        ],
-                    )
-                )
-            ]
-        )
-        mock_sdk.models.generate_content.return_value = resp
+        assert len(created[0].generate_calls) == 1
+        sent_cfg = created[0].generate_calls[0].config
+        assert sent_cfg is not None
+        assert sent_cfg.include_thoughts is True
 
-        ctrl = GemioController(cfg)
-        app = GemioApp(ctrl)
-        async with app.run_test(size=(80, 24)) as pilot:
-            app.composer.editor.insert("推論テスト")
-            await pilot.press("ctrl+j")
-            await app.workers.wait_for_complete()
-            await pilot.pause()
-
-            gen_cfg = mock_sdk.models.generate_content.call_args.kwargs["config"]
-            assert "thinking_config" in gen_cfg
-            assert gen_cfg["thinking_config"].include_thoughts is True
-
-            turns = list(app.timeline.query(TurnWidget))
-            assert len(turns) == 1
-            ag = turns[0].activity_group
-            assert ag.display is True
-            assert ag.thought_count == 1
-            col = ag.query_one(Collapsible)
-            assert "Thinking (1)" in str(col.title)
-            assert turns[0].assistant_card.response_text == "最終的な結論です。"
+        turns = list(app.timeline.query(TurnWidget))
+        assert len(turns) == 1
+        ag = turns[0].activity_group
+        assert ag.display is True
+        assert ag.thought_count == 1
+        col = ag.query_one(Collapsible)
+        assert "Thinking (1)" in str(col.title)
+        assert turns[0].assistant_card.response_text == "最終的な結論です。"
 
 
 async def test_manual_material_registered_via_modal_is_injected_into_chat_turn(
@@ -573,87 +556,86 @@ async def test_composer_multiline_paste_undo_and_redo_without_crash(tmp_path):
     from gemio.tui.widgets import SafeTextArea
 
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
-        app = GemioApp(ctrl)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
 
-        async with app.run_test(size=(80, 24)) as pilot:
-            editor = app.composer.editor
-            assert isinstance(editor, SafeTextArea)
+    async with app.run_test(size=(80, 24)) as pilot:
+        editor = app.composer.editor
+        assert isinstance(editor, SafeTextArea)
 
-            # 1. 空の状態から10行ペースト -> スクロールバー表示 -> Ctrl+Z / Ctrl+Y / Ctrl+Z
-            pasted_10 = "\n".join(f"line{i}" for i in range(10))
-            await editor._on_paste(events.Paste(pasted_10))
-            await pilot.pause()
-            assert editor.document.line_count == 10
-            assert editor.show_vertical_scrollbar is True
+        # 1. 空の状態から10行ペースト -> スクロールバー表示 -> Ctrl+Z / Ctrl+Y / Ctrl+Z
+        pasted_10 = "\n".join(f"line{i}" for i in range(10))
+        await editor._on_paste(events.Paste(pasted_10))
+        await pilot.pause()
+        assert editor.document.line_count == 10
+        assert editor.show_vertical_scrollbar is True
 
+        await pilot.press("ctrl+z")
+        await pilot.pause()
+        assert editor.text == ""
+        assert editor.cursor_location == (0, 0)
+        assert editor.outer_size.height == 3
+        assert editor.scroll_y == 0
+        assert editor.show_vertical_scrollbar is False
+
+        await pilot.press("ctrl+y")
+        await pilot.pause()
+        assert editor.text == pasted_10
+        assert editor.document.line_count == 10
+
+        await pilot.press("ctrl+z")
+        await pilot.pause()
+        assert editor.text == ""
+
+        # 2. F7 -> Backspace (全選択消去) -> Ctrl+Z -> Ctrl+Y
+        await editor._on_paste(events.Paste(pasted_10))
+        await pilot.pause()
+        await pilot.press("f7")
+        await pilot.press("backspace")
+        await pilot.pause()
+        assert editor.text == ""
+
+        await pilot.press("ctrl+z")
+        await pilot.pause()
+        assert editor.text == pasted_10
+
+        await pilot.press("ctrl+y")
+        await pilot.pause()
+        assert editor.text == ""
+
+        # 3. 20行テキストの途中行(15行目, scroll_y=14)に10行ペースト -> Ctrl+Z でスクロール位置がズレないこと
+        editor.history.clear()
+        base_20 = "\n".join(f"L{i}" for i in range(20))
+        editor.insert(base_20)
+        await pilot.pause()
+        editor.move_cursor((15, 2))
+        await pilot.pause()
+        editor.scroll_to(0, 14, animate=False, force=True)
+        await pilot.pause()
+        assert editor.scroll_y == 14
+
+        editor.history.checkpoint()
+        await editor._on_paste(events.Paste("\n".join(f"P{i}" for i in range(10))))
+        await pilot.pause()
+        assert editor.document.line_count == 29
+
+        sel_events = []
+        orig_post = editor.post_message
+
+        def _spy_post(msg):
+            if isinstance(msg, TextArea.SelectionChanged):
+                sel_events.append(msg.selection)
+            return orig_post(msg)
+
+        with patch.object(editor, "post_message", side_effect=_spy_post):
             await pilot.press("ctrl+z")
             await pilot.pause()
-            assert editor.text == ""
-            assert editor.cursor_location == (0, 0)
-            assert editor.outer_size.height == 3
-            assert editor.scroll_y == 0
-            assert editor.show_vertical_scrollbar is False
 
-            await pilot.press("ctrl+y")
-            await pilot.pause()
-            assert editor.text == pasted_10
-            assert editor.document.line_count == 10
-
-            await pilot.press("ctrl+z")
-            await pilot.pause()
-            assert editor.text == ""
-
-            # 2. F7 -> Backspace (全選択消去) -> Ctrl+Z -> Ctrl+Y
-            await editor._on_paste(events.Paste(pasted_10))
-            await pilot.pause()
-            await pilot.press("f7")
-            await pilot.press("backspace")
-            await pilot.pause()
-            assert editor.text == ""
-
-            await pilot.press("ctrl+z")
-            await pilot.pause()
-            assert editor.text == pasted_10
-
-            await pilot.press("ctrl+y")
-            await pilot.pause()
-            assert editor.text == ""
-
-            # 3. 20行テキストの途中行(15行目, scroll_y=14)に10行ペースト -> Ctrl+Z でスクロール位置がズレないこと
-            editor.history.clear()
-            base_20 = "\n".join(f"L{i}" for i in range(20))
-            editor.insert(base_20)
-            await pilot.pause()
-            editor.move_cursor((15, 2))
-            await pilot.pause()
-            editor.scroll_to(0, 14, animate=False, force=True)
-            await pilot.pause()
-            assert editor.scroll_y == 14
-
-            editor.history.checkpoint()
-            await editor._on_paste(events.Paste("\n".join(f"P{i}" for i in range(10))))
-            await pilot.pause()
-            assert editor.document.line_count == 29
-
-            sel_events = []
-            orig_post = editor.post_message
-
-            def _spy_post(msg):
-                if isinstance(msg, TextArea.SelectionChanged):
-                    sel_events.append(msg.selection)
-                return orig_post(msg)
-
-            with patch.object(editor, "post_message", side_effect=_spy_post):
-                await pilot.press("ctrl+z")
-                await pilot.pause()
-
-            assert editor.text == base_20
-            assert editor.cursor_location == (15, 2)
-            assert editor.scroll_y == 14
-            assert len(sel_events) == 1
-            assert sel_events[0].end == (15, 2)
+        assert editor.text == base_20
+        assert editor.cursor_location == (15, 2)
+        assert editor.scroll_y == 14
+        assert len(sel_events) == 1
+        assert sel_events[0].end == (15, 2)
 
 
 async def test_compact_summary_card_insertion_collapsed_lazy_load_copy_and_no_scroll(tmp_path):

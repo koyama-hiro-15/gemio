@@ -1,0 +1,235 @@
+"""
+プロジェクト全体のモジュール境界・依存方向・SDK局所化を AST 静的解析で機械的に強制するガードテスト。
+"""
+
+import ast
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SRC_GEMIO_DIR = REPO_ROOT / "src" / "gemio"
+TESTS_DIR = REPO_ROOT / "tests"
+
+EXTERNAL_LLM_SDK_ROOTS = {"google", "openai", "anthropic"}
+UI_FRAMEWORK_ROOTS = {"textual", "rich", "prompt_toolkit"}
+
+ALLOWED_PROD_GOOGLE_IMPORT_FILES = {
+    "src/gemio/core/client.py",
+}
+ALLOWED_TEST_GOOGLE_IMPORT_FILES = {
+    "tests/test_core_client_and_models.py",
+}
+
+
+def _rel_posix(path: Path) -> str:
+    return path.relative_to(REPO_ROOT).as_posix()
+
+
+def _resolve_import_from_module(
+    file_path: Path,
+    module: str | None,
+    level: int,
+) -> str | None:
+    """絶対・相対 ImportFrom ノードから完全修飾モジュール名を解決します。"""
+    if level == 0:
+        return module
+
+    rel_parts = file_path.relative_to(REPO_ROOT).parts
+    # src/gemio/... の場合は "src" プレフィックスを除いたパッケージ相対パスから基準を求める
+    if len(rel_parts) >= 2 and rel_parts[0] == "src":
+        pkg_parts = list(rel_parts[1:-1])
+    else:
+        pkg_parts = list(rel_parts[:-1])
+
+    if file_path.name == "__init__.py":
+        base_parts = pkg_parts
+    else:
+        base_parts = pkg_parts
+
+    up = level - 1
+    if up > len(base_parts):
+        return module
+    anchor = base_parts[: len(base_parts) - up]
+    if module:
+        return ".".join([*anchor, module])
+    return ".".join(anchor) if anchor else None
+
+
+def _collect_imported_modules(file_path: Path) -> set[str]:
+    """指定 Python ファイル内で import / from ... import されている全モジュール名（完全修飾）を収集します。"""
+    tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+    modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                modules.add(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            resolved = _resolve_import_from_module(file_path, node.module, node.level)
+            if resolved:
+                modules.add(resolved)
+                if node.module is None:
+                    for alias in node.names:
+                        if alias.name != "*":
+                            modules.add(f"{resolved}.{alias.name}")
+    return modules
+
+
+def _collect_imported_roots(file_path: Path) -> set[str]:
+    return {mod.split(".")[0] for mod in _collect_imported_modules(file_path)}
+
+
+def _collect_gemio_subpackages(file_path: Path) -> set[str]:
+    subpkgs: set[str] = set()
+    for mod in _collect_imported_modules(file_path):
+        parts = mod.split(".")
+        if len(parts) >= 2 and parts[0] == "gemio":
+            subpkgs.add(parts[1])
+    return subpkgs
+
+
+def _is_patch_call(node: ast.Call) -> bool:
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id == "patch"
+    if isinstance(func, ast.Attribute):
+        return func.attr == "patch"
+    return False
+
+
+def _collect_patch_targets(file_path: Path) -> list[str]:
+    """unittest.mock.patch(...) へ渡された文字列ターゲットを収集します。"""
+    tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+    targets: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not _is_patch_call(node):
+            continue
+        if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+            targets.append(node.args[0].value)
+        for kw in node.keywords:
+            if kw.arg == "target" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                targets.append(kw.value.value)
+    return targets
+
+
+def test_production_google_sdk_dependency_is_isolated_to_core_client():
+    """
+    プロダクションコード（src/gemio/）内で google パッケージを import しているファイルが
+    src/gemio/core/client.py の 1 ファイルのみであり、他プロバイダ SDK も混入していないこと
+    """
+    google_importing_files: set[str] = set()
+    other_sdk_violations: dict[str, set[str]] = {}
+
+    for py_file in sorted(SRC_GEMIO_DIR.rglob("*.py")):
+        rel = _rel_posix(py_file)
+        roots = _collect_imported_roots(py_file)
+        if "google" in roots:
+            google_importing_files.add(rel)
+        other_sdks = roots & (EXTERNAL_LLM_SDK_ROOTS - {"google"})
+        if other_sdks:
+            other_sdk_violations[rel] = other_sdks
+
+    assert google_importing_files == ALLOWED_PROD_GOOGLE_IMPORT_FILES, (
+        f"google SDK の import が許可境界外に存在または不足しています: {google_importing_files}"
+    )
+    assert other_sdk_violations == {}, (
+        f"未許可の外部 LLM SDK が import されています: {other_sdk_violations}"
+    )
+
+
+def test_core_neutral_modules_have_no_external_sdk_or_ui_dependencies():
+    """
+    core 層の中立モジュール群が外部 LLM SDK および UI フレームワークに一切依存しないこと
+    """
+    forbidden = EXTERNAL_LLM_SDK_ROOTS | UI_FRAMEWORK_ROOTS
+    neutral_files = (
+        "src/gemio/core/exceptions.py",
+        "src/gemio/core/models.py",
+        "src/gemio/core/llm_types.py",
+        "src/gemio/core/llm_client.py",
+    )
+    for rel in neutral_files:
+        roots = _collect_imported_roots(REPO_ROOT / rel)
+        violations = roots & forbidden
+        assert not violations, f"{rel} に禁止依存が含まれています: {violations}"
+
+
+def test_layered_unidirectional_dependencies_and_ui_isolation():
+    """
+    4層単方向アーキテクチャ（cli -> tui -> app -> project -> core）および
+    公開ファサード gemio/__init__.py の UI/CLI 非依存が保たれていること
+    """
+    layer_forbidden_subpackages: list[tuple[Path, set[str], set[str]]] = [
+        (SRC_GEMIO_DIR / "core", {"app", "project", "tui", "cli"}, UI_FRAMEWORK_ROOTS),
+        (SRC_GEMIO_DIR / "project", {"app", "tui", "cli"}, UI_FRAMEWORK_ROOTS),
+        (SRC_GEMIO_DIR / "app", {"tui", "cli"}, UI_FRAMEWORK_ROOTS),
+        (SRC_GEMIO_DIR / "tui", {"cli"}, set()),
+    ]
+
+    for layer_dir, forbidden_subpkgs, forbidden_roots in layer_forbidden_subpackages:
+        for py_file in sorted(layer_dir.rglob("*.py")):
+            rel = _rel_posix(py_file)
+            subpkgs = _collect_gemio_subpackages(py_file)
+            sub_violations = subpkgs & forbidden_subpkgs
+            assert not sub_violations, (
+                f"{rel} が下位レイヤーから上位レイヤーを参照しています: {sub_violations}"
+            )
+            if forbidden_roots:
+                roots = _collect_imported_roots(py_file)
+                root_violations = roots & forbidden_roots
+                assert not root_violations, (
+                    f"{rel} に禁止された UI 依存が含まれています: {root_violations}"
+                )
+
+    top_init = SRC_GEMIO_DIR / "__init__.py"
+    assert not (_collect_gemio_subpackages(top_init) & {"tui", "cli"})
+    assert not (_collect_imported_roots(top_init) & UI_FRAMEWORK_ROOTS)
+
+
+def test_tests_google_sdk_imports_and_mocks_are_restricted_to_boundary_test():
+    """
+    tests/ 配下で google パッケージを import または genai.Client モックを行っているファイルが
+    SDK 境界テスト（tests/test_core_client_and_models.py）の 1 ファイルのみであること
+    """
+    google_importing_tests: set[str] = set()
+    forbidden_patch_violations: dict[str, list[str]] = {}
+    forbidden_client_genai_literals: set[str] = set()
+
+    self_rel = _rel_posix(Path(__file__).resolve())
+    for py_file in sorted(TESTS_DIR.rglob("*.py")):
+        rel = _rel_posix(py_file)
+        roots = _collect_imported_roots(py_file)
+        if "google" in roots:
+            google_importing_tests.add(rel)
+
+        if rel in ALLOWED_TEST_GOOGLE_IMPORT_FILES or rel == self_rel:
+            continue
+
+        bad_targets = [
+            tgt
+            for tgt in _collect_patch_targets(py_file)
+            if tgt.startswith(("google.", "gemio.core.client.genai"))
+            or ".genai." in tgt
+        ]
+        if bad_targets:
+            forbidden_patch_violations[rel] = bad_targets
+
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and "gemio.core.client.genai" in node.value
+            ):
+                forbidden_client_genai_literals.add(rel)
+
+    assert google_importing_tests == ALLOWED_TEST_GOOGLE_IMPORT_FILES, (
+        f"テスト内の google SDK import が許可境界外に存在または不足しています: {google_importing_tests}"
+    )
+    assert forbidden_patch_violations == {}, (
+        f"非境界テストに google/genai の patch モックが残存しています: {forbidden_patch_violations}"
+    )
+    assert forbidden_client_genai_literals == set(), (
+        f"非境界テストに gemio.core.client.genai 参照文字列が残存しています: {forbidden_client_genai_literals}"
+    )
+
+    fake_client_roots = _collect_imported_roots(TESTS_DIR / "helpers" / "fake_client.py")
+    assert not (fake_client_roots & (EXTERNAL_LLM_SDK_ROOTS | UI_FRAMEWORK_ROOTS))

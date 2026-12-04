@@ -19,6 +19,7 @@ from gemio.tui.links import (
     parse_markdown_link,
 )
 from gemio.tui.widgets import TurnWidget
+from tests.helpers.fake_client import FakeLLMClient
 
 
 def _render_plain(widget, width: int = 80) -> str:
@@ -194,57 +195,55 @@ async def test_tui_web_link_click_copy_browser_and_in_container_disable(tmp_path
     3. [ブラウザで開く] が in_container=True では無効化され、通常環境では起動・通知されること
     """
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
-        app = GemioApp(ctrl)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
 
-        async with app.run_test(size=(80, 24)) as pilot:
-            tw = TurnWidget("検索して")
-            app.timeline.mount_entry(tw, force_scroll=True)
-            tw.assistant_card.set_response(
-                "詳細は [公式ドキュメント](https://example.com/docs) を参照してください。"
-            )
+    async with app.run_test(size=(80, 24)) as pilot:
+        tw = TurnWidget("検索して")
+        app.timeline.mount_entry(tw, force_scroll=True)
+        tw.assistant_card.set_response(
+            "詳細は [公式ドキュメント](https://example.com/docs) を参照してください。"
+        )
+        await pilot.pause()
+
+        md = tw.assistant_card.query_one(Markdown)
+        assert md._open_links is False
+
+        with patch.object(app, "open_url") as mock_auto_open, \
+             patch.object(app, "copy_to_clipboard") as mock_copy, \
+             patch.object(app, "notify") as mock_notify, \
+             patch("gemio.tui.app.can_open_browser", return_value=True):
+            md.post_message(Markdown.LinkClicked(md, "https://example.com/docs"))
             await pilot.pause()
 
-            md = tw.assistant_card.query_one(Markdown)
-            assert md._open_links is False
+            mock_auto_open.assert_not_called()
+            assert isinstance(app.screen, LinkActionModal)
+            addr_text = _render_plain(app.screen.query_one("#link-address-box", Static))
+            assert "https://example.com/docs" in addr_text
 
-            with patch.object(app, "open_url") as mock_auto_open, \
-                 patch.object(app, "copy_to_clipboard") as mock_copy, \
-                 patch.object(app, "notify") as mock_notify, \
-                 patch("gemio.tui.app.can_open_browser", return_value=True):
-                md.post_message(Markdown.LinkClicked(md, "https://example.com/docs"))
-                await pilot.pause()
+            await pilot.click("#btn-link-copy")
+            await pilot.pause()
+            mock_copy.assert_called_once_with("https://example.com/docs")
+            mock_notify.assert_called_with("クリップボードにコピーしました。")
 
-                mock_auto_open.assert_not_called()
-                assert isinstance(app.screen, LinkActionModal)
-                addr_text = _render_plain(app.screen.query_one("#link-address-box", Static))
-                assert "https://example.com/docs" in addr_text
-
-                await pilot.click("#btn-link-copy")
-                await pilot.pause()
-                mock_copy.assert_called_once_with("https://example.com/docs")
-                mock_notify.assert_called_with("クリップボードにコピーしました。")
-
-            # 再度クリックして [ブラウザで開く]
-            with patch("gemio.tui.app.can_open_browser", return_value=True), \
-                 patch("gemio.tui.app.open_url_in_browser", return_value=(True, "ブラウザで開きました。")) as mock_open_br, \
-                 patch.object(app, "notify") as mock_notify:
-                md.post_message(Markdown.LinkClicked(md, "https://example.com/docs"))
-                await pilot.pause()
-                assert isinstance(app.screen, LinkActionModal)
-                await pilot.click("#btn-link-open-browser")
-                await pilot.pause()
-                mock_open_br.assert_called_once_with("https://example.com/docs", in_container=False)
-                mock_notify.assert_called_with("ブラウザで開きました。", severity="information")
+        # 再度クリックして [ブラウザで開く]
+        with patch("gemio.tui.app.can_open_browser", return_value=True), \
+             patch("gemio.tui.app.open_url_in_browser", return_value=(True, "ブラウザで開きました。")) as mock_open_br, \
+             patch.object(app, "notify") as mock_notify:
+            md.post_message(Markdown.LinkClicked(md, "https://example.com/docs"))
+            await pilot.pause()
+            assert isinstance(app.screen, LinkActionModal)
+            await pilot.click("#btn-link-open-browser")
+            await pilot.pause()
+            mock_open_br.assert_called_once_with("https://example.com/docs", in_container=False)
+            mock_notify.assert_called_with("ブラウザで開きました。", severity="information")
 
     # in_container=True 時はブラウザ起動ボタンが無効化されること
     cfg_dev = AppConfig(project_path=tmp_path, dev_mode=True)
     with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
          patch.object(DeveloperProject, "_validate_in_container_security"), \
-         patch.dict("os.environ", {"GEMINI_API_KEY": "DUMMY"}, clear=True), \
-         patch("gemio.core.client.genai.Client"):
-        ctrl_dev = GemioController(cfg_dev)
+         patch.dict("os.environ", {"GEMINI_API_KEY": "DUMMY"}, clear=True):
+        ctrl_dev = GemioController(cfg_dev, client_factory=FakeLLMClient.make_factory())
         app_dev = GemioApp(ctrl_dev, run_initial_sandbox_probe=False)
         async with app_dev.run_test(size=(80, 24)) as pilot:
             tw = TurnWidget("test")
@@ -272,52 +271,51 @@ async def test_tui_local_file_link_preview_external_and_secret_block(tmp_path):
     (tmp_path / ".env").write_text("SECRET=abc", encoding="utf-8")
 
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
-        app = GemioApp(ctrl)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
 
-        async with app.run_test(size=(80, 24)) as pilot:
-            tw = TurnWidget("file")
-            app.timeline.mount_entry(tw, force_scroll=True)
-            tw.assistant_card.set_response("[hello.py](src/hello.py#L2)")
-            await pilot.pause()
-            md = tw.assistant_card.query_one(Markdown)
+    async with app.run_test(size=(80, 24)) as pilot:
+        tw = TurnWidget("file")
+        app.timeline.mount_entry(tw, force_scroll=True)
+        tw.assistant_card.set_response("[hello.py](src/hello.py#L2)")
+        await pilot.pause()
+        md = tw.assistant_card.query_one(Markdown)
 
-            with patch("gemio.tui.app.can_open_local_file_externally", return_value=True), \
-                 patch("gemio.tui.app.open_local_file_externally", return_value=(True, "外部エディタで開きました。")) as mock_ext, \
-                 patch.object(app, "copy_to_clipboard") as mock_copy, \
-                 patch.object(app, "notify") as mock_notify:
-                md.post_message(Markdown.LinkClicked(md, "src/hello.py#L2"))
-                await pilot.pause()
-                assert isinstance(app.screen, LinkActionModal)
-                assert app.screen.query_one("#btn-link-preview", Button).disabled is False
-                assert app.screen.query_one("#btn-link-open-external", Button).disabled is False
-
-                await pilot.click("#btn-link-preview")
-                await pilot.pause()
-                assert isinstance(app.screen, FilePreviewModal)
-                preview_text = _render_plain(app.screen.query_one("#file-preview-body", Static))
-                assert "line_two = 2" in preview_text
-
-                await pilot.click("#btn-preview-copy")
-                await pilot.pause()
-                mock_copy.assert_called_once_with("src/hello.py")
-                mock_notify.assert_called_with("クリップボードにコピーしました。")
-
-                await pilot.click("#btn-preview-open-external")
-                await pilot.pause()
-                mock_ext.assert_called_once()
-                assert mock_ext.call_args.args[0] == target.resolve()
-                assert mock_ext.call_args.kwargs["line_number"] == 2
-                mock_notify.assert_called_with("外部エディタで開きました。", severity="information")
-
-            # .env リンクはプレビュー不可（disabled=True）
-            md.post_message(Markdown.LinkClicked(md, ".env"))
+        with patch("gemio.tui.app.can_open_local_file_externally", return_value=True), \
+             patch("gemio.tui.app.open_local_file_externally", return_value=(True, "外部エディタで開きました。")) as mock_ext, \
+             patch.object(app, "copy_to_clipboard") as mock_copy, \
+             patch.object(app, "notify") as mock_notify:
+            md.post_message(Markdown.LinkClicked(md, "src/hello.py#L2"))
             await pilot.pause()
             assert isinstance(app.screen, LinkActionModal)
-            assert app.screen.query_one("#btn-link-preview", Button).disabled is True
-            await pilot.press("escape")
+            assert app.screen.query_one("#btn-link-preview", Button).disabled is False
+            assert app.screen.query_one("#btn-link-open-external", Button).disabled is False
+
+            await pilot.click("#btn-link-preview")
             await pilot.pause()
+            assert isinstance(app.screen, FilePreviewModal)
+            preview_text = _render_plain(app.screen.query_one("#file-preview-body", Static))
+            assert "line_two = 2" in preview_text
+
+            await pilot.click("#btn-preview-copy")
+            await pilot.pause()
+            mock_copy.assert_called_once_with("src/hello.py")
+            mock_notify.assert_called_with("クリップボードにコピーしました。")
+
+            await pilot.click("#btn-preview-open-external")
+            await pilot.pause()
+            mock_ext.assert_called_once()
+            assert mock_ext.call_args.args[0] == target.resolve()
+            assert mock_ext.call_args.kwargs["line_number"] == 2
+            mock_notify.assert_called_with("外部エディタで開きました。", severity="information")
+
+        # .env リンクはプレビュー不可（disabled=True）
+        md.post_message(Markdown.LinkClicked(md, ".env"))
+        await pilot.pause()
+        assert isinstance(app.screen, LinkActionModal)
+        assert app.screen.query_one("#btn-link-preview", Button).disabled is True
+        await pilot.press("escape")
+        await pilot.pause()
 
 
 async def test_modals_markdown_links_are_intercepted_by_gemio_app(tmp_path):
@@ -326,43 +324,42 @@ async def test_modals_markdown_links_are_intercepted_by_gemio_app(tmp_path):
     リンククリック時に app.open_url ではなく LinkActionModal が開くこと
     """
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
-        app = GemioApp(ctrl)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
 
-        async with app.run_test(size=(80, 24)) as pilot:
-            # HelpModal
-            await pilot.press("f1")
-            await pilot.pause()
-            assert isinstance(app.screen, HelpModal)
-            help_mds = list(app.screen.query(Markdown))
-            assert help_mds and all(m._open_links is False for m in help_mds)
+    async with app.run_test(size=(80, 24)) as pilot:
+        # HelpModal
+        await pilot.press("f1")
+        await pilot.pause()
+        assert isinstance(app.screen, HelpModal)
+        help_mds = list(app.screen.query(Markdown))
+        assert help_mds and all(m._open_links is False for m in help_mds)
 
-            with patch.object(app, "open_url") as mock_auto_open:
-                help_mds[0].post_message(Markdown.LinkClicked(help_mds[0], "https://example.com/help"))
-                await pilot.pause()
-                mock_auto_open.assert_not_called()
-                assert isinstance(app.screen, LinkActionModal)
-                await pilot.press("escape")
-                await pilot.pause()
-                assert isinstance(app.screen, HelpModal)
-            await pilot.press("escape")
+        with patch.object(app, "open_url") as mock_auto_open:
+            help_mds[0].post_message(Markdown.LinkClicked(help_mds[0], "https://example.com/help"))
             await pilot.pause()
-
-            # AskUserModal
-            ask_modal = AskUserModal("確認: [リンク](https://example.com/ask)", context="背景")
-            app.push_screen(ask_modal)
-            await pilot.pause()
-            ask_mds = list(app.screen.query(Markdown))
-            assert ask_mds and all(m._open_links is False for m in ask_mds)
-            ask_mds[-1].post_message(Markdown.LinkClicked(ask_mds[-1], "https://example.com/ask"))
-            await pilot.pause()
+            mock_auto_open.assert_not_called()
             assert isinstance(app.screen, LinkActionModal)
             await pilot.press("escape")
             await pilot.pause()
-            assert isinstance(app.screen, AskUserModal)
-            await pilot.press("escape")
-            await pilot.pause()
+            assert isinstance(app.screen, HelpModal)
+        await pilot.press("escape")
+        await pilot.pause()
+
+        # AskUserModal
+        ask_modal = AskUserModal("確認: [リンク](https://example.com/ask)", context="背景")
+        app.push_screen(ask_modal)
+        await pilot.pause()
+        ask_mds = list(app.screen.query(Markdown))
+        assert ask_mds and all(m._open_links is False for m in ask_mds)
+        ask_mds[-1].post_message(Markdown.LinkClicked(ask_mds[-1], "https://example.com/ask"))
+        await pilot.pause()
+        assert isinstance(app.screen, LinkActionModal)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert isinstance(app.screen, AskUserModal)
+        await pilot.press("escape")
+        await pilot.pause()
 
 
 async def test_redraw_screen_four_entry_points_and_footer_layout_80x24(tmp_path):
@@ -371,43 +368,42 @@ async def test_redraw_screen_four_entry_points_and_footer_layout_80x24(tmp_path)
     すべてから実行でき、80x24 の Footer 1行内に収まること
     """
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
-        app = GemioApp(ctrl)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
 
-        async with app.run_test(size=(80, 24)) as pilot:
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        footer = app.query_one(Footer)
+        assert footer.region.height == 1
+        for child in footer.children:
+            assert footer.region.contains_region(child.region)
+
+        with patch.object(app, "action_redraw_screen", wraps=app.action_redraw_screen) as spy_redraw:
+            # 1. Ctrl+L
+            await pilot.press("ctrl+l")
             await pilot.pause()
-            footer = app.query_one(Footer)
-            assert footer.region.height == 1
-            for child in footer.children:
-                assert footer.region.contains_region(child.region)
+            assert spy_redraw.call_count == 1
 
-            with patch.object(app, "action_redraw_screen", wraps=app.action_redraw_screen) as spy_redraw:
-                # 1. Ctrl+L
-                await pilot.press("ctrl+l")
+            # 2. F8
+            await pilot.press("f8")
+            await pilot.pause()
+            assert spy_redraw.call_count == 2
+
+            # 3. /redraw と /refresh (AI処理中でも実行可能)
+            with patch.object(GemioController, "is_busy", new_callable=lambda: property(lambda self: True)):
+                app.composer.editor.insert("/redraw")
+                await pilot.press("ctrl+j")
                 await pilot.pause()
-                assert spy_redraw.call_count == 1
+                assert spy_redraw.call_count == 3
 
-                # 2. F8
-                await pilot.press("f8")
+                app.composer.editor.insert("/refresh")
+                await pilot.press("ctrl+j")
                 await pilot.pause()
-                assert spy_redraw.call_count == 2
+                assert spy_redraw.call_count == 4
 
-                # 3. /redraw と /refresh (AI処理中でも実行可能)
-                with patch.object(GemioController, "is_busy", new_callable=lambda: property(lambda self: True)):
-                    app.composer.editor.insert("/redraw")
-                    await pilot.press("ctrl+j")
-                    await pilot.pause()
-                    assert spy_redraw.call_count == 3
+            # 4. コマンドパレット項目に含まれていること
+            from gemio.tui.commands_palette import GemioCommandProvider
 
-                    app.composer.editor.insert("/refresh")
-                    await pilot.press("ctrl+j")
-                    await pilot.pause()
-                    assert spy_redraw.call_count == 4
-
-                # 4. コマンドパレット項目に含まれていること
-                from gemio.tui.commands_palette import GemioCommandProvider
-
-                provider = GemioCommandProvider(app.screen)
-                cmds = [title for title, _, _ in provider._collect_commands()]
-                assert any("/redraw" in t for t in cmds)
+            provider = GemioCommandProvider(app.screen)
+            cmds = [title for title, _, _ in provider._collect_commands()]
+            assert any("/redraw" in t for t in cmds)

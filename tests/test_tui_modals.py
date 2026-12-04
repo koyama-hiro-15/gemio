@@ -1,10 +1,10 @@
 from unittest.mock import MagicMock, patch
 
-from google.genai import types
 from textual.command import CommandPalette
 from textual.widgets import DataTable, Input
 
 from gemio.app import AppConfig, GemioController
+from gemio.core.models import ModelInfo
 from gemio.project import (
     APPROVAL_MODE_EDIT,
     APPROVAL_MODE_TRUST,
@@ -30,6 +30,7 @@ from gemio.tui import (
     ToolsModal,
     TrustConsentModal,
 )
+from tests.helpers.fake_client import FakeLLMClient
 
 
 async def test_production_approval_ask_user_and_iteration_limit_modals(tmp_path):
@@ -220,11 +221,12 @@ async def test_startup_onboarding_chain_api_key_trust_and_sandbox_danger_alert(t
         requested_edit=True,
         requested_trust=True,
     )
+    created: list[FakeLLMClient] = []
+    factory = FakeLLMClient.make_factory(created_clients=created)
     with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
          patch.object(DeveloperProject, "_validate_in_container_security"), \
-         patch.dict("os.environ", {"PATH": "/usr/bin"}, clear=True), \
-         patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
+         patch.dict("os.environ", {"PATH": "/usr/bin"}, clear=True):
+        ctrl = GemioController(cfg, client_factory=factory)
         with patch.object(
             ctrl.project,
             "inspect_sandbox_status",
@@ -245,6 +247,8 @@ async def test_startup_onboarding_chain_api_key_trust_and_sandbox_danger_alert(t
                 await pilot.press("enter")
                 await pilot.pause()
                 assert ctrl.is_client_ready is True
+                assert len(created) == 1
+                assert created[0].init_api_key == "DUMMY_ENTERED_API_KEY"
 
                 # Step 2: TrustConsentModal -> Esc で拒否 -> EDIT にフォールバック
                 assert isinstance(app.screen, TrustConsentModal)
@@ -272,55 +276,54 @@ async def test_help_model_tokens_modals_and_command_palette(tmp_path):
     /trust on (TrustConsentModal 同意), および Ctrl+P (CommandPalette) が正常に動作すること
     """
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
-        ctrl.chat_session.materials.add_user_document("q", "content")
-        app = GemioApp(ctrl)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    ctrl.chat_session.materials.add_user_document("q", "content")
+    app = GemioApp(ctrl)
 
-        async with app.run_test(size=(80, 24)) as pilot:
-            # 1. F1 -> HelpModal 開閉（閉じるボタンがダイアログ内に収まりクリックで閉じられること）
-            await pilot.press("f1")
-            await pilot.pause()
-            assert isinstance(app.screen, HelpModal)
-            dlg = app.screen.query_one(".modal-dialog-large")
-            close_btn = app.screen.query_one("#btn-close")
-            assert dlg.region.contains_region(close_btn.region)
-            await pilot.click("#btn-close")
-            await pilot.pause()
-            assert not isinstance(app.screen, HelpModal)
+    async with app.run_test(size=(80, 24)) as pilot:
+        # 1. F1 -> HelpModal 開閉（閉じるボタンがダイアログ内に収まりクリックで閉じられること）
+        await pilot.press("f1")
+        await pilot.pause()
+        assert isinstance(app.screen, HelpModal)
+        dlg = app.screen.query_one(".modal-dialog-large")
+        close_btn = app.screen.query_one("#btn-close")
+        assert dlg.region.contains_region(close_btn.region)
+        await pilot.click("#btn-close")
+        await pilot.pause()
+        assert not isinstance(app.screen, HelpModal)
 
-            # 2. F2 -> ModelSelectModal -> '2' キーで gemini-4-carbon を選択
-            await pilot.press("f2")
-            await pilot.pause()
-            assert isinstance(app.screen, ModelSelectModal)
-            await pilot.press("2")
-            await pilot.pause()
-            assert ctrl.current_model == "gemini-4-carbon"
+        # 2. F2 -> ModelSelectModal -> '2' キーで gemini-4-carbon を選択
+        await pilot.press("f2")
+        await pilot.pause()
+        assert isinstance(app.screen, ModelSelectModal)
+        await pilot.press("2")
+        await pilot.pause()
+        assert ctrl.current_model == "gemini-4-carbon"
 
-            # 3. /tokens -> TokenUsageModal -> [資料含め全クリア] ボタン押下
-            app.composer.editor.insert("/tokens")
-            await pilot.press("ctrl+j")
-            await pilot.pause()
-            assert isinstance(app.screen, TokenUsageModal)
-            await pilot.click("#btn-clear-all")
-            await pilot.pause()
-            assert len(ctrl.chat_session.materials) == 0
+        # 3. /tokens -> TokenUsageModal -> [資料含め全クリア] ボタン押下
+        app.composer.editor.insert("/tokens")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert isinstance(app.screen, TokenUsageModal)
+        await pilot.click("#btn-clear-all")
+        await pilot.pause()
+        assert len(ctrl.chat_session.materials) == 0
 
-            # 4. /trust on -> TrustConsentModal -> [同意して有効化] ボタン押下
-            app.composer.editor.insert("/trust on")
-            await pilot.press("ctrl+j")
-            await pilot.pause()
-            assert isinstance(app.screen, TrustConsentModal)
-            await pilot.click("#btn-consent")
-            await pilot.pause()
-            assert ctrl.project.approval_mode == APPROVAL_MODE_TRUST
+        # 4. /trust on -> TrustConsentModal -> [同意して有効化] ボタン押下
+        app.composer.editor.insert("/trust on")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert isinstance(app.screen, TrustConsentModal)
+        await pilot.click("#btn-consent")
+        await pilot.pause()
+        assert ctrl.project.approval_mode == APPROVAL_MODE_TRUST
 
-            # 5. Ctrl+P -> CommandPalette が起動すること
-            await pilot.press("ctrl+p")
-            await pilot.pause()
-            assert isinstance(app.screen, CommandPalette)
-            await pilot.press("escape")
-            await pilot.pause()
+        # 5. Ctrl+P -> CommandPalette が起動すること
+        await pilot.press("ctrl+p")
+        await pilot.pause()
+        assert isinstance(app.screen, CommandPalette)
+        await pilot.press("escape")
+        await pilot.pause()
 
 
 async def test_modals_fit_content_height_and_keep_buttons_visible(tmp_path):
@@ -360,198 +363,179 @@ async def test_modals_fit_content_height_and_keep_buttons_visible(tmp_path):
 
     for size in ((80, 24), (100, 48)):
         cfg = AppConfig(project_path=tmp_path)
-        with patch("gemio.core.client.genai.Client"):
-            ctrl = GemioController(cfg)
-            app = GemioApp(ctrl)
-            async with app.run_test(size=size) as pilot:
-                from gemio.tui.links import ParsedLink
+        ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+        app = GemioApp(ctrl)
+        async with app.run_test(size=size) as pilot:
+            from gemio.tui.links import ParsedLink
 
-                modals = [
-                    ApprovalModal("write_file: a.py"),
-                    LinkActionModal(
-                        ParsedLink(
-                            raw_href="src/app.py#L10",
-                            kind="local_file",
-                            display_address="src/app.py#L10",
-                            copy_text="src/app.py",
-                            resolved_path=tmp_path / "src" / "app.py",
-                            display_path="src/app.py",
-                            line_number=10,
-                        ),
-                        can_preview=True,
-                        can_open_external=True,
-                    ),
-                    FilePreviewModal(
-                        display_path="src/app.py",
-                        content="line 1\nline 2",
+            modals = [
+                ApprovalModal("write_file: a.py"),
+                LinkActionModal(
+                    ParsedLink(
+                        raw_href="src/app.py#L10",
+                        kind="local_file",
+                        display_address="src/app.py#L10",
                         copy_text="src/app.py",
-                        target_line=2,
-                        can_open_external=True,
+                        resolved_path=tmp_path / "src" / "app.py",
+                        display_path="src/app.py",
+                        line_number=10,
                     ),
-                    AskUserModal("続行しますか？", ["はい", "いいえ"]),
-                    IterationLimitModal(),
-                    TrustConsentModal(),
-                    ApiKeyModal(),
-                    ModelSelectModal("gemini-4-neon"),
-                    SandboxStatusModal(ctrl.inspect_sandbox()),
-                    SandboxStatusModal(dev_small),
-                    TokenUsageModal(ctrl.get_token_usage()),
-                    SecretInputModal("TAVILY_API_KEY", toolset_name="tavily"),
-                    ToolQuotaModal("tavily_search", "turn", 5, 5),
-                    ProjectToolsTrustModal(
-                        candidate=MagicMock(
-                            module_name="demo",
-                            short_hash="0123456789ab",
-                            byte_size=128,
-                            preview_lines="def demo():\n    return 'ok'",
-                        ),
-                        status="new",
+                    can_preview=True,
+                    can_open_external=True,
+                ),
+                FilePreviewModal(
+                    display_path="src/app.py",
+                    content="line 1\nline 2",
+                    copy_text="src/app.py",
+                    target_line=2,
+                    can_open_external=True,
+                ),
+                AskUserModal("続行しますか？", ["はい", "いいえ"]),
+                IterationLimitModal(),
+                TrustConsentModal(),
+                ApiKeyModal(),
+                ModelSelectModal("gemini-4-neon"),
+                SandboxStatusModal(ctrl.inspect_sandbox()),
+                SandboxStatusModal(dev_small),
+                TokenUsageModal(ctrl.get_token_usage()),
+                SecretInputModal("TAVILY_API_KEY", toolset_name="tavily"),
+                ToolQuotaModal("tavily_search", "turn", 5, 5),
+                ProjectToolsTrustModal(
+                    candidate=MagicMock(
+                        module_name="demo",
+                        short_hash="0123456789ab",
+                        byte_size=128,
+                        preview_lines="def demo():\n    return 'ok'",
                     ),
-                    ToolQuotaEditModal("tavily", 5, 20),
-                    HelpModal(),
-                    MaterialsModal(
-                        list_callback=ctrl.list_materials,
-                        add_callback=ctrl.add_user_material,
-                        remove_callback=ctrl.remove_material,
-                        clear_callback=ctrl.clear_materials,
-                    ),
-                    ToolsModal(
-                        list_toolsets_callback=ctrl.list_toolsets_status,
-                        toggle_toolset_callback=ctrl.set_toolset_enabled,
-                        set_secret_callback=ctrl.set_tool_secret,
-                        clear_secret_callback=ctrl.clear_tool_secret,
-                        set_quota_callback=lambda n, t, s: None,
-                        clear_quota_callback=lambda n: None,
-                    ),
-                ]
-                for modal in modals:
-                    app.push_screen(modal)
-                    await pilot.pause()
-                    dlg = modal.query_one("Vertical")
-                    btns = modal.query_one(".modal-buttons")
-                    assert dlg.region.contains_region(btns.region)
-                    if size == (100, 48) and not isinstance(
-                        modal,
-                        (HelpModal, MaterialsModal, ToolsModal, FilePreviewModal),
-                    ):
-                        # 内容が少ないダイアログが大画面一杯(92%=44行)に引き伸ばされていないこと
-                        assert dlg.region.height <= 26
-                    modal.dismiss(None)
-                    await pilot.pause()
+                    status="new",
+                ),
+                ToolQuotaEditModal("tavily", 5, 20),
+                HelpModal(),
+                MaterialsModal(
+                    list_callback=ctrl.list_materials,
+                    add_callback=ctrl.add_user_material,
+                    remove_callback=ctrl.remove_material,
+                    clear_callback=ctrl.clear_materials,
+                ),
+                ToolsModal(
+                    list_toolsets_callback=ctrl.list_toolsets_status,
+                    toggle_toolset_callback=ctrl.set_toolset_enabled,
+                    set_secret_callback=ctrl.set_tool_secret,
+                    clear_secret_callback=ctrl.clear_tool_secret,
+                    set_quota_callback=lambda n, t, s: None,
+                    clear_quota_callback=lambda n: None,
+                ),
+            ]
+            for modal in modals:
+                app.push_screen(modal)
+                await pilot.pause()
+                dlg = modal.query_one("Vertical")
+                btns = modal.query_one(".modal-buttons")
+                assert dlg.region.contains_region(btns.region)
+                if size == (100, 48) and not isinstance(
+                    modal,
+                    (HelpModal, MaterialsModal, ToolsModal, FilePreviewModal),
+                ):
+                    # 内容が少ないダイアログが大画面一杯(92%=44行)に引き伸ばされていないこと
+                    assert dlg.region.height <= 26
+                modal.dismiss(None)
+                await pilot.pause()
 
 
 async def test_model_select_modal_fetches_dynamic_catalog_and_fills_dialog_without_bottom_gap(
     tmp_path,
 ):
     """
-    F2 (ModelSelectModal) が API の models.list() から gemini-3 以上のテキスト生成モデルのみを動的取得して
-    バージョン降順で更新し、ダイアログ下部に不要な空白を残さず1行ずつ整列表示して選択適用できること
+    F2 (ModelSelectModal) がクライアントの動的カタログを取得して更新し、
+    ダイアログ下部に不要な空白を残さず1行ずつ整列表示して選択適用できること
     """
     from textual.widgets import OptionList
 
+    catalog = [
+        ModelInfo(
+            model_id="gemini-4-carbon",
+            display_name="Gemini 4 Carbon",
+            description="Most capable frontier reasoning model for complex engineering tasks",
+            supports_thinking=True,
+            input_token_limit=2_097_152,
+            supported_actions=("generateContent",),
+            is_dynamic=True,
+        ),
+        ModelInfo(
+            model_id="gemini-4-neon",
+            display_name="Gemini 4 Neon",
+            description="Balanced flagship model for daily engineering tasks",
+            supports_thinking=True,
+            input_token_limit=1_048_576,
+            supported_actions=("generateContent",),
+            is_dynamic=True,
+        ),
+        ModelInfo(
+            model_id="gemini-3.8-flash",
+            display_name="Gemini 3.8 Flash",
+            description="Fast standard model",
+            supports_thinking=False,
+            input_token_limit=1_048_576,
+            supported_actions=("generateContent",),
+            is_dynamic=True,
+        ),
+    ]
+
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client") as mock_sdk_cls:
-        mock_sdk = MagicMock()
-        mock_sdk_cls.return_value = mock_sdk
-        mock_sdk.models.list.return_value = [
-            types.Model(
-                name="models/gemini-3.8-flash",
-                display_name="Gemini 3.8 Flash",
-                description="Fast standard model",
-                supported_actions=["generateContent"],
-                thinking=False,
-                input_token_limit=1_048_576,
-            ),
-            types.Model(
-                name="models/gemini-4-carbon",
-                display_name="Gemini 4 Carbon",
-                description="Most capable frontier reasoning model for complex engineering tasks",
-                supported_actions=["generateContent"],
-                thinking=True,
-                input_token_limit=2_097_152,
-            ),
-            types.Model(
-                name="models/gemini-4-neon",
-                display_name="Gemini 4 Neon",
-                description="Balanced flagship model for daily engineering tasks",
-                supported_actions=["generateContent"],
-                thinking=True,
-                input_token_limit=1_048_576,
-            ),
-            # 以下は除外対象（gemini-2系、live、tts、nano-banana 等）
-            types.Model(
-                name="models/gemini-2.5-pro",
-                supported_actions=["generateContent"],
-                thinking=True,
-            ),
-            types.Model(
-                name="models/gemini-4-live-preview",
-                supported_actions=["generateContent"],
-                thinking=False,
-            ),
-            types.Model(
-                name="models/gemini-4-tts-preview",
-                supported_actions=["generateContent"],
-                thinking=False,
-            ),
-            types.Model(
-                name="models/nano-banana-pro-preview",
-                supported_actions=["generateContent"],
-                thinking=False,
-            ),
-        ]
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(available_models=catalog),
+    )
+    assert ctrl.current_model == "gemini-4-neon"
+    app = GemioApp(ctrl)
 
-        ctrl = GemioController(cfg)
-        assert ctrl.current_model == "gemini-4-neon"
-        app = GemioApp(ctrl)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.press("f2")
+        for _ in range(30):
+            await pilot.pause(0.02)
+            if ctrl.has_cached_models:
+                break
+        await pilot.pause()
 
-        async with app.run_test(size=(120, 40)) as pilot:
-            await pilot.press("f2")
-            for _ in range(30):
-                await pilot.pause(0.02)
-                if ctrl.has_cached_models:
-                    break
-            await pilot.pause()
+        assert isinstance(app.screen, ModelSelectModal)
+        dlg = app.screen.query_one("#model-select-dialog")
+        opt_list = app.screen.query_one("#model-option-list", OptionList)
+        btns = app.screen.query_one(".modal-buttons")
 
-            assert isinstance(app.screen, ModelSelectModal)
-            dlg = app.screen.query_one("#model-select-dialog")
-            opt_list = app.screen.query_one("#model-option-list", OptionList)
-            btns = app.screen.query_one(".modal-buttons")
+        assert opt_list.option_count == 3
+        # 1項目1行で折り返しが発生していないこと
+        assert opt_list.virtual_size.height == 3
+        # ダイアログ下枠のすぐ上にボタン行が配置され、下部に無駄な余白がないこと
+        assert dlg.region.contains_region(btns.region)
+        bottom_gap = (dlg.region.y + dlg.region.height - 1) - (
+            btns.region.y + btns.region.height
+        )
+        assert bottom_gap == 0
 
-            assert opt_list.option_count == 3
-            # 1項目1行で折り返しが発生していないこと
-            assert opt_list.virtual_size.height == 3
-            # ダイアログ下枠のすぐ上にボタン行が配置され、下部に無駄な余白がないこと
-            assert dlg.region.contains_region(btns.region)
-            bottom_gap = (dlg.region.y + dlg.region.height - 1) - (
-                btns.region.y + btns.region.height
-            )
-            assert bottom_gap == 0
+        first_prompt_plain = str(opt_list.get_option_at_index(0).prompt)
+        second_prompt_plain = str(opt_list.get_option_at_index(1).prompt)
+        third_prompt_plain = str(opt_list.get_option_at_index(2).prompt)
+        assert "gemini-4-carbon" in first_prompt_plain
+        assert "[Think]" in first_prompt_plain
+        assert "[2M]" in first_prompt_plain
+        assert "gemini-4-neon" in second_prompt_plain
+        assert "gemini-3.8-flash" in third_prompt_plain
 
-            first_prompt_plain = str(opt_list.get_option_at_index(0).prompt)
-            second_prompt_plain = str(opt_list.get_option_at_index(1).prompt)
-            third_prompt_plain = str(opt_list.get_option_at_index(2).prompt)
-            assert "gemini-4-carbon" in first_prompt_plain
-            assert "[Think]" in first_prompt_plain
-            assert "[2M]" in first_prompt_plain
-            assert "gemini-4-neon" in second_prompt_plain
-            assert "gemini-3.8-flash" in third_prompt_plain
+        # '1' キーで動的取得した gemini-4-carbon へ切り替えられること
+        await pilot.press("1")
+        await pilot.pause()
+        assert ctrl.current_model == "gemini-4-carbon"
 
-            # '1' キーで動的取得した gemini-4-carbon へ切り替えられること
-            await pilot.press("1")
-            await pilot.pause()
-            assert ctrl.current_model == "gemini-4-carbon"
-
-            # 直接入力欄から gemini-flash-latest を入力してもそのまま切り替えられること
-            await pilot.press("f2")
-            await pilot.pause()
-            assert isinstance(app.screen, ModelSelectModal)
-            custom_in = app.screen.query_one("#model-custom-input", Input)
-            custom_in.focus()
-            custom_in.value = "gemini-flash-latest"
-            await pilot.press("enter")
-            await pilot.pause()
-            assert ctrl.current_model == "gemini-flash-latest"
+        # 直接入力欄から gemini-flash-latest を入力してもそのまま切り替えられること
+        await pilot.press("f2")
+        await pilot.pause()
+        assert isinstance(app.screen, ModelSelectModal)
+        custom_in = app.screen.query_one("#model-custom-input", Input)
+        custom_in.focus()
+        custom_in.value = "gemini-flash-latest"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert ctrl.current_model == "gemini-flash-latest"
 
 
 async def test_materials_modal_diagnosis_sanitization_add_and_remove(tmp_path):
@@ -564,59 +548,58 @@ async def test_materials_modal_diagnosis_sanitization_add_and_remove(tmp_path):
     from textual.widgets import Button, TabbedContent, TextArea
 
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
-        app = GemioApp(ctrl)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
 
-        async with app.run_test(size=(100, 32)) as pilot:
-            mat_modal = MaterialsModal(
-                list_callback=ctrl.list_materials,
-                add_callback=ctrl.add_user_material,
-                remove_callback=ctrl.remove_material,
-                clear_callback=ctrl.clear_materials,
-                forbidden_paths=[str(tmp_path)],
-            )
-            app.push_screen(mat_modal)
-            await pilot.pause()
-            mat_modal.query_one("#materials-tabs", TabbedContent).active = "tab-mat-add"
-            await pilot.pause()
+    async with app.run_test(size=(100, 32)) as pilot:
+        mat_modal = MaterialsModal(
+            list_callback=ctrl.list_materials,
+            add_callback=ctrl.add_user_material,
+            remove_callback=ctrl.remove_material,
+            clear_callback=ctrl.clear_materials,
+            forbidden_paths=[str(tmp_path)],
+        )
+        app.push_screen(mat_modal)
+        await pilot.pause()
+        mat_modal.query_one("#materials-tabs", TabbedContent).active = "tab-mat-add"
+        await pilot.pause()
 
-            ta = mat_modal.query_one("#mat-add-content", TextArea)
-            add_btn = mat_modal.query_one("#btn-mat-add-submit", Button)
-            sanitize_btn = mat_modal.query_one("#btn-mat-sanitize", Button)
+        ta = mat_modal.query_one("#mat-add-content", TextArea)
+        add_btn = mat_modal.query_one("#btn-mat-add-submit", Button)
+        sanitize_btn = mat_modal.query_one("#btn-mat-sanitize", Button)
 
-            # 機密情報入力時は登録ボタンがブロック(disabled)されること
-            fake_secret = "AI" + "za" + ("K" * 28)
-            ta.load_text(f"APIキー: {fake_secret}")
-            await pilot.pause()
-            assert add_btn.disabled is True
+        # 機密情報入力時は登録ボタンがブロック(disabled)されること
+        fake_secret = "AI" + "za" + ("K" * 28)
+        ta.load_text(f"APIキー: {fake_secret}")
+        await pilot.pause()
+        assert add_btn.disabled is True
 
-            # ローカルパスと不可視文字のみにすると登録可能になり、無害化ボタンで除去できること
-            ta.load_text(f"参照: {tmp_path}/guide.md\u200b の内容")
-            await pilot.pause()
-            assert add_btn.disabled is False
-            assert sanitize_btn.disabled is False
+        # ローカルパスと不可視文字のみにすると登録可能になり、無害化ボタンで除去できること
+        ta.load_text(f"参照: {tmp_path}/guide.md\u200b の内容")
+        await pilot.pause()
+        assert add_btn.disabled is False
+        assert sanitize_btn.disabled is False
 
-            await pilot.click("#btn-mat-sanitize")
-            await pilot.pause()
-            assert "\u200b" not in ta.text
-            assert sanitize_btn.disabled is True
+        await pilot.click("#btn-mat-sanitize")
+        await pilot.pause()
+        assert "\u200b" not in ta.text
+        assert sanitize_btn.disabled is True
 
-            mat_modal.query_one("#mat-add-title", Input).value = "手動登録テスト"
-            ta.load_text("公式仕様メモ")
-            await pilot.pause()
-            await pilot.click("#btn-mat-add-submit")
-            await pilot.pause()
+        mat_modal.query_one("#mat-add-title", Input).value = "手動登録テスト"
+        ta.load_text("公式仕様メモ")
+        await pilot.pause()
+        await pilot.click("#btn-mat-add-submit")
+        await pilot.pause()
 
-            assert len(ctrl.list_materials()) == 1
-            table = mat_modal.query_one("#materials-table", DataTable)
-            assert table.row_count == 1
+        assert len(ctrl.list_materials()) == 1
+        table = mat_modal.query_one("#materials-table", DataTable)
+        assert table.row_count == 1
 
-            await pilot.click("#btn-mat-remove")
-            await pilot.pause()
-            assert len(ctrl.list_materials()) == 0
-            mat_modal.dismiss(True)
-            await pilot.pause()
+        await pilot.click("#btn-mat-remove")
+        await pilot.pause()
+        assert len(ctrl.list_materials()) == 0
+        mat_modal.dismiss(True)
+        await pilot.pause()
 
 
 async def test_tui_onboarding_tofu_secret_quota_and_tools_modal_workflow(tmp_path):
@@ -761,47 +744,46 @@ async def test_materials_modal_multiline_paste_undo_and_redo_without_crash(tmp_p
     from gemio.tui.widgets import SafeTextArea
 
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
-        app = GemioApp(ctrl)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
 
-        async with app.run_test(size=(100, 32)) as pilot:
-            mat_modal = MaterialsModal(
-                list_callback=ctrl.list_materials,
-                add_callback=ctrl.add_user_material,
-                remove_callback=ctrl.remove_material,
-                clear_callback=ctrl.clear_materials,
-            )
-            app.push_screen(mat_modal)
-            await pilot.pause()
-            mat_modal.query_one("#materials-tabs", TabbedContent).active = "tab-mat-add"
-            await pilot.pause()
+    async with app.run_test(size=(100, 32)) as pilot:
+        mat_modal = MaterialsModal(
+            list_callback=ctrl.list_materials,
+            add_callback=ctrl.add_user_material,
+            remove_callback=ctrl.remove_material,
+            clear_callback=ctrl.clear_materials,
+        )
+        app.push_screen(mat_modal)
+        await pilot.pause()
+        mat_modal.query_one("#materials-tabs", TabbedContent).active = "tab-mat-add"
+        await pilot.pause()
 
-            ta = mat_modal.query_one("#mat-add-content", TextArea)
-            assert isinstance(ta, SafeTextArea)
-            ta.focus()
-            await pilot.pause()
+        ta = mat_modal.query_one("#mat-add-content", TextArea)
+        assert isinstance(ta, SafeTextArea)
+        ta.focus()
+        await pilot.pause()
 
-            pasted = "\n".join(f"material line {i}" for i in range(20))
-            await ta._on_paste(events.Paste(pasted))
-            await pilot.pause()
-            assert ta.document.line_count == 20
-            assert ta.show_vertical_scrollbar is True
+        pasted = "\n".join(f"material line {i}" for i in range(20))
+        await ta._on_paste(events.Paste(pasted))
+        await pilot.pause()
+        assert ta.document.line_count == 20
+        assert ta.show_vertical_scrollbar is True
 
-            await pilot.press("ctrl+z")
-            await pilot.pause()
-            assert ta.text == ""
-            assert ta.cursor_location == (0, 0)
-            assert ta.show_vertical_scrollbar is False
+        await pilot.press("ctrl+z")
+        await pilot.pause()
+        assert ta.text == ""
+        assert ta.cursor_location == (0, 0)
+        assert ta.show_vertical_scrollbar is False
 
-            await pilot.press("ctrl+y")
-            await pilot.pause()
-            assert ta.text == pasted
-            assert ta.document.line_count == 20
+        await pilot.press("ctrl+y")
+        await pilot.pause()
+        assert ta.text == pasted
+        assert ta.document.line_count == 20
 
-            await pilot.press("ctrl+z")
-            await pilot.pause()
-            assert ta.text == ""
+        await pilot.press("ctrl+z")
+        await pilot.pause()
+        assert ta.text == ""
 
-            mat_modal.dismiss(False)
-            await pilot.pause()
+        mat_modal.dismiss(False)
+        await pilot.pause()

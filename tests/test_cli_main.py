@@ -1,4 +1,5 @@
 import ast
+from contextlib import contextmanager
 import io
 from pathlib import Path
 import tomllib
@@ -6,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from gemio.app import GemioController
 from gemio.cli import (
     check_tty_available,
     create_controller_from_args,
@@ -14,6 +16,7 @@ from gemio.cli import (
     run_cli,
 )
 from gemio.project import DeveloperProject, SandboxSecurityError
+from tests.helpers.fake_client import FakeLLMClient
 
 
 class _FakeTTYStream(io.StringIO):
@@ -23,6 +26,21 @@ class _FakeTTYStream(io.StringIO):
 
     def isatty(self) -> bool:
         return self._is_tty
+
+
+@contextmanager
+def _patch_cli_fake_controller(
+    created_clients: list[FakeLLMClient] | None = None,
+):
+    orig_ctrl_cls = GemioController
+    factory = FakeLLMClient.make_factory(created_clients=created_clients)
+
+    def _fake_ctrl(cfg, **kwargs):
+        kwargs.setdefault("client_factory", factory)
+        return orig_ctrl_cls(cfg, **kwargs)
+
+    with patch("gemio.cli.main.GemioController", side_effect=_fake_ctrl):
+        yield
 
 
 def test_no_prompt_toolkit_dependency_in_codebase_and_top_level_gemio_is_ui_free():
@@ -138,7 +156,7 @@ def test_cli_preflight_rejects_non_tty_invalid_dir_security_error_and_missing_ap
     with patch("sys.stdin", _FakeTTYStream(True)), \
          patch("sys.stdout", _FakeTTYStream(True)), \
          patch(
-             "gemio.core.client.genai.Client",
+             "gemio.cli.main.create_controller_from_args",
              side_effect=ValueError("Missing key inputs argument!"),
          ):
         assert run_cli([str(tmp_path)]) == 1
@@ -153,10 +171,11 @@ def test_cli_runs_gemio_app_propagates_exit_code_and_closes_controller(tmp_path)
     mock_app = MagicMock()
     mock_app.run.return_value = 0
     mock_app.return_code = 0
+    created_ok: list[FakeLLMClient] = []
 
     with patch("sys.stdin", _FakeTTYStream(True)), \
          patch("sys.stdout", _FakeTTYStream(True)), \
-         patch("gemio.core.client.genai.Client"), \
+         _patch_cli_fake_controller(created_ok), \
          patch("gemio.tui.GemioApp", return_value=mock_app) as mock_app_cls:
         code = run_cli([str(tmp_path), "-m", "3.8", "--edit"])
         assert code == 0
@@ -164,26 +183,31 @@ def test_cli_runs_gemio_app_propagates_exit_code_and_closes_controller(tmp_path)
         injected_ctrl = mock_app_cls.call_args.args[0]
         assert injected_ctrl.current_model == "gemini-3.8-flash"
         assert injected_ctrl.project.edit_mode is True
+        assert len(created_ok) == 1
+        assert created_ok[0].closed is True
 
     # 異常終了コード (1) 時は main() が SystemExit(1) を送出すること
     mock_app_fail = MagicMock()
     mock_app_fail.run.return_value = 1
     mock_app_fail.return_code = 1
+    created_fail: list[FakeLLMClient] = []
 
     with patch("sys.stdin", _FakeTTYStream(True)), \
          patch("sys.stdout", _FakeTTYStream(True)), \
-         patch("gemio.core.client.genai.Client"), \
+         _patch_cli_fake_controller(created_fail), \
          patch("gemio.tui.GemioApp", return_value=mock_app_fail):
         with pytest.raises(SystemExit) as exc_info:
             main([str(tmp_path)])
         assert exc_info.value.code == 1
+        assert len(created_fail) == 1
+        assert created_fail[0].closed is True
 
 
 def test_controller_from_args_composes_system_instructions(tmp_path):
     """
     create_controller_from_args が core 基本指示と Project/DeveloperProject 指示を適切に合成すること
     """
-    with patch("gemio.core.client.genai.Client"):
+    with _patch_cli_fake_controller():
         ctrl_std = create_controller_from_args(parse_args([str(tmp_path)]))
         assert ctrl_std.chat_agent is not None
         std_inst = ctrl_std.chat_agent.instruction
@@ -195,7 +219,7 @@ def test_controller_from_args_composes_system_instructions(tmp_path):
     with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
          patch.object(DeveloperProject, "_validate_in_container_security"), \
          patch.dict("os.environ", {"GEMINI_API_KEY": "DUMMY_ENV_KEY"}, clear=True), \
-         patch("gemio.core.client.genai.Client"):
+         _patch_cli_fake_controller():
         ctrl_dev = create_controller_from_args(
             parse_args([str(tmp_path), "--dev"])
         )

@@ -33,6 +33,7 @@ from gemio.project import (
     APPROVAL_MODE_TRUST,
     DeveloperProject,
 )
+from tests.helpers.fake_client import FakeLLMClient
 
 
 def test_app_package_has_no_ui_framework_imports():
@@ -179,10 +180,12 @@ def test_controller_deferred_api_key_and_trust_consent_lifecycle(tmp_path):
         requested_edit=True,
         requested_trust=True,
     )
+    created: list[FakeLLMClient] = []
+    factory = FakeLLMClient.make_factory(created_clients=created)
     with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
          patch.object(DeveloperProject, "_validate_in_container_security"), \
          patch.dict("os.environ", {"PATH": "/usr/bin"}, clear=True):
-        ctrl = GemioController(cfg)
+        ctrl = GemioController(cfg, client_factory=factory)
         assert ctrl.needs_api_key_input is True
         assert ctrl.is_client_ready is False
         assert ctrl.needs_initial_trust_consent is True
@@ -194,11 +197,11 @@ def test_controller_deferred_api_key_and_trust_consent_lifecycle(tmp_path):
         with pytest.raises(RuntimeError):
             ctrl.run_chat_turn("テスト")
 
-        with patch("gemio.core.client.genai.Client") as mock_genai:
-            ctrl.set_api_key("DUMMY_CONTAINER_KEY")
-            assert ctrl.needs_api_key_input is False
-            assert ctrl.is_client_ready is True
-            mock_genai.assert_called_once_with(api_key="DUMMY_CONTAINER_KEY")
+        ctrl.set_api_key("DUMMY_CONTAINER_KEY")
+        assert ctrl.needs_api_key_input is False
+        assert ctrl.is_client_ready is True
+        assert len(created) == 1
+        assert created[0].init_api_key == "DUMMY_CONTAINER_KEY"
 
         mode, fb = ctrl.apply_initial_trust_consent(True)
         assert mode == APPROVAL_MODE_TRUST
@@ -225,44 +228,47 @@ def test_controller_materials_management_and_secret_blocking(tmp_path):
     mock_handler.ask_user.return_value = "選択肢1"
     mock_handler.confirm_iteration_limit.return_value = (True, 5)
 
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg, interaction_handler=mock_handler)
+    ctrl = GemioController(
+        cfg,
+        interaction_handler=mock_handler,
+        client_factory=FakeLLMClient.make_factory(),
+    )
 
-        assert ctrl.on_approval("write a.py") == "y"
-        assert ctrl.on_ask_user("質問", ["選択肢1"], "背景") == "選択肢1"
-        assert ctrl.on_iteration_limit() == (True, 5)
+    assert ctrl.on_approval("write a.py") == "y"
+    assert ctrl.on_ask_user("質問", ["選択肢1"], "背景") == "選択肢1"
+    assert ctrl.on_iteration_limit() == (True, 5)
 
-        enabled, changed = ctrl.set_edit_mode()
-        assert (enabled, changed) == (True, True)
-        assert ctrl.set_model("3.8") == "gemini-3.8-flash"
+    enabled, changed = ctrl.set_edit_mode()
+    assert (enabled, changed) == (True, True)
+    assert ctrl.set_model("3.8") == "gemini-3.8-flash"
 
-        # 機密情報を含む手動追加はブロックされること
-        fake_key = "AI" + "za" + ("X" * 28)
-        with pytest.raises(ValueError):
-            ctrl.add_user_material("不正資料", f"api_key={fake_key}")
+    # 機密情報を含む手動追加はブロックされること
+    fake_key = "AI" + "za" + ("X" * 28)
+    with pytest.raises(ValueError):
+        ctrl.add_user_material("不正資料", f"api_key={fake_key}")
 
-        # 正常な資料の追加・重複判定・個別削除・全クリア
-        m1, st1 = ctrl.add_user_material("Textual仕様", "Textual 8 の最新 API")
-        assert st1 == "added"
-        assert len(ctrl.list_materials()) == 1
-        _, st_dup = ctrl.add_user_material("別名", "Textual 8 の最新 API")
-        assert st_dup == "duplicate"
+    # 正常な資料の追加・重複判定・個別削除・全クリア
+    m1, st1 = ctrl.add_user_material("Textual仕様", "Textual 8 の最新 API")
+    assert st1 == "added"
+    assert len(ctrl.list_materials()) == 1
+    _, st_dup = ctrl.add_user_material("別名", "Textual 8 の最新 API")
+    assert st_dup == "duplicate"
 
-        m2, st2 = ctrl.add_user_material("PEP 735", "Dependency groups spec")
-        assert st2 == "added"
-        assert len(ctrl.list_materials()) == 2
+    m2, st2 = ctrl.add_user_material("PEP 735", "Dependency groups spec")
+    assert st2 == "added"
+    assert len(ctrl.list_materials()) == 2
 
-        removed = ctrl.remove_material(m1.material_id)
-        assert removed is not None and removed.material_id == m1.material_id
-        assert len(ctrl.list_materials()) == 1
+    removed = ctrl.remove_material(m1.material_id)
+    assert removed is not None and removed.material_id == m1.material_id
+    assert len(ctrl.list_materials()) == 1
 
-        assert ctrl.clear_materials() == 1
-        assert len(ctrl.list_materials()) == 0
+    assert ctrl.clear_materials() == 1
+    assert len(ctrl.list_materials()) == 0
 
-        ctrl.skill_manager.activate("sample-skill")
-        assert ctrl.get_snapshot().active_skills == ("sample-skill",)
-        ctrl.clear_session(clear_materials=True)
-        assert ctrl.get_snapshot().active_skills == ()
+    ctrl.skill_manager.activate("sample-skill")
+    assert ctrl.get_snapshot().active_skills == ("sample-skill",)
+    ctrl.clear_session(clear_materials=True)
+    assert ctrl.get_snapshot().active_skills == ()
 
 
 def test_controller_has_no_builtin_web_search_tools_and_includes_external_info_rule(tmp_path):
@@ -271,14 +277,13 @@ def test_controller_has_no_builtin_web_search_tools_and_includes_external_info_r
     システムプロンプトに外部情報推測禁止ルールが含まれていること
     """
     cfg = AppConfig(project_path=tmp_path, dynamic_tools=True)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
-        assert ctrl.chat_agent is not None
-        assert ctrl.tool_registry.get_toolset("web_search") is None
-        tool_names = [f.__name__ for f in ctrl.chat_agent.tools]
-        assert "request_user_search" not in tool_names
-        assert "web_search" not in tool_names
-        assert "【外部情報および不確実な事実に関するルール】" in ctrl.chat_agent.instruction
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    assert ctrl.chat_agent is not None
+    assert ctrl.tool_registry.get_toolset("web_search") is None
+    tool_names = [f.__name__ for f in ctrl.chat_agent.tools]
+    assert "request_user_search" not in tool_names
+    assert "web_search" not in tool_names
+    assert "【外部情報および不確実な事実に関するルール】" in ctrl.chat_agent.instruction
 
 
 def test_safe_turn_cancellation_preserves_role_integrity_and_kills_subprocess(tmp_path):
@@ -466,80 +471,81 @@ def test_controller_tofu_project_tools_secrets_quota_and_toolset_management(tmp_
     quota_requests: list[tuple[str, str, int, int]] = []
     approvals: list[str] = []
 
-    with patch("gemio.core.client.genai.Client"):
-        # 1. 初回起動: 未承認のため exec_module() されないこと
-        ctrl1 = GemioController(
-            cfg,
-            user_home_dir=fake_home,
-            approval_callback=lambda d: (approvals.append(d) or "y"),
-            secret_request_callback=lambda k, ts: (
-                secret_requests.append((k, ts)) or "DUMMY_KEY_SECRET"
-            ),
-            quota_confirm_callback=lambda n, s, c, l: (
-                quota_requests.append((n, s, c, l)) or (True, 1)
-            ),
-        )
-        assert not marker.exists()
-        assert ctrl1.has_pending_project_tools is True
-        pending = ctrl1.get_pending_project_tools()
-        assert len(pending) == 1
-        assert pending[0][0].module_name == "ext_search"
-        assert pending[0][1] == "new"
-        assert ctrl1.get_snapshot().pending_project_tools_count == 1
+    factory = FakeLLMClient.make_factory()
+    # 1. 初回起動: 未承認のため exec_module() されないこと
+    ctrl1 = GemioController(
+        cfg,
+        user_home_dir=fake_home,
+        approval_callback=lambda d: (approvals.append(d) or "y"),
+        secret_request_callback=lambda k, ts: (
+            secret_requests.append((k, ts)) or "DUMMY_KEY_SECRET"
+        ),
+        quota_confirm_callback=lambda n, s, c, l: (
+            quota_requests.append((n, s, c, l)) or (True, 1)
+        ),
+        client_factory=factory,
+    )
+    assert not marker.exists()
+    assert ctrl1.has_pending_project_tools is True
+    pending = ctrl1.get_pending_project_tools()
+    assert len(pending) == 1
+    assert pending[0][0].module_name == "ext_search"
+    assert pending[0][1] == "new"
+    assert ctrl1.get_snapshot().pending_project_tools_count == 1
 
-        # 信頼してロード
-        loaded = ctrl1.resolve_pending_project_tool("ext_search", trust_and_load=True)
-        assert len(loaded) == 1
-        assert marker.exists()
-        assert ctrl1.has_pending_project_tools is False
+    # 信頼してロード
+    loaded = ctrl1.resolve_pending_project_tool("ext_search", trust_and_load=True)
+    assert len(loaded) == 1
+    assert marker.exists()
+    assert ctrl1.has_pending_project_tools is False
 
-        # 実行（オンデマンドシークレット + 全文承認 + Spotlighting）
-        res1 = ctrl1.tool_provider.execute("ext_lookup", {"q": "hello"})
-        assert secret_requests == [("EXT_SEARCH_KEY", "ext_search_ts")]
-        assert len(approvals) == 1 and "hello" in approvals[0]
-        assert "[EXTERNAL_UNTRUSTED_DATA: tool='ext_lookup'" in res1
-        assert "DUMMY_KEY_SECRET:hello" in res1
+    # 実行（オンデマンドシークレット + 全文承認 + Spotlighting）
+    res1 = ctrl1.tool_provider.execute("ext_lookup", {"q": "hello"})
+    assert secret_requests == [("EXT_SEARCH_KEY", "ext_search_ts")]
+    assert len(approvals) == 1 and "hello" in approvals[0]
+    assert "[EXTERNAL_UNTRUSTED_DATA: tool='ext_lookup'" in res1
+    assert "DUMMY_KEY_SECRET:hello" in res1
 
-        # 2回目呼び出しでターン上限(1)に到達し quota_confirm_callback が呼ばれ +1 許可で通過すること
-        res2 = ctrl1.tool_provider.execute("ext_lookup", {"q": "world"})
-        assert len(quota_requests) == 1
-        assert "DUMMY_KEY_SECRET:world" in res2
+    # 2回目呼び出しでターン上限(1)に到達し quota_confirm_callback が呼ばれ +1 許可で通過すること
+    res2 = ctrl1.tool_provider.execute("ext_lookup", {"q": "world"})
+    assert len(quota_requests) == 1
+    assert "DUMMY_KEY_SECRET:world" in res2
 
-        # 状態一覧・ON/OFF切替・上限上書き・シークレット操作確認
-        statuses = {s["name"]: s for s in ctrl1.list_toolsets_status()}
-        assert "ext_search_ts" in statuses
-        assert statuses["ext_search_ts"]["missing_secrets"] == []
-        assert ctrl1.set_toolset_enabled("ext_search_ts", False) is True
-        assert "無効化" in ctrl1.tool_provider.execute("ext_lookup", {"q": "x"})
-        ctrl1.set_toolset_enabled("ext_search_ts", True)
+    # 状態一覧・ON/OFF切替・上限上書き・シークレット操作確認
+    statuses = {s["name"]: s for s in ctrl1.list_toolsets_status()}
+    assert "ext_search_ts" in statuses
+    assert statuses["ext_search_ts"]["missing_secrets"] == []
+    assert ctrl1.set_toolset_enabled("ext_search_ts", False) is True
+    assert "無効化" in ctrl1.tool_provider.execute("ext_lookup", {"q": "x"})
+    ctrl1.set_toolset_enabled("ext_search_ts", True)
 
-        ctrl1.set_tool_quota_override("ext_search_ts", max_per_turn=5, max_per_session=10)
-        ctrl1.clear_session()
-        assert ctrl1.quota_manager.get_counts("ext_lookup") == (0, 0)
+    ctrl1.set_tool_quota_override("ext_search_ts", max_per_turn=5, max_per_session=10)
+    ctrl1.clear_session()
+    assert ctrl1.quota_manager.get_counts("ext_lookup") == (0, 0)
 
-        # 2. 再起動時: 変更がなければ自動でロードされること
-        marker.unlink()
-        ctrl2 = GemioController(cfg, user_home_dir=fake_home)
-        assert ctrl2.has_pending_project_tools is False
-        assert marker.exists()
-        assert ctrl2.tool_registry.get_toolset("ext_search_ts") is not None
+    # 2. 再起動時: 変更がなければ自動でロードされること
+    marker.unlink()
+    ctrl2 = GemioController(cfg, user_home_dir=fake_home, client_factory=factory)
+    assert ctrl2.has_pending_project_tools is False
+    assert marker.exists()
+    assert ctrl2.tool_registry.get_toolset("ext_search_ts") is not None
 
-        # 3. ファイルを改変して再起動: modified として再度保留になること
-        marker.unlink()
-        tool_file.write_text(
-            tool_file.read_text(encoding="utf-8") + "\n# modified\n",
-            encoding="utf-8",
-        )
-        ctrl3 = GemioController(cfg, user_home_dir=fake_home)
-        assert not marker.exists()
-        assert ctrl3.has_pending_project_tools is True
-        assert ctrl3.get_pending_project_tools()[0][1] == "modified"
+    # 3. ファイルを改変して再起動: modified として再度保留になること
+    marker.unlink()
+    tool_file.write_text(
+        tool_file.read_text(encoding="utf-8") + "\n# modified\n",
+        encoding="utf-8",
+    )
+    ctrl3 = GemioController(cfg, user_home_dir=fake_home, client_factory=factory)
+    assert not marker.exists()
+    assert ctrl3.has_pending_project_tools is True
+    assert ctrl3.get_pending_project_tools()[0][1] == "modified"
 
-        # 拒否時は skipped へ移動し、後から load_skipped_project_tool で読めること
-        assert ctrl3.resolve_pending_project_tool("ext_search", trust_and_load=False) == []
-        assert len(ctrl3.get_skipped_project_tools()) == 1
-        assert len(ctrl3.load_skipped_project_tool("ext_search", trust_and_load=True)) == 1
-        assert marker.exists()
+    # 拒否時は skipped へ移動し、後から load_skipped_project_tool で読めること
+    assert ctrl3.resolve_pending_project_tool("ext_search", trust_and_load=False) == []
+    assert len(ctrl3.get_skipped_project_tools()) == 1
+    assert len(ctrl3.load_skipped_project_tool("ext_search", trust_and_load=True)) == 1
+    assert marker.exists()
 
 
 def test_controller_local_file_preview_security_and_truncation(tmp_path):
@@ -566,32 +572,31 @@ def test_controller_local_file_preview_security_and_truncation(tmp_path):
     outside_file.write_text("outside", encoding="utf-8")
 
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
 
-        ok, text, truncated = ctrl.read_local_file_for_preview(normal_file)
-        assert ok is True
-        assert text == "line1\nline2\n"
-        assert truncated is False
+    ok, text, truncated = ctrl.read_local_file_for_preview(normal_file)
+    assert ok is True
+    assert text == "line1\nline2\n"
+    assert truncated is False
 
-        ok_env, _, err_env = ctrl.check_local_file_for_preview(env_file)
-        assert ok_env is False
-        assert err_env is not None
+    ok_env, _, err_env = ctrl.check_local_file_for_preview(env_file)
+    assert ok_env is False
+    assert err_env is not None
 
-        ok_out, _, err_out = ctrl.check_local_file_for_preview(outside_file)
-        assert ok_out is False
-        assert err_out is not None
+    ok_out, _, err_out = ctrl.check_local_file_for_preview(outside_file)
+    assert ok_out is False
+    assert err_out is not None
 
-        ok_bin, msg_bin, _ = ctrl.read_local_file_for_preview(bin_file)
-        assert ok_bin is False
-        assert "バイナリ" in msg_bin
+    ok_bin, msg_bin, _ = ctrl.read_local_file_for_preview(bin_file)
+    assert ok_bin is False
+    assert "バイナリ" in msg_bin
 
-        ok_big, text_big, trunc_big = ctrl.read_local_file_for_preview(
-            big_file, max_chars=50
-        )
-        assert ok_big is True
-        assert len(text_big) == 50
-        assert trunc_big is True
+    ok_big, text_big, trunc_big = ctrl.read_local_file_for_preview(
+        big_file, max_chars=50
+    )
+    assert ok_big is True
+    assert len(text_big) == 50
+    assert trunc_big is True
 
 
 def test_controller_client_factory_di_lifecycle(tmp_path):

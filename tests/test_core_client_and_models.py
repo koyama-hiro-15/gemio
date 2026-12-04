@@ -622,3 +622,104 @@ def test_genai_client_neutral_generate_roundtrip_and_thought_signature_preservat
         assert ct_contents[0].parts[0].text == "システム"
         assert ct_contents[1].role == "user"
         assert ct_contents[2].role == "model"
+
+
+def test_genai_client_supports_thinking_models_get_fallback_and_missing_key_error():
+    """
+    1. GenAIClient.supports_thinking() が未キャッシュ時に v1beta 設定付きで models.get() を呼び出し、
+       v1beta 失敗時はデフォルト models.get() へフォールバックして結果をキャッシュすること
+    2. GenAIClient() 初期化時に google.genai.Client() が送出する ValueError（APIキー未設定）を
+       握りつぶさず呼び出し元へ透過すること
+    """
+    from google.genai import types
+
+    with patch("google.genai.Client", side_effect=ValueError("Missing key inputs argument!")):
+        import pytest
+
+        with pytest.raises(ValueError, match="Missing key inputs"):
+            GenAIClient()
+
+    with patch("google.genai.Client") as mock_sdk_cls:
+        mock_sdk = MagicMock()
+        mock_sdk_cls.return_value = mock_sdk
+
+        # 1. v1beta 呼び出しで thinking=True を取得しキャッシュすること
+        mock_sdk.models.get.return_value = types.Model(
+            name="models/gemini-4-neon",
+            display_name="Gemini 4 Neon",
+            supported_actions=["generateContent"],
+            thinking=True,
+            input_token_limit=1_048_576,
+        )
+        client = GenAIClient(model_name="gemini-4-neon")
+        assert client.supports_thinking() is True
+        assert mock_sdk.models.get.call_count == 1
+        first_call_cfg = mock_sdk.models.get.call_args.kwargs.get("config")
+        assert isinstance(first_call_cfg, types.GetModelConfig)
+
+        # 2回目はキャッシュヒットにより models.get() を再実行しないこと
+        assert client.supports_thinking("gemini-4-neon") is True
+        assert mock_sdk.models.get.call_count == 1
+
+        # 2. v1beta が失敗した場合はデフォルト models.get(model=...) へフォールバックすること
+        mock_sdk.models.get.reset_mock()
+        mock_sdk.models.get.side_effect = [
+            RuntimeError("v1beta unsupported"),
+            types.Model(
+                name="models/gemini-3.8-flash",
+                supported_actions=["generateContent"],
+                thinking=False,
+            ),
+        ]
+        assert client.supports_thinking("gemini-3.8-flash") is False
+        assert mock_sdk.models.get.call_count == 2
+        assert "config" not in mock_sdk.models.get.call_args_list[1].kwargs
+
+
+def test_genai_function_declaration_from_callable_schema_compatibility():
+    """
+    標準型注釈（str, int, bool, str | None, list[str] | None）と get_current_tool_context() を用いる
+    汎用ツール関数から google.genai.types.FunctionDeclaration.from_callable() が正常生成でき、
+    内部コンテキスト引数が露出しないこと
+    """
+    from google.genai import types
+    from gemio.core.tools import get_current_tool_context
+
+    def sample_external_search(
+        query: str,
+        max_results: int = 5,
+        include_domains: list[str] | None = None,
+        country: str | None = None,
+        include_answer: bool = False,
+    ) -> str:
+        """
+        外部検索サンプルツールです。
+
+        Args:
+            query: 検索クエリ。
+            max_results: 最大件数。
+            include_domains: 対象ドメイン一覧。
+            country: 優先国名。
+            include_answer: 要約回答の付与可否。
+        """
+        ctx = get_current_tool_context()
+        ctx.check_cancelled()
+        return query
+
+    fake_api_client = MagicMock(vertexai=False)
+    decl = types.FunctionDeclaration.from_callable(
+        client=fake_api_client,
+        callable=sample_external_search,
+    )
+    assert decl.name == "sample_external_search"
+    props = decl.parameters.properties if decl.parameters else {}
+    assert set(props.keys()) == {
+        "query",
+        "max_results",
+        "include_domains",
+        "country",
+        "include_answer",
+    }
+    assert "ctx" not in props
+    assert "api_key" not in props
+    assert "cancel_event" not in props

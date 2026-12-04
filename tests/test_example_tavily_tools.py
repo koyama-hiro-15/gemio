@@ -1,4 +1,5 @@
 import importlib.util
+import inspect
 import io
 import json
 from pathlib import Path
@@ -8,7 +9,6 @@ import urllib.error
 import urllib.request
 from unittest.mock import MagicMock, patch
 
-from google.genai import types
 import pytest
 
 from gemio.core.exceptions import AgentExecutionAborted
@@ -84,10 +84,10 @@ def _make_guarded_provider(
     return provider, guard, secrets
 
 
-def test_tavily_example_loader_compatibility_and_genai_schema(tmp_path):
+def test_tavily_example_loader_compatibility_and_signatures(tmp_path):
     """
     examples/tools/tavily_search.py が ~/.gemio/tools/ および .gemio/tools/ の双方から
-    安全にロードでき、google-genai の関数スキーマ生成と互換性があること
+    安全にロードでき、内部引数を露出しないクリーンな関数シグネチャを持つこと
     """
     assert TAVILY_EXAMPLE_PATH.is_file()
 
@@ -135,15 +135,43 @@ def test_tavily_example_loader_compatibility_and_genai_schema(tmp_path):
     assert "tavily_extract" in active_names
     assert len(dyn.get_tool_instructions()) == 1
 
-    # 4. google-genai FunctionDeclaration スキーマが正常生成でき内部引数が露出しないこと
-    fake_api_client = MagicMock(vertexai=False)
+    # 4. 公開関数シグネチャに内部引数が露出せず、期待される型注釈付き公開パラメータを持つこと
+    expected_params = {
+        "tavily_search": (
+            "query",
+            "search_depth",
+            "max_results",
+            "topic",
+            "time_range",
+            "start_date",
+            "end_date",
+            "include_domains",
+            "exclude_domains",
+            "country",
+            "language",
+            "include_answer",
+        ),
+        "tavily_extract": (
+            "urls",
+            "query",
+            "chunks_per_source",
+            "extract_depth",
+            "format",
+            "include_published_date",
+        ),
+    }
     for fn in (ts.tools[0].func, ts.tools[1].func):
-        decl = types.FunctionDeclaration.from_callable(client=fake_api_client, callable=fn)
-        assert decl.name == fn.__name__
-        props = decl.parameters.properties if decl.parameters else {}
-        assert "ctx" not in props
-        assert "api_key" not in props
-        assert "cancel_event" not in props
+        sig = inspect.signature(fn)
+        param_names = tuple(sig.parameters.keys())
+        assert "ctx" not in param_names
+        assert "api_key" not in param_names
+        assert "cancel_event" not in param_names
+        assert param_names == expected_params[fn.__name__]
+        assert sig.return_annotation is str
+        assert all(
+            p.annotation is not inspect.Parameter.empty
+            for p in sig.parameters.values()
+        )
 
 
 def test_tavily_search_normal_execution_payload_and_logging(tmp_path):
