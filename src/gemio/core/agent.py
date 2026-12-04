@@ -7,12 +7,11 @@ import inspect
 import threading
 from typing import Any, Callable
 
-from google.genai import types
-
-from gemio.core.client import GenAIClient
 from gemio.core.context.history import ChatTurn
 from gemio.core.context.session import ChatSession
 from gemio.core.exceptions import AgentExecutionAborted
+from gemio.core.llm_client import LLMClient
+from gemio.core.llm_types import ChatMessage, GenerationConfig, LLMResponse
 from gemio.core.models import AgentLogCategory, get_now_time_text
 from gemio.core.prompts import SystemPromptComposer
 from gemio.core.tools.context import (
@@ -63,7 +62,7 @@ class ChatTurnResult:
 
 class ChatAgent:
     """
-    GenAIClient、ChatSession、ToolProvider、および SystemPromptComposer を用いて、
+    LLMClient、ChatSession、ToolProvider、および SystemPromptComposer を用いて、
     AIとの対話およびローカルツール呼び出しループを実行するクラス。
     各イテレーション先頭でプロンプトと有効ツールを動的評価するため、ループ中のスキル有効化や
     ツール追加が直後のターンから即座に反映されます。
@@ -71,7 +70,7 @@ class ChatAgent:
 
     def __init__(
         self,
-        client: GenAIClient,
+        client: LLMClient,
         tools: list[Callable] | None = None,
         system_instruction: str = "",
         session: ChatSession | None = None,
@@ -83,7 +82,7 @@ class ChatAgent:
         on_prompt_start: Callable[[], None] | None = None,
         on_prompt_end: Callable[[], None] | None = None,
     ) -> None:
-        self.client: GenAIClient = client
+        self.client: LLMClient = client
         self.tool_provider: ToolProvider = tool_provider or StaticToolProvider.from_functions(
             list(tools or [])
         )
@@ -110,20 +109,16 @@ class ChatAgent:
         """現在の状態で合成されたシステムインストラクション文字列を返します。"""
         return self.prompt_composer.compose()
 
-    def _build_generation_config(self) -> dict[str, Any]:
-        """現在のイテレーション時点におけるシステムインストラクション・有効ツール・Thinking設定から生成設定を構築します。"""
-        config: dict[str, Any] = {
-            "response_mime_type": "text/plain",
-            "tools": self.tool_provider.get_active_tools(),
-            "system_instruction": self.prompt_composer.compose(),
-            "temperature": 0.0,
-            "automatic_function_calling": types.AutomaticFunctionCallingConfig(
-                disable=True
-            ),
-        }
-        if self.client.supports_thinking():
-            config["thinking_config"] = types.ThinkingConfig(include_thoughts=True)
-        return config
+    def _build_generation_config(self) -> GenerationConfig:
+        """現在のイテレーション時点におけるシステムインストラクション・有効ツール・Thinking設定から中立生成設定を構築します。"""
+        return GenerationConfig(
+            system_instruction=self.prompt_composer.compose(),
+            tools=tuple(self.tool_provider.get_active_tools()),
+            temperature=0.0,
+            response_mime_type="text/plain",
+            include_thoughts=self.client.supports_thinking(),
+            disable_automatic_function_calling=True,
+        )
 
     def get_token_usage(self) -> dict[str, int]:
         """現在のコンテキスト量・累積トークン量・履歴メッセージ数・前提資料件数の辞書を返します。"""
@@ -167,20 +162,9 @@ class ChatAgent:
         return f"Tool call: {func_name} ({args_str})"
 
     @staticmethod
-    def _extract_thoughts(response: Any) -> list[str]:
-        """レスポンス内に思考テキスト（thought=True のテキストパート）が含まれていれば抽出します。"""
-        thoughts: list[str] = []
-        candidates = getattr(response, "candidates", None)
-        if not candidates:
-            return thoughts
-        content = getattr(candidates[0], "content", None)
-        parts = getattr(content, "parts", None) or []
-        for part in parts:
-            if getattr(part, "thought", False) is True:
-                text = getattr(part, "text", None)
-                if isinstance(text, str) and text.strip():
-                    thoughts.append(text.strip())
-        return thoughts
+    def _extract_thoughts(response: LLMResponse) -> list[str]:
+        """レスポンス内に思考テキストが含まれていれば抽出します。"""
+        return [t.strip() for t in response.thoughts if t.strip()]
 
     @staticmethod
     def _emit_turn_cancelled_log(on_log_append: Callable | None) -> str:
@@ -200,7 +184,7 @@ class ChatAgent:
     def _execute_agent_loop(
         self,
         max_iter: int,
-        turn_contents: list[types.Content],
+        turn_contents: list[ChatMessage],
         turn_thoughts: list[str],
         on_log_append: Callable | None,
         tool_executor: Callable | None,
@@ -228,8 +212,8 @@ class ChatAgent:
             config = self._build_generation_config()
 
             try:
-                response = self.client.generate_content(
-                    contents=request_contents,
+                response = self.client.generate(
+                    messages=request_contents,
                     config=config,
                     on_retry_warning=on_retry_warn,
                     usage_source="chat",
@@ -266,13 +250,18 @@ class ChatAgent:
                         AgentLogCategory.THOUGHT,
                     )
 
-            if response.function_calls:
-                turn_contents.append(response.candidates[0].content)
-                calls = list(response.function_calls)
+            if response.tool_calls:
+                assistant_msg = response.assistant_message or ChatMessage.assistant(
+                    text=response.text,
+                    tool_calls=response.tool_calls,
+                    thoughts=response.thoughts,
+                )
+                turn_contents.append(assistant_msg)
+                calls = list(response.tool_calls)
 
-                for idx, function_call in enumerate(calls):
-                    func_name = function_call.name
-                    func_args = function_call.args or {}
+                for idx, tool_call in enumerate(calls):
+                    func_name = tool_call.name
+                    func_args = dict(tool_call.arguments)
 
                     try:
                         if cancel_event is not None and cancel_event.is_set():
@@ -304,28 +293,18 @@ class ChatAgent:
                     except AgentExecutionAborted as abort_err:
                         abort_reason = str(abort_err)
                         turn_contents.append(
-                            types.Content(
-                                role="user",
-                                parts=[
-                                    types.Part.from_function_response(
-                                        name=func_name,
-                                        response={"result": f"[ABORTED] {abort_reason}"},
-                                    )
-                                ],
+                            ChatMessage.tool_result(
+                                name=func_name,
+                                result=f"[ABORTED] {abort_reason}",
+                                call_id=tool_call.id,
                             )
                         )
                         for remaining_call in calls[idx + 1 :]:
                             turn_contents.append(
-                                types.Content(
-                                    role="user",
-                                    parts=[
-                                        types.Part.from_function_response(
-                                            name=remaining_call.name,
-                                            response={
-                                                "result": "[ABORTED] 作業が強制中止されたためスキップされました。"
-                                            },
-                                        )
-                                    ],
+                                ChatMessage.tool_result(
+                                    name=remaining_call.name,
+                                    result="[ABORTED] 作業が強制中止されたためスキップされました。",
+                                    call_id=remaining_call.id,
                                 )
                             )
                         abort_text = (
@@ -340,30 +319,20 @@ class ChatAgent:
                         return True, abort_text, executed_calls, True
 
                     turn_contents.append(
-                        types.Content(
-                            role="user",
-                            parts=[
-                                types.Part.from_function_response(
-                                    name=func_name,
-                                    response={"result": tool_result},
-                                )
-                            ],
+                        ChatMessage.tool_result(
+                            name=func_name,
+                            result=tool_result,
+                            call_id=tool_call.id,
                         )
                     )
 
                     if cancel_event is not None and cancel_event.is_set():
                         for remaining_call in calls[idx + 1 :]:
                             turn_contents.append(
-                                types.Content(
-                                    role="user",
-                                    parts=[
-                                        types.Part.from_function_response(
-                                            name=remaining_call.name,
-                                            response={
-                                                "result": "[ABORTED] 作業が強制中止されたためスキップされました。"
-                                            },
-                                        )
-                                    ],
+                                ChatMessage.tool_result(
+                                    name=remaining_call.name,
+                                    result="[ABORTED] 作業が強制中止されたためスキップされました。",
+                                    call_id=remaining_call.id,
                                 )
                             )
                         abort_text = self._emit_turn_cancelled_log(on_log_append)
@@ -405,11 +374,8 @@ class ChatAgent:
             AgentLogCategory.USER,
         )
 
-        user_content = types.Content(
-            role="user",
-            parts=[types.Part.from_text(text=prompt)],
-        )
-        turn_contents: list[types.Content] = [user_content]
+        user_content = ChatMessage.user(prompt)
+        turn_contents: list[ChatMessage] = [user_content]
         turn_thoughts: list[str] = []
         total_tool_calls = 0
         aborted = False
@@ -491,12 +457,7 @@ class ChatAgent:
                         aborted = True
                         break
 
-            turn_contents.append(
-                types.Content(
-                    role="model",
-                    parts=[types.Part.from_text(text=response_text)],
-                )
-            )
+            turn_contents.append(ChatMessage.assistant(response_text))
             turn = ChatTurn(
                 turn_id=self.session.history.next_turn_id(),
                 user_prompt=prompt,

@@ -1,10 +1,10 @@
 from dataclasses import fields
-from unittest.mock import MagicMock, patch
-from google.genai import types
+from unittest.mock import patch
 
 from gemio.core.agent import ChatAgent
-from gemio.core.client import GenAIClient
+from gemio.core.llm_types import LLMResponse, ToolCall
 from gemio.core.prompts import SystemPromptComposer
+from tests.helpers.fake_client import FakeLLMClient
 from gemio.core.skills import (
     SkillLoader,
     SkillManager,
@@ -163,70 +163,63 @@ def test_dynamic_toolset_provider_and_skill_mid_loop_activation(tmp_path):
     assert "project_write" in unavail_msg and "request_tools" in unavail_msg
 
     # 3. ChatAgent ループ内でのオンデマンド有効化と実行
-    with patch("google.genai.Client") as mock_client_cls:
-        mock_sdk = MagicMock()
-        mock_client_cls.return_value = mock_sdk
-
-        # Step 1: AIが activate_skill('code-writer-guide') と request_tools(toolsets=['project_write']) を呼ぶ
-        fc_skill = MagicMock()
-        fc_skill.name = "activate_skill"
-        fc_skill.args = {"skill_name": "code-writer-guide"}
-
-        fc_req = MagicMock()
-        fc_req.name = "request_tools"
-        fc_req.args = {"toolsets": ["project_write"]}
-
-        c1 = MagicMock(
-            content=types.Content(
-                role="model",
-                parts=[
-                    types.Part.from_function_call(name="activate_skill", args=fc_skill.args),
-                    types.Part.from_function_call(name="request_tools", args=fc_req.args),
-                ],
-            )
-        )
-
-        # Step 2: 有効化された write_file を呼んで実際にファイルを作成する
-        fc_write = MagicMock()
-        fc_write.name = "write_file"
-        fc_write.args = {"file_path": "hello.py", "content": "# Header\nprint('ok')\n"}
-        c2 = MagicMock(
-            content=types.Content(
-                role="model",
-                parts=[types.Part.from_function_call(name="write_file", args=fc_write.args)],
-            )
-        )
-
-        # Step 3: 最終テキスト応答
-        mock_sdk.models.generate_content.side_effect = [
-            MagicMock(function_calls=[fc_skill, fc_req], candidates=[c1]),
-            MagicMock(function_calls=[fc_write], candidates=[c2]),
-            MagicMock(function_calls=None, text="規約に沿って hello.py を作成しました。"),
+    client = FakeLLMClient(
+        responses=[
+            # Step 1: AIが activate_skill('code-writer-guide') と request_tools(toolsets=['project_write']) を呼ぶ
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="activate_skill",
+                        arguments={"skill_name": "code-writer-guide"},
+                    ),
+                    ToolCall(
+                        name="request_tools",
+                        arguments={"toolsets": ["project_write"]},
+                    ),
+                ]
+            ),
+            # Step 2: 有効化された write_file を呼んで実際にファイルを作成する
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="write_file",
+                        arguments={
+                            "file_path": "hello.py",
+                            "content": "# Header\nprint('ok')\n",
+                        },
+                    )
+                ]
+            ),
+            # Step 3: 最終テキスト応答
+            LLMResponse(text="規約に沿って hello.py を作成しました。"),
         ]
+    )
 
-        agent = ChatAgent(
-            client=GenAIClient(),
-            tool_provider=provider,
-            prompt_composer=composer,
-        )
-        result = agent.process_prompt("規約に沿って hello.py を作って", on_log_append=lambda _: None)
+    agent = ChatAgent(
+        client=client,
+        tool_provider=provider,
+        prompt_composer=composer,
+    )
+    result = agent.process_prompt("規約に沿って hello.py を作って", on_log_append=lambda _: None)
 
-        assert result.response_text == "規約に沿って hello.py を作成しました。"
-        assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "# Header\nprint('ok')\n"
+    assert result.response_text == "規約に沿って hello.py を作成しました。"
+    assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "# Header\nprint('ok')\n"
 
-        api_calls = mock_sdk.models.generate_content.call_args_list
-        # 1回目のリクエストではスキル本文はまだ無く、write_file も未登録
-        cfg_step1 = api_calls[0].kwargs["config"]
-        assert "【利用可能なSkills" in cfg_step1["system_instruction"]
-        assert "【有効化中のSkills" not in cfg_step1["system_instruction"]
-        assert "write_file" not in [f.__name__ for f in cfg_step1["tools"]]
+    assert len(client.generate_calls) == 3
+    # 1回目のリクエストではスキル本文はまだ無く、write_file も未登録
+    cfg_step1 = client.generate_calls[0].config
+    assert cfg_step1 is not None
+    assert "【利用可能なSkills" in cfg_step1.system_instruction
+    assert "【有効化中のSkills" not in cfg_step1.system_instruction
+    assert "write_file" not in [f.__name__ for f in cfg_step1.tools]
 
-        # 2回目のリクエストではスキル本文・recommended_toolsets(read_file)・要求した write_file が全て有効！
-        cfg_step2 = api_calls[1].kwargs["config"]
-        step2_tool_names = [f.__name__ for f in cfg_step2["tools"]]
-        assert "write_file" in step2_tool_names
-        assert "read_file" in step2_tool_names  # スキルの recommended_toolsets 連動
-        assert "ファイルの先頭には必ず `# Header`" in cfg_step2["system_instruction"]
+    # 2回目のリクエストではスキル本文・recommended_toolsets(read_file)・要求した write_file が全て有効！
+    cfg_step2 = client.generate_calls[1].config
+    assert cfg_step2 is not None
+    step2_tool_names = [f.__name__ for f in cfg_step2.tools]
+    assert "write_file" in step2_tool_names
+    assert "read_file" in step2_tool_names  # スキルの recommended_toolsets 連動
+    assert "ファイルの先頭には必ず `# Header`" in cfg_step2.system_instruction
 
     # リセット後は初期の軽量状態に戻ること
     mgr.clear_active()

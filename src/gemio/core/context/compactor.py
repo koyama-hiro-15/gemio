@@ -8,10 +8,9 @@
 from dataclasses import dataclass
 from typing import Callable
 
-from google.genai import types
-
-from gemio.core.client import GenAIClient
 from gemio.core.context.history import ChatHistory, ChatTurn
+from gemio.core.llm_client import LLMClient
+from gemio.core.llm_types import ChatMessage, GenerationConfig
 
 MAX_TURN_TEXT_FOR_COMPACTION = 4_000
 
@@ -53,15 +52,15 @@ class CompactionResult:
 
 class ContextCompactor:
     """
-    GenAIClient を用いて ChatHistory の古い対話ターン群を構造化要約へ圧縮するクラス。
+    LLMClient を用いて ChatHistory の古い対話ターン群を構造化要約へ圧縮するクラス。
     """
 
     def __init__(
         self,
-        client: GenAIClient,
+        client: LLMClient,
         compaction_instruction: str = DEFAULT_COMPACTION_INSTRUCTION,
     ) -> None:
-        self.client: GenAIClient = client
+        self.client: LLMClient = client
         self.compaction_instruction: str = (
             compaction_instruction or DEFAULT_COMPACTION_INSTRUCTION
         )
@@ -128,26 +127,22 @@ class ContextCompactor:
             turns_to_summarize,
         )
 
-        request_contents = [
-            types.Content(
-                role="user",
-                parts=[types.Part.from_text(text=prompt_text)],
-            )
-        ]
-        config = {
-            "system_instruction": self.compaction_instruction,
-            "temperature": 0.0,
-            "response_mime_type": "text/plain",
-        }
+        request_messages = [ChatMessage.user(prompt_text)]
+        config = GenerationConfig(
+            system_instruction=self.compaction_instruction,
+            temperature=0.0,
+            response_mime_type="text/plain",
+            include_thoughts=False,
+        )
 
-        response = self.client.generate_content(
-            contents=request_contents,
+        response = self.client.generate(
+            messages=request_messages,
             config=config,
             model=model,
             on_retry_warning=on_retry_warning,
             usage_source="compaction",
         )
-        new_summary = (getattr(response, "text", "") or "").strip()
+        new_summary = (response.text or "").strip()
         if not new_summary:
             return CompactionResult(
                 compacted=False,

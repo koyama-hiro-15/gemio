@@ -37,91 +37,75 @@ async def test_production_approval_ask_user_and_iteration_limit_modals(tmp_path)
     デフォルト結線された ApprovalModal, AskUserModal, IterationLimitModal が
     ワーカースレッドからの呼び出しに対して 80x24 画面上で正確に往復動作すること
     """
+    from gemio.core.llm_types import LLMResponse, ToolCall
+    from tests.helpers.fake_client import FakeLLMClient
+
     # max_iterations=1 に設定し、ツール2回連続時に IterationLimitModal が開くことも合わせて検証
+    factory = FakeLLMClient.make_factory(
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="ask_user",
+                        arguments={
+                            "question": "どちらのファイル名にしますか？",
+                            "options": ["alpha.txt", "beta.txt"],
+                            "context": "**出力先** の確認",
+                        },
+                    )
+                ]
+            ),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="write_file",
+                        arguments={"file_path": "beta.txt", "content": "beta content"},
+                    )
+                ]
+            ),
+            LLMResponse(text="作成完了しました。"),
+        ]
+    )
     cfg = AppConfig(project_path=tmp_path, max_iterations=1)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
-        assert ctrl.ai_client is not None
+    ctrl = GemioController(cfg, client_factory=factory)
 
-        # Step 1: ask_user ツール呼び出し -> Step 2 (上限到達確認で継続) -> write_file 呼び出し -> 最終回答
-        fc_ask = types.Content(
-            role="model",
-            parts=[
-                types.Part.from_function_call(
-                    name="ask_user",
-                    args={
-                        "question": "どちらのファイル名にしますか？",
-                        "options": ["alpha.txt", "beta.txt"],
-                        "context": "**出力先** の確認",
-                    },
-                )
-            ],
-        )
-        r_ask = MagicMock(
-            candidates=[MagicMock(content=fc_ask)],
-            function_calls=[fc_ask.parts[0].function_call],
-            text="",
-        )
+    app = GemioApp(ctrl)
+    async with app.run_test(size=(80, 24)) as pilot:
+        app.composer.editor.insert("ファイルを作って")
+        await pilot.press("ctrl+j")
 
-        fc_write = types.Content(
-            role="model",
-            parts=[
-                types.Part.from_function_call(
-                    name="write_file",
-                    args={"file_path": "beta.txt", "content": "beta content"},
-                )
-            ],
-        )
-        r_write = MagicMock(
-            candidates=[MagicMock(content=fc_write)],
-            function_calls=[fc_write.parts[0].function_call],
-            text="",
-        )
+        # 1. AskUserModal が開く -> 数字キー '2' で "beta.txt" を即選択
+        for _ in range(40):
+            await pilot.pause(0.02)
+            if isinstance(app.screen, AskUserModal):
+                break
+        assert isinstance(app.screen, AskUserModal)
+        await pilot.press("2")
 
-        r_done = MagicMock(candidates=[], function_calls=None, text="作成完了しました。")
+        # 2. max_iterations=1 に達し IterationLimitModal が開く -> Enter で追加継続
+        for _ in range(40):
+            await pilot.pause(0.02)
+            if isinstance(app.screen, IterationLimitModal):
+                break
+        assert isinstance(app.screen, IterationLimitModal)
+        await pilot.press("enter")
 
-        with patch.object(
-            ctrl.ai_client,
-            "generate_content",
-            side_effect=[r_ask, r_write, r_done],
-        ):
-            app = GemioApp(ctrl)
-            async with app.run_test(size=(80, 24)) as pilot:
-                app.composer.editor.insert("ファイルを作って")
-                await pilot.press("ctrl+j")
+        # 3. ApprovalModal が開く -> 'y' で承認
+        for _ in range(40):
+            await pilot.pause(0.02)
+            if isinstance(app.screen, ApprovalModal):
+                break
+        assert isinstance(app.screen, ApprovalModal)
+        await pilot.press("y")
 
-                # 1. AskUserModal が開く -> 数字キー '2' で "beta.txt" を即選択
-                for _ in range(40):
-                    await pilot.pause(0.02)
-                    if isinstance(app.screen, AskUserModal):
-                        break
-                assert isinstance(app.screen, AskUserModal)
-                await pilot.press("2")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
 
-                # 2. max_iterations=1 に達し IterationLimitModal が開く -> Enter で追加継続
-                for _ in range(40):
-                    await pilot.pause(0.02)
-                    if isinstance(app.screen, IterationLimitModal):
-                        break
-                assert isinstance(app.screen, IterationLimitModal)
-                await pilot.press("enter")
-
-                # 3. ApprovalModal が開く -> 'y' で承認
-                for _ in range(40):
-                    await pilot.pause(0.02)
-                    if isinstance(app.screen, ApprovalModal):
-                        break
-                assert isinstance(app.screen, ApprovalModal)
-                await pilot.press("y")
-
-                await app.workers.wait_for_complete()
-                await pilot.pause()
-
-                assert (tmp_path / "beta.txt").read_text(encoding="utf-8") == "beta content"
-                last_turn = ctrl.chat_session.history.last_turn
-                assert last_turn is not None
-                assert last_turn.aborted is False
-                assert last_turn.assistant_response == "作成完了しました。"
+        assert (tmp_path / "beta.txt").read_text(encoding="utf-8") == "beta content"
+        last_turn = ctrl.chat_session.history.last_turn
+        assert last_turn is not None
+        assert last_turn.aborted is False
+        assert last_turn.assistant_response == "作成完了しました。"
 
 
 async def test_ask_user_custom_input_and_approval_kill_exit_code(tmp_path):
@@ -129,74 +113,61 @@ async def test_ask_user_custom_input_and_approval_kill_exit_code(tmp_path):
     1. AskUserModal で '0' (その他) を押して自由記述を送信できること
     2. ApprovalModal で 'k' (Kill) を押すと終了コード 1 でクリーン終了すること
     """
+    from gemio.core.llm_types import LLMResponse, ToolCall
+    from tests.helpers.fake_client import FakeLLMClient
+
+    factory = FakeLLMClient.make_factory(
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="ask_user",
+                        arguments={"question": "方針は？", "options": ["案A"]},
+                    )
+                ]
+            ),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="write_file",
+                        arguments={"file_path": "kill_test.txt", "content": "x"},
+                    )
+                ]
+            ),
+        ]
+    )
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
-        assert ctrl.ai_client is not None
+    ctrl = GemioController(cfg, client_factory=factory)
 
-        fc_ask = types.Content(
-            role="model",
-            parts=[
-                types.Part.from_function_call(
-                    name="ask_user",
-                    args={"question": "方針は？", "options": ["案A"]},
-                )
-            ],
-        )
-        r_ask = MagicMock(
-            candidates=[MagicMock(content=fc_ask)],
-            function_calls=[fc_ask.parts[0].function_call],
-            text="",
-        )
-        fc_write = types.Content(
-            role="model",
-            parts=[
-                types.Part.from_function_call(
-                    name="write_file",
-                    args={"file_path": "kill_test.txt", "content": "x"},
-                )
-            ],
-        )
-        r_write = MagicMock(
-            candidates=[MagicMock(content=fc_write)],
-            function_calls=[fc_write.parts[0].function_call],
-            text="",
-        )
+    app = GemioApp(ctrl)
+    async with app.run_test(size=(80, 24)) as pilot:
+        app.composer.editor.insert("開始")
+        await pilot.press("ctrl+j")
 
-        with patch.object(
-            ctrl.ai_client,
-            "generate_content",
-            side_effect=[r_ask, r_write],
-        ):
-            app = GemioApp(ctrl)
-            async with app.run_test(size=(80, 24)) as pilot:
-                app.composer.editor.insert("開始")
-                await pilot.press("ctrl+j")
+        for _ in range(40):
+            await pilot.pause(0.02)
+            if isinstance(app.screen, AskUserModal):
+                break
+        assert isinstance(app.screen, AskUserModal)
 
-                for _ in range(40):
-                    await pilot.pause(0.02)
-                    if isinstance(app.screen, AskUserModal):
-                        break
-                assert isinstance(app.screen, AskUserModal)
+        # '0' で自由記述欄へ移動しテキストを送信
+        await pilot.press("0")
+        await pilot.pause()
+        custom_in = app.screen.query_one("#ask-custom-input", Input)
+        custom_in.value = "カスタム方針Z"
+        await pilot.press("enter")
 
-                # '0' で自由記述欄へ移動しテキストを送信
-                await pilot.press("0")
-                await pilot.pause()
-                custom_in = app.screen.query_one("#ask-custom-input", Input)
-                custom_in.value = "カスタム方針Z"
-                await pilot.press("enter")
+        # 次の write_file で ApprovalModal が開く -> 'k' で緊急終了
+        for _ in range(40):
+            await pilot.pause(0.02)
+            if isinstance(app.screen, ApprovalModal):
+                break
+        assert isinstance(app.screen, ApprovalModal)
+        await pilot.press("k")
+        await pilot.pause(0.05)
 
-                # 次の write_file で ApprovalModal が開く -> 'k' で緊急終了
-                for _ in range(40):
-                    await pilot.pause(0.02)
-                    if isinstance(app.screen, ApprovalModal):
-                        break
-                assert isinstance(app.screen, ApprovalModal)
-                await pilot.press("k")
-                await pilot.pause(0.05)
-
-            assert app.return_code == 1
-            assert not (tmp_path / "kill_test.txt").exists()
+    assert app.return_code == 1
+    assert not (tmp_path / "kill_test.txt").exists()
 
 
 async def test_startup_onboarding_chain_api_key_trust_and_sandbox_danger_alert(tmp_path):
@@ -684,105 +655,98 @@ async def test_tui_onboarding_tofu_secret_quota_and_tools_modal_workflow(tmp_pat
         encoding="utf-8",
     )
 
+    from gemio.core.llm_types import LLMResponse, ToolCall
+    from tests.helpers.fake_client import FakeLLMClient
+
+    factory = FakeLLMClient.make_factory(
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(name="web_ext_query", arguments={"query": "first q"})
+                ]
+            ),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(name="web_ext_query", arguments={"query": "second q"})
+                ]
+            ),
+            LLMResponse(text="調査を完了しました。"),
+        ]
+    )
     cfg = AppConfig(project_path=proj_dir, requested_trust=False)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg, user_home_dir=fake_home)
-        assert ctrl.ai_client is not None
+    ctrl = GemioController(cfg, user_home_dir=fake_home, client_factory=factory)
 
-        fc1 = types.Content(
-            role="model",
-            parts=[
-                types.Part.from_function_call(
-                    name="web_ext_query",
-                    args={"query": "first q"},
-                )
-            ],
+    app = GemioApp(ctrl)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        # 1. 起動オンボーディングで ProjectToolsTrustModal が開く -> 信頼して読み込む
+        assert isinstance(app.screen, ProjectToolsTrustModal)
+        await pilot.click("#btn-trust")
+        await pilot.pause()
+        assert not ctrl.has_pending_project_tools
+        assert ctrl.tool_registry.get_toolset("ext_tavily") is not None
+
+        # 2. プロンプト送信 -> SecretInputModal -> ApprovalModal -> ToolQuotaModal -> ApprovalModal -> 完了
+        app.composer.editor.insert("調査して")
+        await pilot.press("ctrl+j")
+
+        for _ in range(40):
+            await pilot.pause(0.02)
+            if isinstance(app.screen, SecretInputModal):
+                break
+        assert isinstance(app.screen, SecretInputModal)
+        app.screen.query_one("#secret-value-input", Input).value = "DUMMY_TV_KEY"
+        await pilot.press("enter")
+
+        for _ in range(40):
+            await pilot.pause(0.02)
+            if isinstance(app.screen, ApprovalModal):
+                break
+        assert isinstance(app.screen, ApprovalModal)
+        await pilot.press("y")
+
+        for _ in range(40):
+            await pilot.pause(0.02)
+            if isinstance(app.screen, ToolQuotaModal):
+                break
+        assert isinstance(app.screen, ToolQuotaModal)
+        await pilot.press("enter")
+
+        for _ in range(40):
+            await pilot.pause(0.02)
+            if isinstance(app.screen, ApprovalModal):
+                break
+        assert isinstance(app.screen, ApprovalModal)
+        await pilot.press("y")
+
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        last_turn = ctrl.chat_session.history.last_turn
+        assert last_turn is not None
+        assert last_turn.assistant_response == "調査を完了しました。"
+
+        # 3. /tools -> ToolsModal が開き、ON/OFF・キー削除が操作できること
+        app.composer.editor.insert("/tools")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert isinstance(app.screen, ToolsModal)
+        table = app.screen.query_one("#tools-table", DataTable)
+        # ext_tavily 行へ移動して有効/無効を切り替え
+        row_idx = next(
+            i for i, rk in enumerate(table.rows.keys()) if rk.value == "ext_tavily"
         )
-        fc2 = types.Content(
-            role="model",
-            parts=[
-                types.Part.from_function_call(
-                    name="web_ext_query",
-                    args={"query": "second q"},
-                )
-            ],
-        )
-        r1 = MagicMock(candidates=[MagicMock(content=fc1)], function_calls=[fc1.parts[0].function_call], text="")
-        r2 = MagicMock(candidates=[MagicMock(content=fc2)], function_calls=[fc2.parts[0].function_call], text="")
-        r3 = MagicMock(candidates=[], function_calls=None, text="調査を完了しました。")
-
-        with patch.object(ctrl.ai_client, "generate_content", side_effect=[r1, r2, r3]):
-            app = GemioApp(ctrl)
-            async with app.run_test(size=(100, 30)) as pilot:
-                await pilot.pause()
-                # 1. 起動オンボーディングで ProjectToolsTrustModal が開く -> 信頼して読み込む
-                assert isinstance(app.screen, ProjectToolsTrustModal)
-                await pilot.click("#btn-trust")
-                await pilot.pause()
-                assert not ctrl.has_pending_project_tools
-                assert ctrl.tool_registry.get_toolset("ext_tavily") is not None
-
-                # 2. プロンプト送信 -> SecretInputModal -> ApprovalModal -> ToolQuotaModal -> ApprovalModal -> 完了
-                app.composer.editor.insert("調査して")
-                await pilot.press("ctrl+j")
-
-                for _ in range(40):
-                    await pilot.pause(0.02)
-                    if isinstance(app.screen, SecretInputModal):
-                        break
-                assert isinstance(app.screen, SecretInputModal)
-                app.screen.query_one("#secret-value-input", Input).value = "DUMMY_TV_KEY"
-                await pilot.press("enter")
-
-                for _ in range(40):
-                    await pilot.pause(0.02)
-                    if isinstance(app.screen, ApprovalModal):
-                        break
-                assert isinstance(app.screen, ApprovalModal)
-                await pilot.press("y")
-
-                for _ in range(40):
-                    await pilot.pause(0.02)
-                    if isinstance(app.screen, ToolQuotaModal):
-                        break
-                assert isinstance(app.screen, ToolQuotaModal)
-                await pilot.press("enter")
-
-                for _ in range(40):
-                    await pilot.pause(0.02)
-                    if isinstance(app.screen, ApprovalModal):
-                        break
-                assert isinstance(app.screen, ApprovalModal)
-                await pilot.press("y")
-
-                await app.workers.wait_for_complete()
-                await pilot.pause()
-
-                last_turn = ctrl.chat_session.history.last_turn
-                assert last_turn is not None
-                assert last_turn.assistant_response == "調査を完了しました。"
-
-                # 3. /tools -> ToolsModal が開き、ON/OFF・キー削除が操作できること
-                app.composer.editor.insert("/tools")
-                await pilot.press("ctrl+j")
-                await pilot.pause()
-                assert isinstance(app.screen, ToolsModal)
-                table = app.screen.query_one("#tools-table", DataTable)
-                # ext_tavily 行へ移動して有効/無効を切り替え
-                row_idx = next(
-                    i for i, rk in enumerate(table.rows.keys()) if rk.value == "ext_tavily"
-                )
-                table.move_cursor(row=row_idx)
-                await pilot.pause()
-                await pilot.click("#btn-tool-toggle")
-                await pilot.pause()
-                assert ctrl.tool_registry.get_toolset("ext_tavily").enabled is False
-                await pilot.click("#btn-tool-secret-clear")
-                await pilot.pause()
-                assert ctrl.secret_store.has("EXT_TAVILY_KEY") is False
-                await pilot.click("#btn-close")
-                await pilot.pause()
-                assert not isinstance(app.screen, ToolsModal)
+        table.move_cursor(row=row_idx)
+        await pilot.pause()
+        await pilot.click("#btn-tool-toggle")
+        await pilot.pause()
+        assert ctrl.tool_registry.get_toolset("ext_tavily").enabled is False
+        await pilot.click("#btn-tool-secret-clear")
+        await pilot.pause()
+        assert ctrl.secret_store.has("EXT_TAVILY_KEY") is False
+        await pilot.click("#btn-close")
+        await pilot.pause()
+        assert not isinstance(app.screen, ToolsModal)
 
 
 async def test_materials_modal_multiline_paste_undo_and_redo_without_crash(tmp_path):

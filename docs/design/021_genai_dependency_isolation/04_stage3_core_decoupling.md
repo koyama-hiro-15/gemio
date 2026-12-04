@@ -2,7 +2,7 @@
 
 **作成日:** 2026年12月03日  
 **最終更新日:** 2026年12月03日  
-**ステータス:** 設計完了（実装準備中）  
+**ステータス:** 実装完了（現行）  
 **対象システム:** `src/gemio/core/context/{history,compactor,session}.py`, `src/gemio/core/agent.py`, `tests/test_core_{context,agent_chat,skills_and_dynamic_tools}.py`, および `tests/test_{app_controller_and_commands,tui_app,tui_modals}.py` の連動箇所  
 
 ### 【要約】
@@ -101,7 +101,7 @@ Stage 1〜2 で構築した中立抽象層（`llm_types`, `LLMClient`, `GenAICli
     )
     ```
   * `ThinkingConfig` と `AutomaticFunctionCallingConfig` の SDK 固有構築は Stage 1 で `GenAIClient._to_genai_config()` へ集約済み。
-* **`ChatAgent._extract_thoughts(response: LLMResponse | Any) -> list[str]`**:
+* **`ChatAgent._extract_thoughts(response: LLMResponse) -> list[str]`**:
   * `response.thoughts` から空白でない思考テキストを抽出する形へ簡素化（SDK レスポンスからの思考抽出は `GenAIClient._from_genai_response()` へ移管済み）。
 * **`ChatAgent._execute_agent_loop(...)`**:
   * `turn_contents: list[ChatMessage]`
@@ -152,3 +152,5 @@ Stage 3 で `ChatTurn.contents` が `list[ChatMessage]` になり、`ChatAgent` 
 | 日付 | 更新者 | ステータス | 変更内容の要約 |
 | :--- | :--- | :--- | :--- |
 | 2026-12-03 | AI Agent | 設計完了（実装準備中） | 初版作成。`core/context/{history,compactor,session}.py`・`core/agent.py` の中立型移行、Core テスト3本の非依存化、および App/TUI テスト連動箇所の同期移行計画を策定。 |
+| 2026-12-03 | AI Agent | 実装完了（現行） | Core層4ファイルの脱 `google.genai` 移行、Coreテスト3本の非依存化、App/TUIテスト連動箇所の同期移行、および全153件のテストPASSを確認。 |
+| 2026-12-03 | AI Agent | 実装完了（現行） | `ChatAgent._extract_thoughts()` の引数を `response: LLMResponse` に厳格化し `response.thoughts` 直接参照へ整理。 |

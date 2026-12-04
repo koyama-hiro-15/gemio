@@ -6,14 +6,13 @@ ChatHistory（ターン単位の対話履歴）と MaterialStore（作業前提�
 履歴本体を肥大化させない前提資料の先頭インジェクションを提供します。
 """
 
-from typing import Callable
+from typing import Callable, Sequence
 
-from google.genai import types
-
-from gemio.core.client import GenAIClient, TokenUsageTracker
 from gemio.core.context.compactor import CompactionResult, ContextCompactor
 from gemio.core.context.history import ChatHistory, ChatTurn
 from gemio.core.context.materials import MaterialStore
+from gemio.core.llm_client import LLMClient, TokenUsageTracker
+from gemio.core.llm_types import ChatMessage
 
 
 class ChatSession:
@@ -35,7 +34,7 @@ class ChatSession:
 
     def compact(
         self,
-        client: GenAIClient,
+        client: LLMClient,
         keep_recent_turns: int = 2,
         model: str | None = None,
         on_retry_warning: Callable[[str], None] | None = None,
@@ -81,11 +80,11 @@ class ChatSession:
 
     def build_request_contents(
         self,
-        pending_contents: list[types.Content] | None = None,
-    ) -> list[types.Content]:
+        pending_contents: Sequence[ChatMessage] | None = None,
+    ) -> list[ChatMessage]:
         """
-        AIモデルへのAPIリクエスト送信用の contents リスト（スナップショット）を構築します。
-        作業前提資料が存在する場合、末尾から直近のテキスト形式ユーザー指示の先頭へ資料ブロックを合成します。
+        AIモデルへのAPIリクエスト送信用の ChatMessage リスト（スナップショット）を構築します。
+        作業前提資料が存在する場合、末尾から直近のユーザー指示メッセージの先頭へ資料ブロックを合成します。
         対話履歴本体（self.history）および pending_contents の元データは変更せずクリーンに保ちます。
         """
         contents = self.history.to_contents()
@@ -100,18 +99,13 @@ class ChatSession:
             return contents
 
         for i in range(len(contents) - 1, -1, -1):
-            content = contents[i]
-            if content.role == "user" and content.parts:
-                first_part = content.parts[0]
-                if hasattr(first_part, "text") and first_part.text is not None:
-                    composed_text = (
-                        f"{formatted_materials}\n\n【ユーザーの指示】\n{first_part.text}"
-                    )
-                    contents[i] = types.Content(
-                        role="user",
-                        parts=[types.Part.from_text(text=composed_text)],
-                    )
-                    break
+            msg = contents[i]
+            if msg.role == "user":
+                composed_text = (
+                    f"{formatted_materials}\n\n【ユーザーの指示】\n{msg.text}"
+                )
+                contents[i] = msg.with_text(composed_text)
+                break
 
         return contents
 

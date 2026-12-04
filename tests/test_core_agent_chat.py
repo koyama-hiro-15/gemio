@@ -1,31 +1,12 @@
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
-from google.genai import types
-
 from gemio.core.agent import ChatAgent
-from gemio.core.client import GenAIClient
 from gemio.core.context import ChatSession
+from gemio.core.llm_types import LLMResponse, TokenUsage, ToolCall
 from gemio.core.models import AgentLogCategory
+from gemio.core.prompts import SystemPromptComposer
+from gemio.core.tools import StaticToolProvider, ToolRegistry
 from gemio.core.tools import agent_tools as core_tools
 from gemio.project.base import Project
-
-
-def _make_usage(
-    prompt: int = 0,
-    candidates: int = 0,
-    thoughts: int = 0,
-    cached: int = 0,
-    tool_use: int = 0,
-    total: int = 0,
-) -> SimpleNamespace:
-    return SimpleNamespace(
-        prompt_token_count=prompt,
-        candidates_token_count=candidates,
-        thoughts_token_count=thoughts,
-        cached_content_token_count=cached,
-        tool_use_prompt_token_count=tool_use,
-        total_token_count=total,
-    )
+from tests.helpers.fake_client import FakeLLMClient
 
 
 def test_chat_agent_separation_and_prompt_snapshot_and_log_categories():
@@ -33,67 +14,63 @@ def test_chat_agent_separation_and_prompt_snapshot_and_log_categories():
     ChatAgent から検索機能が分離され、MaterialStore 操作ツールもAIへ公開されていないこと、
     および明示的な AgentLogCategory 通知と ChatTurnResult の返却が正しく動作すること
     """
-    with patch("google.genai.Client") as mock_client_cls:
-        mock_sdk = MagicMock()
-        mock_client_cls.return_value = mock_sdk
+    def dummy_tool():
+        return 42
 
-        mock_response = MagicMock()
-        mock_response.function_calls = []
-        mock_response.text = "通常の応答です。"
-        mock_sdk.models.generate_content.return_value = mock_response
+    started = False
+    ended = False
 
-        def dummy_tool():
-            return 42
+    def on_start():
+        nonlocal started
+        started = True
 
-        started = False
-        ended = False
+    def on_end():
+        nonlocal ended
+        ended = True
 
-        def on_start():
-            nonlocal started
-            started = True
+    client = FakeLLMClient(
+        model_name="gemini-flash-latest",
+        responses=[LLMResponse(text="通常の応答です。")],
+    )
+    session = ChatSession()
+    agent = ChatAgent(
+        client=client,
+        tools=[dummy_tool] + core_tools,
+        session=session,
+        on_prompt_start=on_start,
+        on_prompt_end=on_end,
+    )
 
-        def on_end():
-            nonlocal ended
-            ended = True
+    # 検索関連メソッドが存在せず、ツール群にも MaterialStore 操作ツールが含まれないこと
+    assert not hasattr(agent, "process_search_prompt")
+    assert not hasattr(agent, "search_history")
+    tool_names = {t.__name__ for t in agent.tools}
+    assert not any("material" in name.lower() for name in tool_names)
 
-        client = GenAIClient(model_name="gemini-flash-latest")
-        session = ChatSession()
-        agent = ChatAgent(
-            client=client,
-            tools=[dummy_tool] + core_tools,
-            session=session,
-            on_prompt_start=on_start,
-            on_prompt_end=on_end,
-        )
+    categorized_logs: list[tuple[str, str | None]] = []
 
-        # 検索関連メソッドが存在せず、ツール群にも MaterialStore 操作ツールが含まれないこと
-        assert not hasattr(agent, "process_search_prompt")
-        assert not hasattr(agent, "search_history")
-        tool_names = {t.__name__ for t in agent.tools}
-        assert not any("material" in name.lower() for name in tool_names)
+    def ui_like_logger(msg: str, category: str | None = None) -> None:
+        categorized_logs.append((msg, category))
 
-        categorized_logs: list[tuple[str, str | None]] = []
+    result = agent.process_prompt("計算して", on_log_append=ui_like_logger)
 
-        def ui_like_logger(msg: str, category: str | None = None) -> None:
-            categorized_logs.append((msg, category))
+    assert started is True and ended is True
+    assert result.response_text == "通常の応答です。"
+    assert result.aborted is False
+    assert result.turn.user_prompt == "計算して"
+    assert result.turn.assistant_response == "通常の応答です。"
 
-        result = agent.process_prompt("計算して", on_log_append=ui_like_logger)
+    assert [cat for _, cat in categorized_logs] == [
+        AgentLogCategory.USER,
+        AgentLogCategory.ASSISTANT,
+    ]
 
-        assert started is True and ended is True
-        assert result.response_text == "通常の応答です。"
-        assert result.aborted is False
-        assert result.turn.user_prompt == "計算して"
-        assert result.turn.assistant_response == "通常の応答です。"
-
-        assert [cat for _, cat in categorized_logs] == [
-            AgentLogCategory.USER,
-            AgentLogCategory.ASSISTANT,
-        ]
-
-        call_kwargs = mock_sdk.models.generate_content.call_args.kwargs
-        assert call_kwargs["config"]["tools"] == [dummy_tool] + core_tools
-        assert session.history.turn_count == 1
-        assert session.history.message_count == 2
+    assert len(client.generate_calls) == 1
+    sent_cfg = client.generate_calls[0].config
+    assert sent_cfg is not None
+    assert list(sent_cfg.tools) == [dummy_tool] + core_tools
+    assert session.history.turn_count == 1
+    assert session.history.message_count == 2
 
 
 def test_format_tool_call_log_and_unknown_tool_graceful_handling():
@@ -112,103 +89,96 @@ def test_format_tool_call_log_and_unknown_tool_graceful_handling():
     assert "7件:" in log_str
     assert len(log_str) < 350
 
-    with patch("google.genai.Client") as mock_client_cls:
-        mock_sdk = MagicMock()
-        mock_client_cls.return_value = mock_sdk
-
-        bad_fc = MagicMock()
-        bad_fc.name = "non_existent_tool"
-        bad_fc.args = {}
-        cand1 = MagicMock()
-        cand1.content = types.Content(
-            role="model",
-            parts=[types.Part.from_function_call(name="non_existent_tool", args={})],
-        )
-        resp1 = MagicMock(function_calls=[bad_fc], candidates=[cand1])
-        resp2 = MagicMock(function_calls=None, text="利用可能なツールを確認して回答します。")
-        mock_sdk.models.generate_content.side_effect = [resp1, resp2]
-
-        agent = ChatAgent(client=GenAIClient(), tools=[])
-        res = agent.process_prompt("テスト", on_log_append=lambda _: None)
-        assert res.response_text == "利用可能なツールを確認して回答します。"
-        func_resp = res.turn.contents[2].parts[0].function_response.response["result"]
-        assert "[ERROR]" in func_resp and "non_existent_tool" in func_resp
+    client = FakeLLMClient(
+        responses=[
+            LLMResponse(tool_calls=[ToolCall(name="non_existent_tool", arguments={})]),
+            LLMResponse(text="利用可能なツールを確認して回答します。"),
+        ]
+    )
+    agent = ChatAgent(client=client, tools=[])
+    res = agent.process_prompt("テスト", on_log_append=lambda _: None)
+    assert res.response_text == "利用可能なツールを確認して回答します。"
+    assert res.turn.contents[2].role == "tool"
+    func_resp = str(res.turn.contents[2].tool_results[0].result)
+    assert "[ERROR]" in func_resp and "non_existent_tool" in func_resp
 
 
 def test_agent_loop_with_ask_user_and_abort_preserves_pair_integrity(tmp_path):
     """
     エージェントループ内での ask_user 正常対話フローと、
-    Abort発生時（複数function_callがあるケースを含む）にペア整合性を保って安全に停止すること
+    Abort発生時（複数tool_callがあるケースを含む）にペア整合性を保って安全に停止すること
     """
-    with patch("google.genai.Client") as mock_client_cls:
-        mock_sdk = MagicMock()
-        mock_client_cls.return_value = mock_sdk
+    # 1. 正常な ask_user -> 最終回答フロー
+    client1 = FakeLLMClient(
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="ask_user",
+                        arguments={
+                            "question": "pytestが見つかりません。どうしますか？",
+                            "options": ["仮想環境を探す", "スキップする"],
+                            "context": "サンドボックス内で pytest が未インストールでした。",
+                        },
+                        id="call_ask_1",
+                    )
+                ]
+            ),
+            LLMResponse(text="ご指示通りテスト実行をスキップして完了とします。"),
+        ]
+    )
 
-        # 1. 正常な ask_user -> 最終回答フロー
-        mock_tool_call = MagicMock()
-        mock_tool_call.name = "ask_user"
-        mock_tool_call.args = {
-            "question": "pytestが見つかりません。どうしますか？",
-            "options": ["仮想環境を探す", "スキップする"],
-            "context": "サンドボックス内で pytest が未インストールでした。",
-        }
-        mock_call_candidate = MagicMock()
-        mock_call_candidate.content = types.Content(
-            role="model",
-            parts=[types.Part.from_function_call(name="ask_user", args=mock_tool_call.args)],
-        )
-        mock_response_1 = MagicMock(function_calls=[mock_tool_call], candidates=[mock_call_candidate])
-        mock_response_2 = MagicMock(
-            function_calls=None,
-            text="ご指示通りテスト実行をスキップして完了とします。",
-        )
-        mock_sdk.models.generate_content.side_effect = [mock_response_1, mock_response_2]
+    proj = Project(str(tmp_path), ask_user_callback=lambda q, opts, ctx: "スキップする")
+    agent = ChatAgent(
+        client=client1,
+        tools=proj.agent_tools(),
+        on_prompt_start=proj.on_prompt_start,
+        on_prompt_end=proj.on_prompt_end,
+    )
+    res1 = agent.process_prompt("テストを実行して", on_log_append=lambda _: None)
 
-        proj = Project(str(tmp_path), ask_user_callback=lambda q, opts, ctx: "スキップする")
-        agent = ChatAgent(
-            client=GenAIClient(),
-            tools=proj.agent_tools(),
-            on_prompt_start=proj.on_prompt_start,
-            on_prompt_end=proj.on_prompt_end,
-        )
-        res1 = agent.process_prompt("テストを実行して", on_log_append=lambda _: None)
+    flat_contents = agent.session.history.to_contents()
+    assert len(flat_contents) == 4
+    assert flat_contents[2].role == "tool"
+    assert flat_contents[2].tool_results[0].name == "ask_user"
+    assert flat_contents[2].tool_results[0].result == "スキップする"
+    assert flat_contents[2].tool_results[0].call_id == "call_ask_1"
+    assert res1.response_text == "ご指示通りテスト実行をスキップして完了とします。"
 
-        flat_contents = agent.session.history.to_contents()
-        assert len(flat_contents) == 4
-        assert flat_contents[2].parts[0].function_response.name == "ask_user"
-        assert flat_contents[2].parts[0].function_response.response == {"result": "スキップする"}
-        assert res1.response_text == "ご指示通りテスト実行をスキップして完了とします。"
+    # 2. 複数ツール呼び出しの1つ目で Abort が発生した場合、後続呼び出しにもスキップ応答が記録され末尾が assistant で閉じられること
+    client_abort = FakeLLMClient(
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="write_file",
+                        arguments={"file_path": "a.py", "content": "1"},
+                        id="c_a",
+                    ),
+                    ToolCall(
+                        name="write_file",
+                        arguments={"file_path": "b.py", "content": "2"},
+                        id="c_b",
+                    ),
+                ]
+            )
+        ]
+    )
+    proj_abort = Project(str(tmp_path), require_approval=True, approval_callback=lambda _: "a")
+    agent_abort = ChatAgent(client=client_abort, tools=proj_abort.agent_tools())
 
-        # 2. 複数ツール呼び出しの1つ目で Abort が発生した場合、後続呼び出しにもスキップ応答が記録され末尾が model で閉じられること
-        call_a = MagicMock()
-        call_a.name = "write_file"
-        call_a.args = {"file_path": "a.py", "content": "1"}
-        call_b = MagicMock()
-        call_b.name = "write_file"
-        call_b.args = {"file_path": "b.py", "content": "2"}
-
-        cand_multi = MagicMock()
-        cand_multi.content = types.Content(
-            role="model",
-            parts=[
-                types.Part.from_function_call(name="write_file", args=call_a.args),
-                types.Part.from_function_call(name="write_file", args=call_b.args),
-            ],
-        )
-        resp_multi = MagicMock(function_calls=[call_a, call_b], candidates=[cand_multi])
-
-        proj_abort = Project(str(tmp_path), require_approval=True, approval_callback=lambda _: "a")
-        agent_abort = ChatAgent(client=GenAIClient(), tools=proj_abort.agent_tools())
-        mock_sdk.models.generate_content.side_effect = [resp_multi]
-
-        res_abort = agent_abort.process_prompt("a.pyとb.pyを作って", on_log_append=lambda _: None)
-        assert res_abort.aborted is True
-        abort_contents = agent_abort.session.history.to_contents()
-        assert len(abort_contents) == 5
-        assert "[ABORTED]" in abort_contents[2].parts[0].function_response.response["result"]
-        assert "[ABORTED]" in abort_contents[3].parts[0].function_response.response["result"]
-        assert abort_contents[4].role == "model"
-        assert "作業の強制中止" in abort_contents[4].parts[0].text
+    res_abort = agent_abort.process_prompt("a.pyとb.pyを作って", on_log_append=lambda _: None)
+    assert res_abort.aborted is True
+    abort_contents = agent_abort.session.history.to_contents()
+    assert len(abort_contents) == 5
+    assert abort_contents[2].role == "tool"
+    assert "[ABORTED]" in str(abort_contents[2].tool_results[0].result)
+    assert abort_contents[2].tool_results[0].call_id == "c_a"
+    assert abort_contents[3].role == "tool"
+    assert "[ABORTED]" in str(abort_contents[3].tool_results[0].result)
+    assert abort_contents[3].tool_results[0].call_id == "c_b"
+    assert abort_contents[4].role == "assistant"
+    assert "作業の強制中止" in abort_contents[4].text
 
 
 def test_agent_iteration_limit_continue_and_abort():
@@ -219,101 +189,77 @@ def test_agent_iteration_limit_continue_and_abort():
     noop_tool = lambda: "ok"
     noop_tool.__name__ = "noop_tool"
 
-    mock_fc = MagicMock()
-    mock_fc.name = "noop_tool"
-    mock_fc.args = {}
-    cand_fc = MagicMock()
-    cand_fc.content = types.Content(
-        role="model",
-        parts=[types.Part.from_function_call(name="noop_tool", args={})],
-    )
-    resp_fc = MagicMock(function_calls=[mock_fc], candidates=[cand_fc])
-    resp_final = MagicMock(function_calls=None, text="追加ループで完了しました。")
+    resp_fc = LLMResponse(tool_calls=[ToolCall(name="noop_tool", arguments={})])
+    resp_final = LLMResponse(text="追加ループで完了しました。")
 
     # 1. 継続 (True, 2)
-    with patch("google.genai.Client") as mock_client_cls:
-        mock_sdk = MagicMock()
-        mock_client_cls.return_value = mock_sdk
-        mock_sdk.models.generate_content.side_effect = [resp_fc, resp_final]
+    client_cont = FakeLLMClient(responses=[resp_fc, resp_final])
+    agent_cont = ChatAgent(
+        client=client_cont,
+        tools=[noop_tool],
+        max_iterations=1,
+        on_iteration_limit=lambda: (True, 2),
+    )
+    res_cont = agent_cont.process_prompt("継続テスト", on_log_append=lambda _: None)
+    assert res_cont.aborted is False
+    assert res_cont.response_text == "追加ループで完了しました。"
 
-        agent_cont = ChatAgent(
-            client=GenAIClient(),
-            tools=[noop_tool],
-            max_iterations=1,
-            on_iteration_limit=lambda: (True, 2),
-        )
-        res_cont = agent_cont.process_prompt("継続テスト", on_log_append=lambda _: None)
-        assert res_cont.aborted is False
-        assert res_cont.response_text == "追加ループで完了しました。"
-
-    # 2. 中断 (False, 0) -> 途中のツール履歴がロールバックされ [user, model(中断)] の2メッセージとなること
-    with patch("google.genai.Client") as mock_client_cls:
-        mock_sdk = MagicMock()
-        mock_client_cls.return_value = mock_sdk
-        mock_sdk.models.generate_content.side_effect = [resp_fc]
-
-        agent_stop = ChatAgent(
-            client=GenAIClient(),
-            tools=[noop_tool],
-            max_iterations=1,
-            on_iteration_limit=lambda: (False, 0),
-        )
-        res_stop = agent_stop.process_prompt("中断テスト", on_log_append=lambda _: None)
-        assert res_stop.aborted is True
-        stop_contents = agent_stop.session.history.to_contents()
-        assert len(stop_contents) == 2
-        assert stop_contents[0].role == "user"
-        assert stop_contents[1].role == "model"
-        assert "今回の処理を中断しました" in stop_contents[1].parts[0].text
+    # 2. 中断 (False, 0) -> 途中のツール履歴がロールバックされ [user, assistant(中断)] の2メッセージとなること
+    client_stop = FakeLLMClient(responses=[resp_fc])
+    agent_stop = ChatAgent(
+        client=client_stop,
+        tools=[noop_tool],
+        max_iterations=1,
+        on_iteration_limit=lambda: (False, 0),
+    )
+    res_stop = agent_stop.process_prompt("中断テスト", on_log_append=lambda _: None)
+    assert res_stop.aborted is True
+    stop_contents = agent_stop.session.history.to_contents()
+    assert len(stop_contents) == 2
+    assert stop_contents[0].role == "user"
+    assert stop_contents[1].role == "assistant"
+    assert "今回の処理を中断しました" in stop_contents[1].text
 
 
 def test_process_prompt_server_error_preserves_executed_tools_and_turn_integrity():
     """
-    ツール実行後にサーバーエラーが継続して中断した場合、
-    実行済みツール結果を保持し、末尾に model の中断メッセージを補完して次回プロンプトも正常継続できること
+    ツール実行後に通信エラーが発生して中断した場合、
+    実行済みツール結果を保持し、末尾に assistant の中断メッセージを補完して次回プロンプトも正常継続できること
     """
-    with patch("google.genai.Client") as mock_client_cls, patch("time.sleep"):
-        mock_sdk = MagicMock()
-        mock_client_cls.return_value = mock_sdk
+    def sample_tool(file_name: str):
+        return f"Created {file_name}"
 
-        def sample_tool(file_name: str):
-            return f"Created {file_name}"
-
-        mock_tool_call = MagicMock()
-        mock_tool_call.name = "sample_tool"
-        mock_tool_call.args = {"file_name": "example.txt"}
-        mock_call_candidate = MagicMock()
-        mock_call_candidate.content = types.Content(
-            role="model",
-            parts=[types.Part.from_function_call(name="sample_tool", args={"file_name": "example.txt"})],
-        )
-        mock_response_1 = MagicMock(function_calls=[mock_tool_call], candidates=[mock_call_candidate])
-
-        mock_sdk.models.generate_content.side_effect = [
-            mock_response_1,
-            Exception("503 Service Unavailable"),
-            Exception("503 Service Unavailable"),
-            Exception("503 Service Unavailable"),
-            Exception("503 Service Unavailable"),
+    client = FakeLLMClient(
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="sample_tool",
+                        arguments={"file_name": "example.txt"},
+                    )
+                ]
+            ),
+            RuntimeError("503 Service Unavailable"),
         ]
+    )
 
-        agent = ChatAgent(client=GenAIClient(), tools=[sample_tool])
-        res_err = agent.process_prompt("example.txt を作成して", on_log_append=lambda _: None)
-        assert res_err.aborted is True
+    agent = ChatAgent(client=client, tools=[sample_tool])
+    res_err = agent.process_prompt("example.txt を作成して", on_log_append=lambda _: None)
+    assert res_err.aborted is True
 
-        flat1 = agent.session.history.to_contents()
-        assert len(flat1) == 4
-        assert flat1[2].parts[0].function_response.response == {"result": "Created example.txt"}
-        assert flat1[3].role == "model"
-        assert "一時中断しました" in flat1[3].parts[0].text
+    flat1 = agent.session.history.to_contents()
+    assert len(flat1) == 4
+    assert flat1[2].role == "tool"
+    assert flat1[2].tool_results[0].result == "Created example.txt"
+    assert flat1[3].role == "assistant"
+    assert "一時中断しました" in flat1[3].text
 
-        # 次ターンで「続けてください」と送信した際にロール不整合を起こさず継続できること
-        mock_response_continue = MagicMock(text="作業を完了しました！", function_calls=None)
-        mock_sdk.models.generate_content.side_effect = [mock_response_continue]
+    # 次ターンで「続けてください」と送信した際にロール不整合を起こさず継続できること
+    client.queue_response(LLMResponse(text="作業を完了しました！"))
 
-        res_ok = agent.process_prompt("続けてください", on_log_append=lambda _: None)
-        assert res_ok.response_text == "作業を完了しました！"
-        assert agent.session.history.message_count == 6
+    res_ok = agent.process_prompt("続けてください", on_log_append=lambda _: None)
+    assert res_ok.response_text == "作業を完了しました！"
+    assert agent.session.history.message_count == 6
 
 
 def test_chat_agent_token_usage_integration():
@@ -321,45 +267,45 @@ def test_chat_agent_token_usage_integration():
     def dummy_tool(x: int) -> int:
         return x + 1
 
-    with patch("google.genai.Client") as mock_client_cls:
-        mock_sdk = MagicMock()
-        mock_client_cls.return_value = mock_sdk
+    client = FakeLLMClient(
+        responses=[
+            LLMResponse(
+                tool_calls=[ToolCall(name="dummy_tool", arguments={"x": 10})],
+                usage=TokenUsage(
+                    prompt_tokens=1200,
+                    completion_tokens=80,
+                    thoughts_tokens=200,
+                    cached_tokens=500,
+                    total_tokens=1480,
+                ),
+            ),
+            LLMResponse(
+                text="結果は11です。",
+                usage=TokenUsage(
+                    prompt_tokens=1500,
+                    completion_tokens=120,
+                    thoughts_tokens=100,
+                    cached_tokens=500,
+                    total_tokens=0,
+                ),
+            ),
+        ]
+    )
 
-        mock_fc = MagicMock()
-        mock_fc.name = "dummy_tool"
-        mock_fc.args = {"x": 10}
-        cand_1 = MagicMock()
-        cand_1.content = types.Content(
-            role="model",
-            parts=[types.Part.from_function_call(name="dummy_tool", args={"x": 10})],
-        )
-        resp_1 = MagicMock(
-            function_calls=[mock_fc],
-            candidates=[cand_1],
-            usage_metadata=_make_usage(prompt=1200, candidates=80, thoughts=200, cached=500, total=1480),
-        )
-        resp_2 = MagicMock(
-            function_calls=None,
-            text="結果は11です。",
-            usage_metadata=_make_usage(prompt=1500, candidates=120, thoughts=100, cached=500, total=0),
-        )
-        mock_sdk.models.generate_content.side_effect = [resp_1, resp_2]
+    session = ChatSession()
+    agent = ChatAgent(client=client, tools=[dummy_tool], session=session)
+    agent.process_prompt("10に1を足して", on_log_append=lambda _: None)
 
-        client = GenAIClient()
-        session = ChatSession()
-        agent = ChatAgent(client=client, tools=[dummy_tool], session=session)
-        agent.process_prompt("10に1を足して", on_log_append=lambda _: None)
+    usage = agent.get_token_usage()
+    assert usage["last_prompt_tokens"] == 1500
+    assert usage["cumulative_total_tokens"] == 1480 + 1720
+    assert usage["chat_api_calls"] == 2
+    assert usage["chat_history_messages"] == 4
 
-        usage = agent.get_token_usage()
-        assert usage["last_prompt_tokens"] == 1500
-        assert usage["cumulative_total_tokens"] == 1480 + 1720
-        assert usage["chat_api_calls"] == 2
-        assert usage["chat_history_messages"] == 4
-
-        summary = session.reset(clear_materials=False, token_tracker=client.token_tracker)
-        assert summary["cleared_messages"] == 4
-        assert summary["previous_context_tokens"] == 1500
-        assert agent.get_token_usage()["last_prompt_tokens"] == 0
+    summary = session.reset(clear_materials=False, token_tracker=client.token_tracker)
+    assert summary["cleared_messages"] == 4
+    assert summary["previous_context_tokens"] == 1500
+    assert agent.get_token_usage()["last_prompt_tokens"] == 0
 
 
 def test_chat_agent_evaluates_dynamic_tools_and_prompts_mid_loop():
@@ -367,74 +313,51 @@ def test_chat_agent_evaluates_dynamic_tools_and_prompts_mid_loop():
     1回の process_prompt ループの途中でツール追加やシステムプロンプト変更が発生した際、
     直後のイテレーションのリクエスト config（tools / system_instruction）に即時反映されること
     """
-    from gemio.core.prompts import SystemPromptComposer
-    from gemio.core.tools import StaticToolProvider, ToolRegistry
+    registry = ToolRegistry()
+    provider = StaticToolProvider(registry=registry)
+    dynamic_rule = {"text": ""}
 
-    with patch("google.genai.Client") as mock_client_cls:
-        mock_sdk = MagicMock()
-        mock_client_cls.return_value = mock_sdk
+    def target_work_tool() -> str:
+        return "work_done"
 
-        registry = ToolRegistry()
-        provider = StaticToolProvider(registry=registry)
-        dynamic_rule = {"text": ""}
+    def enable_special_mode() -> str:
+        registry.register_functions([target_work_tool], toolset_name="special")
+        dynamic_rule["text"] = "【動的追加ルール】target_work_tool を使用可能です。"
+        return "activated"
 
-        def target_work_tool() -> str:
-            return "work_done"
+    provider.register_extra_tools([enable_special_mode])
+    composer = SystemPromptComposer(
+        base_instruction="初期ルール",
+        tool_provider=provider,
+        extra_sections=[lambda: dynamic_rule["text"]],
+    )
 
-        def enable_special_mode() -> str:
-            registry.register_functions([target_work_tool], toolset_name="special")
-            dynamic_rule["text"] = "【動的追加ルール】target_work_tool を使用可能です。"
-            return "activated"
-
-        provider.register_extra_tools([enable_special_mode])
-        composer = SystemPromptComposer(
-            base_instruction="初期ルール",
-            tool_provider=provider,
-            extra_sections=[lambda: dynamic_rule["text"]],
-        )
-
-        # イテレーション1: enable_special_mode を呼ぶ -> イテレーション2: 追加された target_work_tool を呼ぶ -> イテレーション3: 完了
-        fc1 = MagicMock()
-        fc1.name = "enable_special_mode"
-        fc1.args = {}
-        c1 = MagicMock(
-            content=types.Content(
-                role="model",
-                parts=[types.Part.from_function_call(name="enable_special_mode", args={})],
-            )
-        )
-
-        fc2 = MagicMock()
-        fc2.name = "target_work_tool"
-        fc2.args = {}
-        c2 = MagicMock(
-            content=types.Content(
-                role="model",
-                parts=[types.Part.from_function_call(name="target_work_tool", args={})],
-            )
-        )
-
-        mock_sdk.models.generate_content.side_effect = [
-            MagicMock(function_calls=[fc1], candidates=[c1]),
-            MagicMock(function_calls=[fc2], candidates=[c2]),
-            MagicMock(function_calls=None, text="動的ツールを用いて完了しました。"),
+    # イテレーション1: enable_special_mode -> イテレーション2: 追加された target_work_tool -> イテレーション3: 完了
+    client = FakeLLMClient(
+        responses=[
+            LLMResponse(tool_calls=[ToolCall(name="enable_special_mode", arguments={})]),
+            LLMResponse(tool_calls=[ToolCall(name="target_work_tool", arguments={})]),
+            LLMResponse(text="動的ツールを用いて完了しました。"),
         ]
+    )
 
-        agent = ChatAgent(
-            client=GenAIClient(),
-            tool_provider=provider,
-            prompt_composer=composer,
-        )
-        res = agent.process_prompt("動的モードで作業して", on_log_append=lambda _: None)
-        assert res.response_text == "動的ツールを用いて完了しました。"
+    agent = ChatAgent(
+        client=client,
+        tool_provider=provider,
+        prompt_composer=composer,
+    )
+    res = agent.process_prompt("動的モードで作業して", on_log_append=lambda _: None)
+    assert res.response_text == "動的ツールを用いて完了しました。"
 
-        calls_list = mock_sdk.models.generate_content.call_args_list
-        # 1回目のAPIコール時点では enable_special_mode のみ
-        cfg1 = calls_list[0].kwargs["config"]
-        assert [f.__name__ for f in cfg1["tools"]] == ["enable_special_mode"]
-        assert "【動的追加ルール】" not in cfg1["system_instruction"]
+    assert len(client.generate_calls) == 3
+    # 1回目のAPIコール時点では enable_special_mode のみ
+    cfg1 = client.generate_calls[0].config
+    assert cfg1 is not None
+    assert [f.__name__ for f in cfg1.tools] == ["enable_special_mode"]
+    assert "【動的追加ルール】" not in cfg1.system_instruction
 
-        # 2回目のAPIコール時点では target_work_tool と動的ルールが即時反映されていること
-        cfg2 = calls_list[1].kwargs["config"]
-        assert "target_work_tool" in [f.__name__ for f in cfg2["tools"]]
-        assert "【動的追加ルール】" in cfg2["system_instruction"]
+    # 2回目のAPIコール時点では target_work_tool と動的ルールが即時反映されていること
+    cfg2 = client.generate_calls[1].config
+    assert cfg2 is not None
+    assert "target_work_tool" in [f.__name__ for f in cfg2.tools]
+    assert "【動的追加ルール】" in cfg2.system_instruction

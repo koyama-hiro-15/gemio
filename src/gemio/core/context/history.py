@@ -8,7 +8,7 @@
 
 from dataclasses import dataclass, field
 
-from google.genai import types
+from gemio.core.llm_types import ChatMessage
 
 
 @dataclass
@@ -19,7 +19,7 @@ class ChatTurn:
 
     turn_id: str
     user_prompt: str
-    contents: list[types.Content] = field(default_factory=list)
+    contents: list[ChatMessage] = field(default_factory=list)
     assistant_response: str = ""
     thoughts: list[str] = field(default_factory=list)
     tool_call_count: int = 0
@@ -29,12 +29,10 @@ class ChatTurn:
     def extract_tool_names(self) -> list[str]:
         """このターン内で呼び出されたツール関数名のリスト（呼び出し順）を返します。"""
         names: list[str] = []
-        for content in self.contents:
-            for part in content.parts or []:
-                fc = getattr(part, "function_call", None)
-                fname = getattr(fc, "name", None) if fc is not None else None
-                if isinstance(fname, str) and fname:
-                    names.append(fname)
+        for msg in self.contents:
+            for tc in msg.tool_calls:
+                if tc.name:
+                    names.append(tc.name)
         return names
 
 
@@ -205,31 +203,19 @@ class ChatHistory:
         self.summary_text = summary_text.strip()
         return summarized_count
 
-    def to_contents(self) -> list[types.Content]:
+    def to_contents(self) -> list[ChatMessage]:
         """
-        Gemini API リクエスト送信用の types.Content フラットリスト（防衛的コピー）を構築します。
+        LLM クライアントリクエスト送信用の ChatMessage フラットリスト（防衛的コピー）を構築します。
         要約テキストが存在する場合は先頭に要約コンテキストペアを展開します。
         """
-        contents: list[types.Content] = []
+        contents: list[ChatMessage] = []
         if self.summary_text:
             contents.append(
-                types.Content(
-                    role="user",
-                    parts=[
-                        types.Part.from_text(
-                            text=f"【これまでの対話の要約】\n{self.summary_text}"
-                        )
-                    ],
-                )
+                ChatMessage.user(f"【これまでの対話の要約】\n{self.summary_text}")
             )
             contents.append(
-                types.Content(
-                    role="model",
-                    parts=[
-                        types.Part.from_text(
-                            text="これまでの対話の経緯と決定事項の要約を把握しました。引き続いて作業を進めます。"
-                        )
-                    ],
+                ChatMessage.assistant(
+                    "これまでの対話の経緯と決定事項の要約を把握しました。引き続いて作業を進めます。"
                 )
             )
         for turn in self.turns:
@@ -238,7 +224,7 @@ class ChatHistory:
 
     @property
     def message_count(self) -> int:
-        """展開後の総 Content メッセージ要素数を返します。"""
+        """展開後の総 ChatMessage 要素数を返します。"""
         base = 2 if self.summary_text else 0
         return base + sum(len(t.contents) for t in self.turns)
 

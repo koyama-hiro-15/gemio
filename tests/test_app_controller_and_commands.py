@@ -3,7 +3,6 @@ from argparse import Namespace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from google.genai import types
 import pytest
 
 from gemio.app import (
@@ -286,140 +285,135 @@ def test_safe_turn_cancellation_preserves_role_integrity_and_kills_subprocess(tm
     """
     AIツールループ実行中に cancel_active_execution() が呼ばれた際:
     1. project.terminate_active_process() が即座に呼ばれること
-    2. 複数 function_call の途中であっても未実行 call にスキップ応答が補完され、
+    2. 複数 tool_call の途中であっても未実行 call にスキップ応答が補完され、
        ロール・ペア整合性を保ったまま aborted=True の ChatTurn として安全に終了すること
     """
-    cfg = AppConfig(project_path=tmp_path, requested_edit=True)
-    with patch("gemio.core.client.genai.Client"):
-        ctrl = GemioController(cfg)
-        assert ctrl.ai_client is not None
+    from gemio.core.llm_types import LLMResponse, ToolCall
+    from tests.helpers.fake_client import FakeLLMClient
 
-        fc_content = types.Content(
-            role="model",
-            parts=[
-                types.Part.from_function_call(name="get_current_date", args={}),
-                types.Part.from_function_call(name="get_current_time", args={}),
-            ],
-        )
-        mock_resp = MagicMock()
-        mock_resp.candidates = [MagicMock(content=fc_content)]
-        mock_resp.function_calls = [
-            fc_content.parts[0].function_call,
-            fc_content.parts[1].function_call,
-        ]
-        mock_resp.text = ""
-
-        orig_execute = ctrl.tool_provider.execute
-
-        def execute_and_cancel(name, args, executor=None):
-            res = orig_execute(name, args, executor=executor)
-            assert ctrl.cancel_active_execution() is True
-            return res
-
-        with patch.object(ctrl.ai_client, "generate_content", return_value=mock_resp) as mock_gen, \
-             patch.object(ctrl.project, "terminate_active_process") as mock_term, \
-             patch.object(ctrl.tool_provider, "execute", side_effect=execute_and_cancel):
-            logs: list[tuple[str, str]] = []
-            turn_res = ctrl.run_chat_turn(
-                "日時を確認して",
-                on_log=lambda msg, category="assistant": logs.append((category, msg)),
+    created: list[FakeLLMClient] = []
+    factory = FakeLLMClient.make_factory(
+        created_clients=created,
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(name="get_current_date", arguments={}, id="c1"),
+                    ToolCall(name="get_current_time", arguments={}, id="c2"),
+                ]
             )
+        ],
+    )
+    cfg = AppConfig(project_path=tmp_path, requested_edit=True)
+    ctrl = GemioController(cfg, client_factory=factory)
+    fake_client = created[0]
 
-            assert turn_res.aborted is True
-            assert ctrl.is_busy is False
-            mock_term.assert_called_once()
-            assert mock_gen.call_count == 1
+    orig_execute = ctrl.tool_provider.execute
 
-            saved_turn = ctrl.chat_session.history.last_turn
-            assert saved_turn is not None
-            assert len(saved_turn.contents) == 5
-            assert saved_turn.contents[0].role == "user"
-            assert saved_turn.contents[1].role == "model"
-            assert saved_turn.contents[2].role == "user"
-            assert saved_turn.contents[3].role == "user"
-            assert saved_turn.contents[4].role == "model"
-            assert any(cat == "abort" for cat, _ in logs)
+    def execute_and_cancel(name, args, executor=None):
+        res = orig_execute(name, args, executor=executor)
+        assert ctrl.cancel_active_execution() is True
+        return res
+
+    with patch.object(ctrl.project, "terminate_active_process") as mock_term, \
+         patch.object(ctrl.tool_provider, "execute", side_effect=execute_and_cancel):
+        logs: list[tuple[str, str]] = []
+        turn_res = ctrl.run_chat_turn(
+            "日時を確認して",
+            on_log=lambda msg, category="assistant": logs.append((category, msg)),
+        )
+
+        assert turn_res.aborted is True
+        assert ctrl.is_busy is False
+        mock_term.assert_called_once()
+        assert len(fake_client.generate_calls) == 1
+
+        saved_turn = ctrl.chat_session.history.last_turn
+        assert saved_turn is not None
+        assert len(saved_turn.contents) == 5
+        assert saved_turn.contents[0].role == "user"
+        assert saved_turn.contents[1].role == "assistant"
+        assert saved_turn.contents[2].role == "tool"
+        assert saved_turn.contents[3].role == "tool"
+        assert "[ABORTED]" in str(saved_turn.contents[3].tool_results[0].result)
+        assert saved_turn.contents[4].role == "assistant"
+        assert any(cat == "abort" for cat, _ in logs)
 
 
 def test_compact_context_refreshes_context_tokens_and_keeps_existing_on_failure(tmp_path):
     """
     1. compact_context() で要約・圧縮が成功したとき、count_tokens で圧縮後のコンテキスト量を再計測し、
        last_prompt_tokens および get_snapshot().context_tokens が即座に更新されること
-    2. count_tokens が失敗（例外等）した場合は、既存の last_prompt_tokens を維持すること
+    2. count_tokens が失敗（例外等 / None返却）した場合は、既存の last_prompt_tokens を維持すること
     3. 圧縮対象がない場合（compacted=False）は count_tokens を呼ばず既存値を維持すること
     """
-    from types import SimpleNamespace
     from gemio.core.context import ChatTurn
+    from gemio.core.llm_types import ChatMessage, LLMResponse, TokenUsage
+    from tests.helpers.fake_client import FakeLLMClient
 
     def _turn(tid: str, prompt: str, resp: str) -> ChatTurn:
         return ChatTurn(
             turn_id=tid,
             user_prompt=prompt,
             contents=[
-                types.Content(role="user", parts=[types.Part.from_text(text=prompt)]),
-                types.Content(role="model", parts=[types.Part.from_text(text=resp)]),
+                ChatMessage.user(prompt),
+                ChatMessage.assistant(resp),
             ],
             assistant_response=resp,
         )
 
+    count_tokens_outcomes: list[int | None] = [3_400, None]
+    created: list[FakeLLMClient] = []
+    factory = FakeLLMClient.make_factory(
+        created_clients=created,
+        count_tokens_result=lambda msgs, **kw: count_tokens_outcomes.pop(0),
+    )
     cfg = AppConfig(project_path=tmp_path)
-    with patch("gemio.core.client.genai.Client") as mock_sdk_cls:
-        mock_sdk = MagicMock()
-        mock_sdk_cls.return_value = mock_sdk
-        ctrl = GemioController(cfg)
+    ctrl = GemioController(cfg, client_factory=factory)
+    fake_client = created[0]
 
-        ctrl.token_tracker.record(
-            SimpleNamespace(
-                usage_metadata=SimpleNamespace(
-                    prompt_token_count=60_000,
-                    candidates_token_count=500,
-                    thoughts_token_count=0,
-                    cached_content_token_count=0,
-                    tool_use_prompt_token_count=0,
-                    total_token_count=60_500,
-                )
-            ),
-            source="chat",
-        )
-        assert ctrl.get_snapshot().context_tokens == 60_000
-        assert ctrl.get_snapshot().context_health == "warning"
+    ctrl.token_tracker.record(
+        TokenUsage(prompt_tokens=60_000, completion_tokens=500, total_tokens=60_500),
+        source="chat",
+    )
+    assert ctrl.get_snapshot().context_tokens == 60_000
+    assert ctrl.get_snapshot().context_health == "warning"
 
-        ctrl.chat_session.history.append_turn(_turn("t1", "質問1", "回答1"))
-        skip_res = ctrl.compact_context(keep_recent_turns=2)
-        assert skip_res.compacted is False
-        assert mock_sdk.models.count_tokens.call_count == 0
-        assert ctrl.get_snapshot().context_tokens == 60_000
+    ctrl.chat_session.history.append_turn(_turn("t1", "質問1", "回答1"))
+    skip_res = ctrl.compact_context(keep_recent_turns=2)
+    assert skip_res.compacted is False
+    assert len(fake_client.count_tokens_calls) == 0
+    assert ctrl.get_snapshot().context_tokens == 60_000
 
-        ctrl.chat_session.history.append_turn(_turn("t2", "質問2", "回答2"))
-        ctrl.chat_session.history.append_turn(_turn("t3", "質問3", "回答3"))
-        mock_sdk.models.generate_content.return_value = SimpleNamespace(
+    ctrl.chat_session.history.append_turn(_turn("t2", "質問2", "回答2"))
+    ctrl.chat_session.history.append_turn(_turn("t3", "質問3", "回答3"))
+    fake_client.queue_response(
+        LLMResponse(
             text="1. **目的・背景**: 要約テスト",
-            usage_metadata=SimpleNamespace(
-                prompt_token_count=20_000,
-                candidates_token_count=200,
-                thoughts_token_count=0,
-                cached_content_token_count=0,
-                tool_use_prompt_token_count=0,
-                total_token_count=20_200,
-            ),
+            usage=TokenUsage(prompt_tokens=20_000, completion_tokens=200, total_tokens=20_200),
         )
-        mock_sdk.models.count_tokens.return_value = SimpleNamespace(total_tokens=3_400)
+    )
 
-        comp_res = ctrl.compact_context(keep_recent_turns=1)
-        assert comp_res.compacted is True
-        assert mock_sdk.models.count_tokens.call_count == 1
-        snap = ctrl.get_snapshot()
-        assert snap.context_tokens == 3_400
-        assert snap.context_health == "normal"
-        assert ctrl.get_token_usage()["compaction_api_calls"] == 1
+    comp_res = ctrl.compact_context(keep_recent_turns=1)
+    assert comp_res.compacted is True
+    assert len(fake_client.count_tokens_calls) == 1
+    snap = ctrl.get_snapshot()
+    assert snap.context_tokens == 3_400
+    assert snap.context_health == "normal"
+    assert ctrl.get_token_usage()["compaction_api_calls"] == 1
 
-        ctrl.token_tracker.set_context_tokens(45_000)
-        ctrl.chat_session.history.append_turn(_turn("t4", "質問4", "回答4"))
-        mock_sdk.models.count_tokens.side_effect = RuntimeError("count_tokens unavailable")
+    ctrl.token_tracker.set_context_tokens(45_000)
+    ctrl.chat_session.history.append_turn(_turn("t4", "質問4", "回答4"))
+    fake_client.queue_response(
+        LLMResponse(
+            text="1. **目的・背景**: 要約テスト2",
+            usage=TokenUsage(prompt_tokens=15_000, completion_tokens=150, total_tokens=15_150),
+        )
+    )
 
-        comp_res2 = ctrl.compact_context(keep_recent_turns=1)
-        assert comp_res2.compacted is True
-        assert ctrl.get_snapshot().context_tokens == 45_000
+    comp_res2 = ctrl.compact_context(keep_recent_turns=1)
+    assert comp_res2.compacted is True
+    assert len(fake_client.count_tokens_calls) == 2
+    assert ctrl.get_snapshot().context_tokens == 45_000
 
 
 def test_controller_tofu_project_tools_secrets_quota_and_toolset_management(tmp_path):

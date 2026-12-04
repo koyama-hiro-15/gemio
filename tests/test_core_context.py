@@ -1,9 +1,5 @@
 from dataclasses import fields
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
-from google.genai import types
 
-from gemio.core.client import GenAIClient, TokenUsageTracker
 from gemio.core.context import (
     DIAGNOSIS_CAUTION_CHARS,
     DIAGNOSIS_WARNING_CHARS,
@@ -18,6 +14,9 @@ from gemio.core.context import (
     diagnose_user_pasted_text,
     sanitize_pasted_text,
 )
+from gemio.core.llm_client import TokenUsageTracker
+from gemio.core.llm_types import ChatMessage, LLMResponse, TokenUsage, ToolCall
+from tests.helpers.fake_client import FakeLLMClient
 
 
 def _build_sample_turn(
@@ -28,25 +27,17 @@ def _build_sample_turn(
     thoughts: list[str] | None = None,
     created_at: str = "12:00:00",
 ) -> ChatTurn:
-    contents = [types.Content(role="user", parts=[types.Part.from_text(text=user_prompt)])]
+    contents: list[ChatMessage] = [ChatMessage.user(user_prompt)]
     tool_cnt = 0
     if tool_name:
         contents.append(
-            types.Content(
-                role="model",
-                parts=[types.Part.from_function_call(name=tool_name, args={"target_dir": "."})],
+            ChatMessage.assistant(
+                tool_calls=[ToolCall(name=tool_name, arguments={"target_dir": "."})]
             )
         )
-        contents.append(
-            types.Content(
-                role="user",
-                parts=[types.Part.from_function_response(name=tool_name, response={"result": "ok"})],
-            )
-        )
+        contents.append(ChatMessage.tool_result(tool_name, "ok"))
         tool_cnt = 1
-    contents.append(
-        types.Content(role="model", parts=[types.Part.from_text(text=assistant_response)])
-    )
+    contents.append(ChatMessage.assistant(assistant_response))
     return ChatTurn(
         turn_id=turn_id,
         user_prompt=user_prompt,
@@ -85,14 +76,14 @@ def test_chat_history_turn_management_rewind_and_summary_expansion():
     assert history.turn_count == 1
     assert history.message_count == 2
     flat = history.to_contents()
-    assert [c.role for c in flat] == ["user", "model"]
+    assert [c.role for c in flat] == ["user", "assistant"]
 
-    # summary_text 設定時は先頭に user/model ペアが自動展開されること
+    # summary_text 設定時は先頭に user/assistant ペアが自動展開されること
     history.summary_text = "これまでに基盤設計を完了した。"
     flat_with_summary = history.to_contents()
     assert len(flat_with_summary) == 4
-    assert "【これまでの対話の要約】" in flat_with_summary[0].parts[0].text
-    assert flat_with_summary[1].role == "model"
+    assert "【これまでの対話の要約】" in flat_with_summary[0].text
+    assert flat_with_summary[1].role == "assistant"
 
 
 def test_chat_history_range_selection_and_clipboard_markdown_extraction():
@@ -213,69 +204,70 @@ def test_context_compactor_summarizes_old_turns_and_preserves_recent_turns():
     2. 古いターン群と既存要約を統合して要約圧縮し、compaction_api_calls としてトークン計上すること
     3. 万一APIが空テキストを返した場合は既存の履歴を破壊せずスキップすること
     """
-    with patch("google.genai.Client") as mock_client_cls:
-        mock_sdk = MagicMock()
-        mock_client_cls.return_value = mock_sdk
+    client = FakeLLMClient()
+    session = ChatSession()
+    session.materials.add_user_document("前提ルール", "テスト必須")
 
-        client = GenAIClient()
-        session = ChatSession()
-        session.materials.add_user_document("前提ルール", "テスト必須")
+    # ターン2件のみ -> keep_recent_turns=2 ではAPI呼び出しなしでスキップされること
+    session.history.append_turn(_build_sample_turn("t1", "調査して", "調査完了", tool_name="find_files"))
+    session.history.append_turn(_build_sample_turn("t2", "設計して", "設計完了"))
 
-        # ターン2件のみ -> keep_recent_turns=2 ではAPI呼び出しなしでスキップされること
-        session.history.append_turn(_build_sample_turn("t1", "調査して", "調査完了", tool_name="find_files"))
-        session.history.append_turn(_build_sample_turn("t2", "設計して", "設計完了"))
+    skip_res = session.compact(client, keep_recent_turns=2)
+    assert skip_res.compacted is False
+    assert skip_res.summarized_turns == 0
+    assert len(client.generate_calls) == 0
 
-        skip_res = session.compact(client, keep_recent_turns=2)
-        assert skip_res.compacted is False
-        assert skip_res.summarized_turns == 0
-        assert mock_sdk.models.generate_content.call_count == 0
+    # ターン4件に増加 -> 古い2件(t1, t2)が要約され、直近2件(t3, t4)が生のまま残ること
+    session.history.append_turn(_build_sample_turn("t3", "実装して", "実装完了", tool_name="write_file"))
+    session.history.append_turn(_build_sample_turn("t4", "テストして", "全件パス"))
 
-        # ターン4件に増加 -> 古い2件(t1, t2)が要約され、直近2件(t3, t4)が生のまま残ること
-        session.history.append_turn(_build_sample_turn("t3", "実装して", "実装完了", tool_name="write_file"))
-        session.history.append_turn(_build_sample_turn("t4", "テストして", "全件パス"))
-
-        mock_sdk.models.generate_content.return_value = MagicMock(
+    client.queue_response(
+        LLMResponse(
             text="1. **目的**: リファクタリング\n2. **実施済み**: 調査と設計を完了",
-            usage_metadata=SimpleNamespace(
-                prompt_token_count=900,
-                candidates_token_count=150,
-                thoughts_token_count=50,
-                cached_content_token_count=0,
-                tool_use_prompt_token_count=0,
-                total_token_count=1100,
+            usage=TokenUsage(
+                prompt_tokens=900,
+                completion_tokens=150,
+                thoughts_tokens=50,
+                total_tokens=1100,
             ),
         )
+    )
 
-        comp_res = session.compact(client, keep_recent_turns=2)
-        assert comp_res.compacted is True
-        assert comp_res.summarized_turns == 2
-        assert comp_res.retained_turns == 2
-        assert "調査と設計を完了" in session.history.summary_text
-        assert [t.turn_id for t in session.history.turns] == ["t3", "t4"]
+    comp_res = session.compact(client, keep_recent_turns=2)
+    assert comp_res.compacted is True
+    assert comp_res.summarized_turns == 2
+    assert comp_res.retained_turns == 2
+    assert "調査と設計を完了" in session.history.summary_text
+    assert [t.turn_id for t in session.history.turns] == ["t3", "t4"]
 
-        # 要約プロンプトにツール実行情報が含まれていたことを検証
-        sent_prompt = mock_sdk.models.generate_content.call_args.kwargs["contents"][0].parts[0].text
-        assert "find_files" in sent_prompt
-        assert "調査して" in sent_prompt and "設計して" in sent_prompt
-        assert "テストして" not in sent_prompt  # 直近ターンは圧縮対象に含めない
+    # 要約プロンプトにツール実行情報が含まれていたこと・compaction設定を検証
+    assert len(client.generate_calls) == 1
+    sent_call = client.generate_calls[0]
+    assert sent_call.usage_source == "compaction"
+    assert sent_call.config is not None
+    assert sent_call.config.include_thoughts is False
+    sent_prompt = sent_call.messages[0].text
+    assert "find_files" in sent_prompt
+    assert "調査して" in sent_prompt and "設計して" in sent_prompt
+    assert "テストして" not in sent_prompt  # 直近ターンは圧縮対象に含めない
 
-        # トークン統計で compaction_api_calls に記録されていること
-        snap = client.token_tracker.get_snapshot()
-        assert snap["compaction_api_calls"] == 1
-        assert snap["cumulative_total_tokens"] == 1100
+    # トークン統計で compaction_api_calls に記録されていること
+    snap = client.token_tracker.get_snapshot()
+    assert snap["compaction_api_calls"] == 1
+    assert snap["cumulative_total_tokens"] == 1100
 
-        # 2回目の圧縮で万一空応答が返った場合は履歴が破壊されないこと
-        session.history.append_turn(_build_sample_turn("t5", "ドキュメント更新", "完了"))
-        mock_sdk.models.generate_content.return_value = MagicMock(text="   ", usage_metadata=None)
-        empty_res = ContextCompactor(client).compact(session.history, keep_recent_turns=1)
-        assert empty_res.compacted is False
-        assert session.history.turn_count == 3
+    # 2回目の圧縮で万一空応答が返った場合は履歴が破壊されないこと
+    session.history.append_turn(_build_sample_turn("t5", "ドキュメント更新", "完了"))
+    client.queue_response(LLMResponse(text="   ", usage=None))
+    empty_res = ContextCompactor(client).compact(session.history, keep_recent_turns=1)
+    assert empty_res.compacted is False
+    assert session.history.turn_count == 3
 
-        # export_context_markdown で前提資料＋要約＋選択ターンが一括出力できること
-        exported = session.export_context_markdown(last_n=1, include_summary=True, include_materials=True)
-        assert "## 作業前提資料" in exported
-        assert "## これまでの対話の要約" in exported
-        assert "ドキュメント更新" in exported
+    # export_context_markdown で前提資料＋要約＋選択ターンが一括出力できること
+    exported = session.export_context_markdown(last_n=1, include_summary=True, include_materials=True)
+    assert "## 作業前提資料" in exported
+    assert "## これまでの対話の要約" in exported
+    assert "ドキュメント更新" in exported
 
 
 def test_chat_session_injects_materials_without_polluting_history():
@@ -287,17 +279,15 @@ def test_chat_session_injects_materials_without_polluting_history():
     session = ChatSession()
     session.materials.add_user_document(title="設計ルール", content="依存方向は単方向とすること。")
 
-    pending = [
-        types.Content(role="user", parts=[types.Part.from_text(text="モジュールを作成して")]),
-    ]
+    pending = [ChatMessage.user("モジュールを作成して")]
     req_contents = session.build_request_contents(pending_contents=pending)
 
     assert len(req_contents) == 1
-    sent_text = req_contents[0].parts[0].text
+    sent_text = req_contents[0].text
     assert "【作業前提資料】" in sent_text
     assert "依存方向は単方向とすること。" in sent_text
     assert "【ユーザーの指示】\nモジュールを作成して" in sent_text
-    assert pending[0].parts[0].text == "モジュールを作成して"
+    assert pending[0].text == "モジュールを作成して"
 
     session.history.append_turn(
         _build_sample_turn("t1", "モジュールを作成して", "作成しました。")
@@ -308,23 +298,20 @@ def test_chat_session_injects_materials_without_polluting_history():
 
     # 同一ターンのツール呼び出しループ途中で資料を追加した場合、直後のリクエスト先頭に即反映されること
     pending_loop = [
-        types.Content(role="user", parts=[types.Part.from_text(text="最新仕様で実装して")]),
-        types.Content(
-            role="model",
-            parts=[types.Part.from_function_call(name="read_file", args={"file_path": "main.py"})],
+        ChatMessage.user("最新仕様で実装して"),
+        ChatMessage.assistant(
+            tool_calls=[ToolCall(name="read_file", arguments={"file_path": "main.py"})]
         ),
-        types.Content(
-            role="user",
-            parts=[types.Part.from_function_response(name="read_file", response={"result": "ok"})],
-        ),
+        ChatMessage.tool_result("read_file", "ok"),
     ]
     session.materials.add_user_document(title="追加API仕様", content="v2 の新シグネチャ")
     loop_contents = session.build_request_contents(pending_contents=pending_loop)
     assert len(loop_contents) == 3
-    assert "追加API仕様" in loop_contents[0].parts[0].text
-    assert "v2 の新シグネチャ" in loop_contents[0].parts[0].text
-    assert "【ユーザーの指示】\n最新仕様で実装して" in loop_contents[0].parts[0].text
-    assert loop_contents[2].parts[0].function_response.name == "read_file"
+    assert "追加API仕様" in loop_contents[0].text
+    assert "v2 の新シグネチャ" in loop_contents[0].text
+    assert "【ユーザーの指示】\n最新仕様で実装して" in loop_contents[0].text
+    assert loop_contents[2].role == "tool"
+    assert loop_contents[2].tool_results[0].name == "read_file"
 
     summary_clear = session.reset(clear_materials=True, token_tracker=tracker)
     assert summary_clear["cleared_materials"] == 2
