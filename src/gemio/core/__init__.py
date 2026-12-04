@@ -3,9 +3,19 @@ from gemio.core.agent import (
     ChatTurnResult,
     emit_agent_log,
 )
-from gemio.core.client import (
-    GenAIClient,
+from gemio.core.client import GenAIClient
+from gemio.core.llm_client import (
+    LLMClient,
     TokenUsageTracker,
+)
+from gemio.core.llm_types import (
+    ChatMessage,
+    GenerationConfig,
+    LLMResponse,
+    MessageRole,
+    TokenUsage,
+    ToolCall,
+    ToolResult,
 )
 from gemio.core.context import (
     ChatHistory,
@@ -106,7 +116,15 @@ __all__ = [
     "diagnose_user_pasted_text",
     "sanitize_pasted_text",
     "GenAIClient",
+    "LLMClient",
     "TokenUsageTracker",
+    "MessageRole",
+    "ToolCall",
+    "ToolResult",
+    "ChatMessage",
+    "GenerationConfig",
+    "TokenUsage",
+    "LLMResponse",
     "ChatTurn",
     "ChatHistory",
     "MaterialKind",

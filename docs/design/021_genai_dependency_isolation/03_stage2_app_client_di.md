@@ -2,7 +2,7 @@
 
 **作成日:** 2026年12月03日  
 **最終更新日:** 2026年12月03日  
-**ステータス:** 設計完了（実装準備中）  
+**ステータス:** 実装完了（現行）  
 **対象システム:** `src/gemio/app/controller.py`, `src/gemio/core/__init__.py`, `src/gemio/__init__.py`, `tests/test_app_controller_and_commands.py`  
 
 ### 【要約】
@@ -159,3 +159,4 @@ Stage 2 では既存のモックテストを無理に書き換えず（Stage 3�
 | 日付 | 更新者 | ステータス | 変更内容の要約 |
 | :--- | :--- | :--- | :--- |
 | 2026-12-03 | AI Agent | 設計完了（実装準備中） | 初版作成。`GemioController` の `client_factory` DI 契約、Stage 3 までの過渡的整理、`core/__init__.py` / `gemio/__init__.py` 公開 API 追加、および Stage 2 テスト計画を策定。 |
+| 2026-12-03 | AI Agent | 実装完了（現行） | Stage 2 の実装（`app/controller.py`, `core/__init__.py`, `gemio/__init__.py`, `tests/test_app_controller_and_commands.py`）および全153件のテストPASSを確認。 |

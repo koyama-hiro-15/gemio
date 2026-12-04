@@ -1,7 +1,7 @@
 # 🗂️ Gemio 設計書・技術ドキュメント一覧（インデックス）
 
 **作成日:** 2026年11月17日  
-**最終更新日:** 2026年11月30日  
+**最終更新日:** 2026年12月03日  
 **ステータス:** 運用中  
 **対象範囲:** `docs/` 配下の設計書（`design/`）、技術調査資料（`tech_docs/`）、運用ルール、および開発履歴サマリー  
 
@@ -57,7 +57,7 @@
 | **#018** | **[018_remove_web_search_features.md](./design/018_remove_web_search_features.md)**<br>Web検索支援機能の全面廃止と `/materials` 手動専用化 | 2026-11-24 | Core / App / TUI / CLI | ✅ **実装完了（現行）** | Web検索支援関連（`request_user_search`, `UserSearchModal`, `+WEB`/`-WEB`, `/web`, `--no-web-search`, `core/search.py`）を全面廃止し、`/materials` と入力診断を `core/context/materials.py` へ統合維持。 |
 | **#019** | **[019_tools_governance_and_external_extensions.md](./design/019_tools_governance_and_external_extensions.md)**<br>Tools ガバナンス基盤強化および外部拡張基盤 | 2026-11-25 | Core / Project / App / TUI | ✅ **実装完了（現行）** | Tools への承認機構・AI制御・統一サーキットブレーカー・`ToolRuntimeContext`・TOFU信頼検証・`~/.gemio/` ロード・オンデマンドシークレット・クォータ制御・`/tools` UI 基盤の実装およびドキュメント同期完了。 |
 | **#020** | **[020_tavily_web_search_tools.md](./design/020_tavily_web_search_tools.md)**<br>Tavily Web検索・ページ本文抽出 外部拡張ツール | 2026-11-28 | Examples / Core / App / Tests | ✅ **実装完了（現行）** | `examples/tools/tavily_search.py`（`POST /search`・`POST /extract`）および `examples/tools/README.md` の標準ライブラリ実装、多層セキュリティ・SSRF/リダイレクト遮断・キャッシュ・`tvly-` キー検知強化を完了。 |
-| **#021** | **[021_genai_dependency_isolation/](./design/021_genai_dependency_isolation/README.md)**<br>google-genai 依存の局所化およびテスト非依存化リファクタリング | 2026-12-01 | Core / App / Tests | 🔨 **実装中（Stage 1 完了）** | 将来の OpenAI 互換実装（`#022` 予定）の前段階として、`google.genai` 依存を `core/client.py` へ局所化し、SDK境界テスト以外の全テストを非依存化・AST境界固定する段階的リファクタリング計画（Stage 0〜5）。 |
+| **#021** | **[021_genai_dependency_isolation/](./design/021_genai_dependency_isolation/README.md)**<br>google-genai 依存の局所化およびテスト非依存化リファクタリング | 2026-12-01 | Core / App / Tests | 🔨 **実装中（Stage 2 完了）** | 将来の OpenAI 互換実装（`#022` 予定）の前段階として、`google.genai` 依存を `core/client.py` へ局所化し、SDK境界テスト以外の全テストを非依存化・AST境界固定する段階的リファクタリング計画（Stage 0〜5）。 |
 
 ---
 
@@ -104,3 +104,4 @@
 | 2026-11-29 | AI Agent | 運用中 | `docs/tech_docs/tavily_api_compliance_reference.md` の追加に伴い一覧表を更新。 |
 | 2026-11-30 | AI Agent | 運用中 | `#021`（`docs/design/021_genai_dependency_isolation/`）を google-genai 依存局所化・テスト非依存化リファクタリング専用計画（Stage 0〜5）として整備し一覧表を更新。 |
 | 2026-12-01 | AI Agent | 運用中 | `#021` Stage 0 確定・Stage 1 詳細設計および実装完了（Stage 1 完了）に伴い一覧表のステータスを更新。 |
+| 2026-12-03 | AI Agent | 運用中 | `#021` Stage 2（App層 DI 化および公開 API 整備）完了に伴いステータスを更新。 |

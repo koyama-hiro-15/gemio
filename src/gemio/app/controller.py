@@ -3,7 +3,7 @@ Gemio アプリケーション制御層の中核コントローラ（GemioContro
 
 UI フレームワーク（Textual 等）に一切依存せず、Project / DeveloperProject、
 ToolRegistry / ToolProvider / ToolExecutionGuard、SkillManager、SystemPromptComposer、
-GenAIClient、ChatSession、ChatAgent、SecretStore、TOFU 信頼ストアの結線および
+LLMClient（デフォルト: GenAIClient）、ChatSession、ChatAgent、SecretStore、TOFU 信頼ストアの結線および
 型付きユースケースAPIを提供します。
 """
 
@@ -17,7 +17,8 @@ from gemio.app.config import AppConfig
 from gemio.app.secrets import SecretStore, TrustStatus, TrustedProjectToolsStore
 from gemio.app.state import SessionSnapshot
 from gemio.core.agent import ChatAgent, ChatTurnResult
-from gemio.core.client import GenAIClient, TokenUsageTracker
+from gemio.core.client import GenAIClient
+from gemio.core.llm_client import LLMClient, TokenUsageTracker
 from gemio.core.context import (
     ChatSession,
     ChatTurn,
@@ -84,6 +85,7 @@ class GemioController:
         | None = None,
         api_key: str | None = None,
         user_home_dir: str | Path | None = None,
+        client_factory: Callable[..., LLMClient] | None = None,
     ) -> None:
         self.config: AppConfig = config
         self.project_path = config.project_path
@@ -91,6 +93,7 @@ class GemioController:
         self._user_home_dir: Path | None = (
             Path(user_home_dir).resolve() if user_home_dir is not None else None
         )
+        self._client_factory: Callable[..., LLMClient] | None = client_factory
 
         self._interaction_handler: InteractionHandler | None = interaction_handler
         self._approval_callback = approval_callback
@@ -138,7 +141,7 @@ class GemioController:
         self.chat_session = ChatSession()
         self._setup_tools_skills_and_prompts()
 
-        self.ai_client: GenAIClient | None = None
+        self.ai_client: LLMClient | None = None
         self.chat_agent: ChatAgent | None = None
 
         in_container_without_key = (
@@ -271,7 +274,8 @@ class GemioController:
             except Exception:
                 pass
 
-        self.ai_client = GenAIClient(
+        factory = self._client_factory or GenAIClient
+        self.ai_client = factory(
             model_name=self.current_model,
             api_key=api_key,
             token_tracker=self.token_tracker,
@@ -307,7 +311,7 @@ class GemioController:
 
     @property
     def is_client_ready(self) -> bool:
-        """GenAIClient および ChatAgent が初期化完了しているかを返します。"""
+        """AIクライアント（LLMClient）および ChatAgent が初期化完了しているかを返します。"""
         return self.ai_client is not None and self.chat_agent is not None
 
     def set_api_key(self, api_key: str) -> None:

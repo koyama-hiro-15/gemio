@@ -598,3 +598,122 @@ def test_controller_local_file_preview_security_and_truncation(tmp_path):
         assert ok_big is True
         assert len(text_big) == 50
         assert trunc_big is True
+
+
+def test_controller_client_factory_di_lifecycle(tmp_path):
+    """
+    GemioController に client_factory を渡すことで、google.genai.Client を一切モックせず
+    FakeLLMClient を注入し、モデル解決・カタログ取得・モデル切替・token_tracker共有・close() が動作すること
+    """
+    from gemio.core.llm_client import LLMClient
+    from gemio.core.models import ModelInfo
+    from tests.helpers.fake_client import FakeLLMClient
+
+    models = [
+        ModelInfo(model_id="gemini-4-carbon", supports_thinking=True, is_dynamic=True),
+        ModelInfo(model_id="gemini-3.8-flash", supports_thinking=False, is_dynamic=True),
+    ]
+    created: list[FakeLLMClient] = []
+    factory = FakeLLMClient.make_factory(
+        created_clients=created,
+        available_models=models,
+    )
+
+    cfg = AppConfig(project_path=tmp_path, initial_model="carbon")
+    ctrl = GemioController(cfg, client_factory=factory)
+
+    assert len(created) == 1
+    assert ctrl.is_client_ready is True
+    assert ctrl.ai_client is created[0]
+    assert isinstance(ctrl.ai_client, LLMClient)
+    assert ctrl.current_model == "gemini-4-carbon"
+    assert created[0].token_tracker is ctrl.token_tracker
+
+    assert ctrl.has_cached_models is False
+    fetched = ctrl.fetch_available_models()
+    assert [m.model_id for m in fetched] == ["gemini-4-carbon", "gemini-3.8-flash"]
+    assert ctrl.has_cached_models is True
+    assert [m.model_id for m in ctrl.get_cached_models()] == [
+        "gemini-4-carbon",
+        "gemini-3.8-flash",
+    ]
+    info = ctrl.get_current_model_info()
+    assert info is not None and info.model_id == "gemini-4-carbon"
+
+    switched = ctrl.set_model("3.8")
+    assert switched == "gemini-3.8-flash"
+    assert created[0].model_name == "gemini-3.8-flash"
+
+    assert created[0].closed is False
+    ctrl.close()
+    assert created[0].closed is True
+
+
+def test_controller_client_factory_with_deferred_api_key(tmp_path):
+    """
+    in_container かつ環境変数キー未設定時は client_factory も遅延呼び出しされ、
+    set_api_key での初期化および再設定時の旧クライアント close() が正しく動作すること
+    """
+    from tests.helpers.fake_client import FakeLLMClient
+
+    created: list[FakeLLMClient] = []
+    factory = FakeLLMClient.make_factory(created_clients=created)
+    cfg = AppConfig(project_path=tmp_path, dev_mode=True, initial_model="argon")
+
+    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
+         patch.object(DeveloperProject, "_validate_in_container_security"), \
+         patch.dict("os.environ", {"PATH": "/usr/bin"}, clear=True):
+        ctrl = GemioController(cfg, client_factory=factory)
+        assert ctrl.needs_api_key_input is True
+        assert ctrl.is_client_ready is False
+        assert created == []
+
+        ctrl.set_api_key("  DUMMY_KEY_1  ")
+        assert ctrl.needs_api_key_input is False
+        assert ctrl.is_client_ready is True
+        assert len(created) == 1
+        assert created[0].init_api_key == "DUMMY_KEY_1"
+        assert created[0].model_name == "gemini-4-argon"
+        assert created[0].token_tracker is ctrl.token_tracker
+
+        ctrl.set_api_key("DUMMY_KEY_2")
+        assert len(created) == 2
+        assert created[0].closed is True
+        assert created[1].init_api_key == "DUMMY_KEY_2"
+        assert created[1].closed is False
+
+        ctrl.close()
+        assert created[1].closed is True
+
+
+def test_public_api_exports_llm_abstractions():
+    """
+    gemio および gemio.core の公開APIから LLMClient および llm_types シンボル群がエクスポートされ、
+    実体が core/llm_client.py と core/llm_types.py の定義と一致すること
+    """
+    import gemio
+    import gemio.core
+    from gemio.core import llm_client, llm_types
+
+    expected_from_llm_client = {
+        "LLMClient": llm_client.LLMClient,
+        "TokenUsageTracker": llm_client.TokenUsageTracker,
+    }
+    expected_from_llm_types = {
+        "MessageRole": llm_types.MessageRole,
+        "ToolCall": llm_types.ToolCall,
+        "ToolResult": llm_types.ToolResult,
+        "ChatMessage": llm_types.ChatMessage,
+        "GenerationConfig": llm_types.GenerationConfig,
+        "TokenUsage": llm_types.TokenUsage,
+        "LLMResponse": llm_types.LLMResponse,
+    }
+
+    for name, obj in {**expected_from_llm_client, **expected_from_llm_types}.items():
+        assert name in gemio.core.__all__
+        assert name in gemio.__all__
+        assert getattr(gemio.core, name) is obj
+        assert getattr(gemio, name) is obj
+
+    assert "GenAIClient" in gemio.core.__all__
+    assert "GenAIClient" in gemio.__all__
