@@ -36,7 +36,7 @@
 | テストファイル | 現行の依存形態 | `#021` 完了後の位置づけ | 実施 Stage |
 | :--- | :--- | :--- | :---: |
 | `tests/test_core_client_and_models.py` | `patch("google.genai.Client")`, `types.Model/Content/ThinkingConfig` | **SDK境界テスト（許可）**: `GenAIClient` 変換層・リトライ・モデルカタログ・Thinkingフォールバックを検証 | Stage 1 |
-| `tests/test_example_tavily_tools.py` | `types.FunctionDeclaration.from_callable`（1箇所） | **SDKスキーマ互換テスト（許可）**: 拡張ツールの GenAI スキーマ生成互換を継続検証 | 変更なし |
+| `tests/test_example_tavily_tools.py` | `types.FunctionDeclaration.from_callable`（1箇所） | **完全非依存化**: `inspect.signature` による公開パラメータ・内部引数非露出検証へ移行（SDKスキーマ互換自体は境界テストへ集約） | Stage 4 |
 | `tests/test_core_context.py` | `types.Content/Part`, `patch("google.genai.Client")` | **完全非依存化**: `ChatMessage` + `FakeLLMClient` へ全面移行 | Stage 3 |
 | `tests/test_core_agent_chat.py` | `types.Content/Part`, `patch("google.genai.Client")` | **完全非依存化**: `ChatMessage` + `FakeLLMClient` へ全面移行 | Stage 3 |
 | `tests/test_core_skills_and_dynamic_tools.py` | `types.Content/Part`, `patch("google.genai.Client")` | **完全非依存化**: `FakeLLMClient` へ全面移行 | Stage 3 |
@@ -47,7 +47,7 @@
 | `tests/test_core_tools_and_prompts.py` | 依存なし | 変更なし | — |
 | `tests/test_project_base.py` | 依存なし | 変更なし | — |
 | `tests/test_project_developer.py` | 依存なし | 変更なし | — |
-| `tests/test_tui_links_and_redraw.py` | 依存なし | 変更なし | — |
+| `tests/test_tui_links_and_redraw.py` | `patch("gemio.core.client.genai.Client")`（5箇所） | **完全非依存化**: `client_factory` + `FakeLLMClient` へ全面移行 | Stage 4 |
 
 ---
 
