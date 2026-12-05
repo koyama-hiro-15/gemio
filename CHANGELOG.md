@@ -12,6 +12,23 @@
 
 ---
 
+## [0.4.1] - 2026-12-05
+
+ユーザー向けの機能・CLI/TUI仕様の振る舞いは維持したまま、将来のマルチプロバイダ拡張（`#022` 予定）に向けた前段階リファクタリング（`#021`）を完了しました。
+
+### Changed（変更）
+- **`google-genai` 依存の局所化 (`#021`)**:
+  - プロバイダ非依存の中立ドメイン型（`src/gemio/core/llm_types.py`: `ChatMessage`, `GenerationConfig`, `LLMResponse`, `TokenUsage`, `ToolCall`, `ToolResult`, `MessageRole`）および抽象クライアント契約・トークン集計モジュール（`src/gemio/core/llm_client.py`: `LLMClient`, `TokenUsageTracker`）を新設し、トップレベル `gemio` / `gemio.core` から公開しました。
+  - `ChatAgent` および `core/context/`（`ChatHistory`, `ChatSession`, `ContextCompactor`）を `LLMClient`・中立ドメイン型へ移行し、プロダクションコードにおける `google.genai` 依存を `src/gemio/core/client.py`（`GenAIClient`）の 1 ファイルのみへ局所化しました。
+  - `GemioController` にクライアント生成の依存性注入引数 `client_factory` を追加しました。
+  - SDK 境界テスト（`tests/test_core_client_and_models.py`）以外の全テストを `FakeLLMClient` ベースへ移行して `google.genai` 非依存化し、依存境界・4層単方向構造を強制する AST 境界ガードテスト（`tests/test_architecture_boundaries.py`）を導入しました。
+
+### Removed（削除）
+- **`GenAIClient.generate_content()` の廃止および `generate()` への一本化**:
+  - Stage 1〜4 の移行完了に伴い、レガシー互換用だった `GenAIClient.generate_content()` および `count_tokens()` の生 `types.Content` 直接受理経路を削除し、`LLMClient` 準拠の中立 API（`generate()`, `count_tokens(Sequence[ChatMessage])`）へ一本化しました。
+
+---
+
 ## [0.4.0] - 2026-11-29
 
 内蔵 Web 検索機能の廃止（`#017` / `#018`）に伴う対話設計の整理に加え、**作業前提資料管理（`/materials`）**、**Tools ガバナンス基盤強化・外部拡張基盤（`/tools`・`~/.gemio/`・TOFU 信頼検証・オンデマンドシークレット・クォータ制御）**、およびコア非依存の **Tavily Web検索・本文抽出 外部拡張ツールリファレンス（`examples/tools/tavily_search.py`）** を追加しました。
@@ -150,6 +167,7 @@ Gemio の初回プロトタイプ版（Apache License 2.0）をオープンソ�
 - **ドキュメント & テストスイート**:
   - エンドユーザー向けおよびコントリビューター向けマニュアル一式（[`manuals/01`〜`09`](./manuals/README.md)）、標準サンドボックス構成（`Dockerfile`, `compose.yaml`）、およびオフライン実行可能な単体テストスイートを同梱。
 
+[0.4.1]: https://github.com/koyama-hiro-15/gemio/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/koyama-hiro-15/gemio/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/koyama-hiro-15/gemio/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/koyama-hiro-15/gemio/compare/v0.1.1...v0.2.0

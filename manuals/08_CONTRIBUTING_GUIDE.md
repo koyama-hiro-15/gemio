@@ -1,12 +1,12 @@
 # 🛠️ Gemio コントリビューション & 拡張開発ガイド
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年11月28日  
+**最終更新日:** 2026年12月05日  
 **ステータス:** 運用中  
 **対象システム:** Gemio リポジトリ全体 (`src/gemio/`, `examples/`, `tests/`, `manuals/`, `docs/`, `Dockerfile`, `compose.yaml`)  
 
 ### 【要約】
-本マニュアルは、Gemio本体への機能追加・バグ修正・コードレビューを行うコントリビューター向けの実践開発ガイドです。開発環境の構築、厳守すべきアーキテクチャ制約、よく行う機能拡張（スラッシュコマンド追加、Projectツール追加、標準スキル追加、Core基盤APIのUI接続）の具体的な実装手順、セキュリティ定数変更時の同期チェックリスト、全12モジュールの単体テスト設計、およびドキュメント運用ルールを定めます。
+本マニュアルは、Gemio本体への機能追加・バグ修正・コードレビューを行うコントリビューター向けの実践開発ガイドです。開発環境の構築、厳守すべきアーキテクチャ制約、よく行う機能拡張（スラッシュコマンド追加、Projectツール追加、標準スキル追加、Core基盤APIのUI接続）の具体的な実装手順、セキュリティ定数変更時の同期チェックリスト、全15モジュールの単体・AST境界テスト設計、およびドキュメント運用ルールを定めます。
 （※内部構造や各クラスの仕様詳細については、先に **[`07_ARCHITECTURE_REFERENCE.md`](./07_ARCHITECTURE_REFERENCE.md)** を参照してください。）
 
 ---
@@ -25,8 +25,8 @@
    - [3.5 先行実装済みのCoreコンテキストAPIをApp/TUIへ接続する](#35-先行実装済みのcoreコンテキストapiをapptuiへ接続する)
 4. [セキュリティ・定数変更時の同期チェックリスト](#4-セキュリティ定数変更時の同期チェックリスト)
 5. [単体テストスイート（`pytest`）の構成とテスト作成ガイド](#5-単体テストスイートpytestの構成とテスト作成ガイド)
-   - [5.1 全12テストモジュールの責務一覧](#51-全12テストモジュールの責務一覧)
-   - [5.2 単体テスト作成時の鉄則（オフライン・Docker不要・シークレット非混入）](#52-単体テスト作成時の鉄則オフラインdocker不要シークレット非混入)
+   - [5.1 全15テストモジュールの責務一覧](#51-全15テストモジュールの責務一覧)
+   - [5.2 単体テスト作成時の鉄則（オフライン・Docker不要・FakeLLMClient活用・シークレット非混入）](#52-単体テスト作成時の鉄則オフラインdocker不要fakellmclient活用シークレット非混入)
 6. [ドキュメント運用ルール](#6-ドキュメント運用ルール)
    - [6.1 ドキュメント体系の役割分担（`manuals/` vs `docs/`）](#61-ドキュメント体系の役割分担manuals-vs-docs)
    - [6.2 `docs/DOCUMENTATION_RULE.md` 準拠の必須ヘッダーと更新履歴](#62-docsdocumentation_rulemd-準拠の必須ヘッダーと更新履歴)
@@ -83,12 +83,13 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 コントリビューション時は、以下のアーキテクチャ制約を必ず守ってください（一部は単体テストで自動検査されています）。
 
 1. **4層レイヤー単方向依存（`cli` ➔ `tui` ➔ `app` ➔ `project` ➔ `core`）の維持**:
-   * 下位レイヤーから上位レイヤーをインポートしてはいけません。
+   * 下位レイヤーから上位レイヤーをインポートしてはいけません（`tests/test_architecture_boundaries.py` でAST自動検証）。
 2. **UIフレームワーク依存の完全隔離**:
-   * `core`、`project`、`app`、および `src/gemio/__init__.py` に `textual` や `rich` をインポートさせないでください（`test_app_controller_and_commands.py` および `test_cli_main.py` でAST自動検証されています）。
+   * `core`、`project`、`app`、および `src/gemio/__init__.py` に `textual` や `rich` をインポートさせないでください（`tests/test_architecture_boundaries.py`、`test_app_controller_and_commands.py`、および `test_cli_main.py` でAST自動検証されています）。
    * 旧 `prompt_toolkit` への依存は撤去済みのため、再導入しないでください。
-3. **軽量モジュールのSDK非依存**:
-   * `src/gemio/core/exceptions.py` と `src/gemio/core/models.py` には `google.genai` をインポートしないでください。
+3. **外部SDK依存の1ファイル局所化と中立モジュールの非依存維持**:
+   * プロダクションコード（`src/gemio/`）内で `google.genai` をインポートできるのは **`src/gemio/core/client.py` のみ** です。
+   * 特に `src/gemio/core/exceptions.py`、`models.py`、`llm_types.py`、`llm_client.py`、および `agent.py`・`context/` は外部LLM SDKを一切インポートしないでください（`tests/test_architecture_boundaries.py` でAST自動検証）。また、テスト側も `tests/test_core_client_and_models.py` 以外で `google.genai` をインポート・モックしないでください。
 4. **ローカル物理パスの秘匿**:
    * AIに渡るシステムプロンプト、ツール応答、`ReferenceMaterial`、`SkillSpec`、`ToolSpec`、および警告メッセージに、ホストOSの絶対パス（`C:\Users\...` や `/home/...`）や生の `OSError` パス文字列を含めないでください。
 5. **設定改ざんによるテスト回避の禁止**:
@@ -180,32 +181,36 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 
 ## 5. 単体テストスイート（`pytest`）の構成とテスト作成ガイド
 
-### 5.1 全12テストモジュールの責務一覧
+### 5.1 全15テストモジュールの責務一覧
 
-`tests/` 配下は、パッケージ構造およびリファレンス拡張ツールに対応する12モジュールに整理されています。
+`tests/` 配下は、パッケージ構造・リファレンス拡張ツール・アーキテクチャ境界ガードに対応する15モジュール（＋共通フェイク `tests/helpers/fake_client.py`）に整理されています。
 
 | レイヤー | テストファイル | 主な検証内容 |
 | :--- | :--- | :--- |
-| **Core** | `tests/test_core_client_and_models.py` | `ModelInfo`・テキスト生成/Thinking対応判定・エイリアス解決、`GenAIClient` の動的モデルカタログキャッシュ・Thinking 400フォールバック・503リトライ回復、`TokenUsageTracker` の分離集計 |
-| **Core** | `tests/test_core_context.py` | `ChatTurn` 履歴管理・`rewind`・範囲抽出・Markdown整形、`MaterialStore` の物理パス非保持・SHA-256重複排除・`source_hash` 更新、入力テキスト診断 `diagnose_user_pasted_text` / `sanitize_pasted_text`、`ContextCompactor`、`ChatSession` 先頭注入 |
+| **Core** | `tests/test_core_llm_types.py` | `llm_types.py` / `llm_client.py` の外部SDK非依存検証、中立型ファクトリ・`with_text()` ペイロードクリア、`TokenUsageTracker` 中立型集計、`FakeLLMClient` の単体動作 |
+| **Core (SDK境界)** | `tests/test_core_client_and_models.py` | **唯一の `google.genai` 境界テスト**: `ModelInfo`・判定・エイリアス、`GenAIClient` の中立型⇄`types.*` 往復・`thought_signature` 保持・動的カタログ・`models.get()` フォールバック・Thinking 400フォールバック・503リトライ・`FunctionDeclaration.from_callable` 互換 |
+| **Core** | `tests/test_core_context.py` | `FakeLLMClient` と `ChatMessage` による `ChatTurn` 履歴管理・`rewind`・範囲抽出・Markdown整形、`MaterialStore`、入力テキスト診断、`ContextCompactor`、`ChatSession` 先頭注入 |
 | **Core** | `tests/test_core_tools_and_prompts.py` | 標準日時ツール、`ToolRegistry` / `StaticToolProvider`、`ToolPolicy` 4×3承認マトリクス・`ToolExecutionGuard` パイプライン・`ToolQuotaManager`・`ToolRuntimeContext`・Spotlighting、`~/.gemio/tools/` ロード・`.gemio/tools/` 未実行スキャンと物理パス秘匿、`agent_tools` と `agent_toolsets` の一致検証、`SystemPromptComposer` |
-| **Core** | `tests/test_core_skills_and_dynamic_tools.py` | `parse_skill_markdown`、固定3箇所（`builtin/`, `~/.gemio/skills/`, `.gemio/skills/`）からの `SkillLoader`・優先上書き・遅延ロード例外時のパス秘匿、`DynamicToolsetProvider` (`request_tools`) と `activate_skill` のループ途中即時反映 |
-| **Core** | `tests/test_core_agent_chat.py` | `ChatAgent` のFunction Callingループ、`ask_user` / Abort時の複数 `function_call` ペア整合性、ループ上限継続とロールバック、503中断時のツール結果保持、`MaterialStore` 操作非露出検証 |
+| **Core** | `tests/test_core_skills_and_dynamic_tools.py` | `parse_skill_markdown`、固定3箇所からの `SkillLoader`・優先上書き・遅延ロード例外時のパス秘匿、`DynamicToolsetProvider` (`request_tools`) と `activate_skill` の `FakeLLMClient` ループ途中即時反映 |
+| **Core** | `tests/test_core_agent_chat.py` | `FakeLLMClient` による `ChatAgent` のFunction Callingループ、`ask_user` / Abort時の複数 `ToolCall` ペア整合性、ループ上限継続とロールバック、エラー中断時のツール結果保持、`MaterialStore` 操作非露出検証 |
 | **Project** | `tests/test_project_base.py` | ファイル操作一式、パストラバーサル・シンボリックリンク遮断、機密ファイル/ディレクトリ・`.git`・`.devcontainer`・`.gemio`・`*.egg-info` 保護、BFS探索と省略通知、3段階承認、サーキットブレーカー（`ToolExecutionGuard` との共有CB相互遮断含む） |
 | **Project** | `tests/test_project_developer.py` | コンテナ実体判定、脱獄構成の `SandboxSecurityError` 拒否、環境変数スクラブ、値非保持の機密キー名検出、`parse_proc_mountinfo` / `classify_workspace_entry` / `inspect_sandbox_status`、`run_sandbox_command` 全文表示・タイムアウト・プロセスキル |
-| **App** | `tests/test_app_controller_and_commands.py` | `app/` のUI非依存AST検査、`AppConfig`、全スラッシュコマンド解析（`/tools`, `/materials` 含む）、`GemioController` のAPIキー遅延設定・TOFU 信頼ストア・オンデマンドシークレット・クォータ制御・資料管理API・安全なターン中断 |
-| **TUI** | `tests/test_tui_app.py` | 最小 `80×24` での4ゾーンマウント、`PromptComposer` キー操作・Undo全消去、ユーザー入力の生テキスト保持描画 vs AI回答のMarkdown描画、`ActivityGroup` 折りたたみ、`MaterialsModal` 登録資料のプロンプト注入、`Esc` ターン中断 |
-| **TUI** | `tests/test_tui_modals.py` | 全15種 `ModalScreen`（`ToolsModal`, `ProjectToolsTrustModal`, `ToolQuotaModal`, `SecretInputModal`, `MaterialsModal` 等）の80×24表示・TOFUオンボーディング・オンデマンド入力・クォータ追加許可・`Ctrl+P` コマンドパレットの往復検証 |
-| **CLI** | `tests/test_cli_main.py` | コードベースからの `prompt_toolkit` 完全撤去＆トップレベルUI非依存AST検査、`parse_args`、非TTY/不正パス/セキュリティ違反時のプリフライト検証、`GemioApp` 起動・終了コード伝播 |
-| **Examples** | `tests/test_example_tavily_tools.py` | `examples/tools/tavily_search.py` のローダー互換・`google-genai` スキーマ生成、`POST /search`・`POST /extract` モック通信、プリフライト機密/SSRF検証、リダイレクト禁止、2MB上限、シークレットスクラブ、`[TAG_REMOVED]` 無害化、セッションLRUキャッシュ、および `ToolExecutionGuard` 連携 |
+| **App** | `tests/test_app_controller_and_commands.py` | `app/` のUI非依存AST検査、`AppConfig`、全スラッシュコマンド解析（`/tools`, `/materials` 含む）、`GemioController` の `client_factory` DI・APIキー遅延設定・TOFU 信頼ストア・オンデマンドシークレット・クォータ制御・資料管理API・安全なターン中断 |
+| **TUI** | `tests/test_tui_app.py` | `FakeLLMClient` 注入による最小 `80×24` 4ゾーンマウント、`PromptComposer` キー操作・Undo全消去、生テキスト保持描画 vs Markdown描画、`ActivityGroup` / `SummaryCard` 折りたたみ、`MaterialsModal` 登録資料の注入、`Esc` ターン中断 |
+| **TUI** | `tests/test_tui_modals.py` | `FakeLLMClient` 注入による全 `ModalScreen`（`ToolsModal`, `ProjectToolsTrustModal`, `ToolQuotaModal`, `SecretInputModal`, `MaterialsModal`, `ModelSelectModal` 等）の80×24表示・TOFU・オンデマンド入力・クォータ・`Ctrl+P` コマンドパレット往復検証 |
+| **TUI** | `tests/test_tui_links_and_redraw.py` | `FakeLLMClient` 注入による Markdown リンククリック一元処理（Webリンク / ローカルファイルプレビュー / 機密ブロック）および画面復旧（`Ctrl+L` / `F8` / `/redraw` / Footer） |
+| **CLI** | `tests/test_cli_main.py` | `prompt_toolkit` 完全撤去＆トップレベルUI非依存AST検査、`parse_args`、非TTY/不正パス/セキュリティ違反/APIキーエラー時のプリフライト検証、`GemioApp` 起動・終了コード伝播・`close()` 呼び出し |
+| **Examples** | `tests/test_example_tavily_tools.py` | `examples/tools/tavily_search.py` のローダー互換・`inspect.signature` パラメータ検証、`POST /search`・`POST /extract` モック通信、プリフライト機密/SSRF検証、リダイレクト禁止、2MB上限、シークレットスクラブ、`[TAG_REMOVED]` 無害化、セッションLRUキャッシュ、および `ToolExecutionGuard` 連携 |
+| **境界ガード** | `tests/test_architecture_boundaries.py` | AST静的解析によるプロダクション・テスト双方の `google` 依存1ファイル限定、中立モジュールのSDK/UI非依存、`FakeLLMClient` の非依存、および4層単方向依存の機械的強制 |
 
 ---
 
-### 5.2 単体テスト作成時の鉄則（オフライン・Docker不要・シークレット非混入）
+### 5.2 単体テスト作成時の鉄則（オフライン・Docker不要・FakeLLMClient活用・シークレット非混入）
 
-1. **実API通信・実Dockerデーモンへの非依存**:
+1. **実API通信・実Dockerデーモンへの非依存と `FakeLLMClient` の活用**:
    * 単体テストはネットワーク遮断コンテナ（`--network none`）内やCI環境でも100%動作しなければなりません。
-   * Gemini API 呼び出しは `unittest.mock.patch("google.genai.Client")` でモック化し、Docker CLI 呼び出しは `subprocess.run` / `subprocess.Popen` のモック化で行ってください。
+   * Core / App / CLI / TUI / ツールテストでは **`google.genai` を直接インポート・モックせず**、`tests/helpers/fake_client.py` の **`FakeLLMClient`** と `GemioController(..., client_factory=FakeLLMClient.make_factory(...))` を使用してください（`google.genai` のインポートおよび `genai.Client` モックが許可されているのは SDK 境界テスト `tests/test_core_client_and_models.py` のみであり、`tests/test_architecture_boundaries.py` で強制されています）。
+   * Docker CLI 呼び出しは `subprocess.run` / `subprocess.Popen` のモック化で行ってください。
 2. **ファイル操作テストでの `tmp_path` 使用**:
    * リポジトリ内の実ファイルを汚さないよう、必ず `pytest` 標準の `tmp_path` フィクスチャを使用してください。
 3. **シークレットスキャナー誤検知の防止**:
@@ -270,3 +275,4 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 | 2026-11-24 | AI Agent | 運用中 | Web検索支援機能の全面廃止（`#018`）に伴い、テストモジュール一覧を11モジュール構成（`test_core_agent_search.py` 削除・入力診断を `test_core_context.py` へ統合）に更新。 |
 | 2026-11-25 | AI Agent | 運用中 | Tools ガバナンス基盤強化・外部拡張基盤（`#019`）に伴い、ツール追加ガイドおよびテストモジュール一覧の検証範囲を更新。 |
 | 2026-11-28 | AI Agent | 運用中 | `#020`（Tavily 外部拡張ツール実装）に伴い、テストモジュール一覧を全12モジュール構成へ更新。 |
+| 2026-12-05 | AI Agent | 運用中 | `#021` 完了（`v0.4.1`）に伴い、SDK依存1ファイル局所化＆AST境界ガード規約、`FakeLLMClient` テスト作成鉄則、および全15テストモジュール一覧へ更新。 |

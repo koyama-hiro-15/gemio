@@ -498,3 +498,15 @@
     - `ChatTimeline.append_summary_card()` を保持された先頭 `TurnWidget` の直前（保持ターン0件時または未存在時は末尾）へスクロール位置を移動させずに挿入するよう拡張し、`GemioApp._finalize_compact_on_main()` から呼び出してトースト通知を出力するよう接続。
   - **テスト・ドキュメント同期 (`tests/test_tui_app.py`, `docs/`, `manuals/`, `memo/todo.md`)**:
     - 境界挿入・初期折りたたみ・展開時遅延レンダリング・`[Copy]` コピー・スクロール位置維持・`/rewind` 整合・`/compact 0` 末尾挿入を検証するテストを追加し、全テストスイート合格を確認。`docs/design/014_textual_tui_architecture.md`、`manuals/01_USER_MANUAL.md`、`manuals/07_ARCHITECTURE_REFERENCE.md` を更新。
+- **2026年12月05日**: `google-genai` 依存の局所化およびテスト非依存化リファクタリング完了（設計書 `#021` / **`v0.4.1`**）
+  - **中立ドメイン型・抽象クライアント契約の導入 (`src/gemio/core/llm_types.py`, `src/gemio/core/llm_client.py`)**:
+    - 外部SDK非依存の `MessageRole`, `ToolCall`, `ToolResult`, `ChatMessage`（Gemini固有 `thought_signature` 無損失往復用 `provider_payload` 保持・`with_text()` 自動クリア）, `GenerationConfig`, `TokenUsage`, `LLMResponse`、および `LLMClient(ABC)`（共通指数バックオフリトライ `_execute_with_retry()` 含む）・`TokenUsageTracker` を分離新設し、`core/__init__.py`・`gemio/__init__.py` から公開。
+  - **SDK境界局所化・Core/App層の脱 `google.genai` 移行 (`src/gemio/core/`, `src/gemio/app/controller.py`)**:
+    - `GenAIClient(LLMClient)` に中立型 ⇄ `google.genai.types` 変換層を集約し、レガシー互換用 `generate_content()` および `count_tokens()` の生 `types.Content` 直接受理を廃止して `generate()`・`count_tokens(Sequence[ChatMessage])` へ一本化。
+    - `core/context/{history,compactor,session}.py` および `core/agent.py` を `LLMClient`・中立型へ全面移行し、プロダクションコード（`src/gemio/`）の `google` 依存を `src/gemio/core/client.py` の1ファイルのみへ局所化。
+    - `GemioController` にキーワード専用 DI 引数 `client_factory` を追加し、`self.ai_client` 型を `LLMClient | None` へ緩和。
+  - **テスト非依存化と AST 境界ガードの確立 (`tests/helpers/fake_client.py`, `tests/test_architecture_boundaries.py`, 他)**:
+    - `FakeLLMClient` を整備し、SDK境界テスト（`tests/test_core_client_and_models.py`）を除く全テスト（Core / App / CLI / TUI / ツールテスト）から `google.genai` import および `genai.Client` モックを完全撤去。
+    - `tests/test_architecture_boundaries.py` により、プロダクション・テスト双方の `google` 依存1ファイル限定、中立モジュールのSDK/UI非依存、および4層単方向依存を AST 静的に強制し、全159件の自動テスト合格を確認。
+  - **パッチバージョン更新（`v0.4.0` ➔ `v0.4.1`）およびドキュメント同期**:
+    - `pyproject.toml`, `src/gemio/__init__.py`, `tests/test_core_tools_and_prompts.py`, `CHANGELOG.md`, `README.md`, `docs/README.md`, `docs/design/021_genai_dependency_isolation/`, `manuals/07_ARCHITECTURE_REFERENCE.md`, `manuals/08_CONTRIBUTING_GUIDE.md` を同期更新。

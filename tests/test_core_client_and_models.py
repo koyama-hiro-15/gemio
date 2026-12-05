@@ -117,6 +117,8 @@ def test_genai_client_initialization_model_switching_and_retry():
 
         ok_resp = MagicMock(
             text="回復しました",
+            candidates=[],
+            function_calls=None,
             usage_metadata=_make_usage(prompt=500, candidates=50, total=550),
         )
         mock_sdk.models.generate_content.side_effect = [
@@ -125,12 +127,13 @@ def test_genai_client_initialization_model_switching_and_retry():
         ]
 
         warnings: list[str] = []
-        res = client.generate_content(
-            contents=["hello"],
+        res = client.generate(
+            [ChatMessage.user("hello")],
             on_retry_warning=warnings.append,
             usage_source="chat",
         )
-        assert res is ok_resp
+        assert res.text == "回復しました"
+        assert res.raw_response is ok_resp
         assert len(warnings) == 1
         assert "サーバー混雑または通信エラーを検知しました" in warnings[0]
         assert client.token_tracker.last_prompt_tokens == 500
@@ -394,16 +397,22 @@ def test_genai_client_dynamic_model_catalog_caching_and_thinking_fallback():
         assert mock_sdk.models.get.call_count == 0
 
         # 万一 ThinkingConfig 指定で 400 INVALID_ARGUMENT が返った場合、自動で外して成功すること
-        ok_resp = MagicMock(text="フォールバック応答", usage_metadata=None)
+        ok_resp = MagicMock(
+            text="フォールバック応答",
+            candidates=[],
+            function_calls=None,
+            usage_metadata=None,
+        )
         mock_sdk.models.generate_content.side_effect = [
             Exception("400 INVALID_ARGUMENT: Thinking config is not supported for this model"),
             ok_resp,
         ]
-        res = client.generate_content(
-            contents=["hi"],
-            config={"thinking_config": types.ThinkingConfig(include_thoughts=True)},
+        res = client.generate(
+            [ChatMessage.user("hi")],
+            config=GenerationConfig(include_thoughts=True),
         )
-        assert res is ok_resp
+        assert res.text == "フォールバック応答"
+        assert res.raw_response is ok_resp
         assert mock_sdk.models.generate_content.call_count == 2
         second_cfg = mock_sdk.models.generate_content.call_args_list[1].kwargs["config"]
         assert "thinking_config" not in second_cfg
@@ -418,8 +427,6 @@ def test_token_usage_tracker_set_context_tokens_and_client_count_tokens():
     2. GenAIClient.count_tokens が system_instruction を先頭に含めて total_tokens を返し、
        API例外や非整数応答時は例外を送出せず None を返すこと
     """
-    from google.genai import types
-
     tracker = TokenUsageTracker()
     resp_chat = SimpleNamespace(
         usage_metadata=_make_usage(prompt=50_000, candidates=300, total=50_300)
@@ -443,31 +450,27 @@ def test_token_usage_tracker_set_context_tokens_and_client_count_tokens():
         mock_sdk_cls.return_value = mock_sdk
         client = GenAIClient(model_name="gemini-4-neon")
 
-        base_contents = [
-            types.Content(
-                role="user",
-                parts=[types.Part.from_text(text="要約テキスト")],
-            )
-        ]
+        base_messages = [ChatMessage.user("要約テキスト")]
         mock_sdk.models.count_tokens.return_value = SimpleNamespace(total_tokens=1_234)
         counted = client.count_tokens(
-            base_contents,
+            base_messages,
             system_instruction="システム指示",
         )
         assert counted == 1_234
         # 呼び出し引数には system_instruction が先頭に追加され、元リストは変更されないこと
-        assert len(base_contents) == 1
+        assert len(base_messages) == 1
         called_contents = mock_sdk.models.count_tokens.call_args.kwargs["contents"]
         assert len(called_contents) == 2
         assert called_contents[0].parts[0].text == "システム指示"
+        assert called_contents[1].parts[0].text == "要約テキスト"
 
         # 例外発生時および非整数（MagicMock 等）応答時は安全に None を返すこと
         mock_sdk.models.count_tokens.side_effect = RuntimeError("network error")
-        assert client.count_tokens(base_contents) is None
+        assert client.count_tokens(base_messages) is None
 
         mock_sdk.models.count_tokens.side_effect = None
         mock_sdk.models.count_tokens.return_value = MagicMock()
-        assert client.count_tokens(base_contents) is None
+        assert client.count_tokens(base_messages) is None
 
 
 def test_genai_client_neutral_generate_roundtrip_and_thought_signature_preservation():

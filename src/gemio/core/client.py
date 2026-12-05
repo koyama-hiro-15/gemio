@@ -490,79 +490,20 @@ class GenAIClient(LLMClient):
         self.token_tracker.record(llm_response, source=usage_source)
         return llm_response
 
-    def generate_content(
-        self,
-        contents: list,
-        config: dict[str, Any] | None = None,
-        model: str | None = None,
-        on_retry_warning: Callable[[str], None] | None = None,
-        max_retries: int = DEFAULT_MAX_RETRIES,
-        initial_delay: float = DEFAULT_INITIAL_BACKOFF,
-        backoff_factor: float = DEFAULT_BACKOFF_FACTOR,
-        usage_source: str = "chat",
-    ) -> Any:
-        """
-        従来の google.genai.types ベースの呼び出し互換を維持するコンテンツ生成メソッド。
-        段階移行完了まで維持し、内部ではリトライおよび Thinking 400 フォールバックを提供します。
-        """
-        target_model = resolve_model_name(model) if model else self.model_name
-        active_config = dict(config) if isinstance(config, dict) else config
-
-        def _invoke() -> Any:
-            nonlocal active_config
-            try:
-                return self._sdk_client.models.generate_content(
-                    model=target_model,
-                    contents=contents,
-                    config=active_config,
-                )
-            except Exception as err:
-                if (
-                    isinstance(active_config, dict)
-                    and "thinking_config" in active_config
-                    and self.is_thinking_unsupported_error(err)
-                ):
-                    with self._cache_lock:
-                        self._thinking_disabled_models.add(target_model)
-                    active_config = {
-                        k: v for k, v in active_config.items() if k != "thinking_config"
-                    }
-                    return self._sdk_client.models.generate_content(
-                        model=target_model,
-                        contents=contents,
-                        config=active_config,
-                    )
-                raise
-
-        response = self._execute_with_retry(
-            _invoke,
-            is_retryable=self.is_retryable_error,
-            on_retry_warning=on_retry_warning,
-            max_retries=max_retries,
-            initial_delay=initial_delay,
-            backoff_factor=backoff_factor,
-        )
-        self.token_tracker.record(response, source=usage_source)
-        return response
-
     def count_tokens(
         self,
-        messages: Sequence[Any],
+        messages: Sequence[ChatMessage],
         *,
         model: str | None = None,
         system_instruction: str | None = None,
     ) -> int | None:
         """
-        指定されたメッセージ列（ChatMessage 列または従来の types.Content 列）および
-        任意で system_instruction のトークン数を models.count_tokens API で計測して返します。
+        指定された中立 ChatMessage 列および任意で system_instruction のトークン数を
+        models.count_tokens API で計測して返します。
         API エラー時や非整数応答（モック環境等）の場合は例外を送出せず None を返します。
         """
         target_model = resolve_model_name(model) if model else self.model_name
-        raw_list = list(messages)
-        if raw_list and all(isinstance(item, ChatMessage) for item in raw_list):
-            target_contents: list[Any] = self._to_genai_contents(raw_list)
-        else:
-            target_contents = raw_list
+        target_contents: list[Any] = self._to_genai_contents(messages)
 
         if system_instruction and system_instruction.strip():
             target_contents.insert(

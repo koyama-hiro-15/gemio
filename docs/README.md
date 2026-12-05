@@ -1,7 +1,7 @@
 # 🗂️ Gemio 設計書・技術ドキュメント一覧（インデックス）
 
 **作成日:** 2026年11月17日  
-**最終更新日:** 2026年12月04日  
+**最終更新日:** 2026年12月05日  
 **ステータス:** 運用中  
 **対象範囲:** `docs/` 配下の設計書（`design/`）、技術調査資料（`tech_docs/`）、運用ルール、および開発履歴サマリー  
 
@@ -25,7 +25,7 @@
 
 ## 🎯 レイヤー別クイック逆引き（現行コード直結の主要設計書）
 
-* **Core層（通信・モデルカタログ・コンテキスト・`ChatAgent`・入力診断・Skills・Tools）**: 👉 **[`#013`](./design/013_core_package_refactoring.md)**, **[`#015`](./design/015_dynamic_model_catalog_and_thinking.md)**, **[`#018`](./design/018_remove_web_search_features.md)**（背景経緯: `#001`, `#002`, `#003`, `#011`, `#016`, `#017`）
+* **Core層（通信・`LLMClient`境界・モデルカタログ・コンテキスト・`ChatAgent`・入力診断・Skills・Tools）**: 👉 **[`#013`](./design/013_core_package_refactoring.md)**, **[`#015`](./design/015_dynamic_model_catalog_and_thinking.md)**, **[`#018`](./design/018_remove_web_search_features.md)**, **[`#021`](./design/021_genai_dependency_isolation/README.md)**（背景経緯: `#001`, `#002`, `#003`, `#011`, `#016`, `#017`）
 * **Project層（ファイル探索・3段階承認・Dockerサンドボックス・`ask_user`）**: 👉 **[`#005`](./design/005_sandbox_and_developer_mode.md)**, **[`#007`](./design/007_ask_user_tool.md)**, **[`#008`](./design/008_project_exploration_tools.md)**, **[`#009`](./design/009_edit_mode.md)**
 * **App / TUI / CLI層（`GemioController`・Textual `GemioApp`・モーダル・操作体系）**: 👉 **[`#014`](./design/014_textual_tui_architecture.md)**, **[`#015`](./design/015_dynamic_model_catalog_and_thinking.md)**, **[`#018`](./design/018_remove_web_search_features.md)**（背景経緯: `#004`, `#006`, `#011`, `#012`, `#016`, `#017`）
 
@@ -57,7 +57,7 @@
 | **#018** | **[018_remove_web_search_features.md](./design/018_remove_web_search_features.md)**<br>Web検索支援機能の全面廃止と `/materials` 手動専用化 | 2026-11-24 | Core / App / TUI / CLI | ✅ **実装完了（現行）** | Web検索支援関連（`request_user_search`, `UserSearchModal`, `+WEB`/`-WEB`, `/web`, `--no-web-search`, `core/search.py`）を全面廃止し、`/materials` と入力診断を `core/context/materials.py` へ統合維持。 |
 | **#019** | **[019_tools_governance_and_external_extensions.md](./design/019_tools_governance_and_external_extensions.md)**<br>Tools ガバナンス基盤強化および外部拡張基盤 | 2026-11-25 | Core / Project / App / TUI | ✅ **実装完了（現行）** | Tools への承認機構・AI制御・統一サーキットブレーカー・`ToolRuntimeContext`・TOFU信頼検証・`~/.gemio/` ロード・オンデマンドシークレット・クォータ制御・`/tools` UI 基盤の実装およびドキュメント同期完了。 |
 | **#020** | **[020_tavily_web_search_tools.md](./design/020_tavily_web_search_tools.md)**<br>Tavily Web検索・ページ本文抽出 外部拡張ツール | 2026-11-28 | Examples / Core / App / Tests | ✅ **実装完了（現行）** | `examples/tools/tavily_search.py`（`POST /search`・`POST /extract`）および `examples/tools/README.md` の標準ライブラリ実装、多層セキュリティ・SSRF/リダイレクト遮断・キャッシュ・`tvly-` キー検知強化を完了。 |
-| **#021** | **[021_genai_dependency_isolation/](./design/021_genai_dependency_isolation/README.md)**<br>google-genai 依存の局所化およびテスト非依存化リファクタリング | 2026-12-01 | Core / App / Tests | 🔨 **実装中（Stage 4 完了）** | 将来の OpenAI 互換実装（`#022` 予定）の前段階として、`google.genai` 依存を `core/client.py` へ局所化し、SDK境界テスト以外の全テストを非依存化・AST境界固定する段階的リファクタリング計画（Stage 0〜5）。 |
+| **#021** | **[021_genai_dependency_isolation/](./design/021_genai_dependency_isolation/README.md)**<br>google-genai 依存の局所化およびテスト非依存化リファクタリング | 2026-12-01 | Core / App / Tests | ✅ **実装完了（現行）** | 将来の OpenAI 互換実装（`#022` 予定）の前段階として、中立型 `llm_types`・`LLMClient` 契約を導入し、`google.genai` 依存を `core/client.py` へ局所化、`FakeLLMClient` による全テスト非依存化（境界テスト除く）および AST 境界ガード固定を完了（Stage 0〜5 完了・`v0.4.1`）。 |
 
 ---
 
@@ -107,3 +107,4 @@
 | 2026-12-03 | AI Agent | 運用中 | `#021` Stage 2（App層 DI 化および公開 API 整備）完了に伴いステータスを更新。 |
 | 2026-12-03 | AI Agent | 運用中 | `#021` Stage 3（Core層脱 `google.genai` 移行および Coreテスト非依存化）完了に伴いステータスを更新。 |
 | 2026-12-04 | AI Agent | 運用中 | `#021` Stage 4（App/CLI/TUI/ツールテスト全面非依存化および AST 境界ガード確立）完了に伴いステータスを更新。 |
+| 2026-12-05 | AI Agent | 運用中 | `#021` Stage 5（`GenAIClient.generate_content()` 廃止・`generate()` 一本化、`v0.4.1` 更新、ドキュメント同期）完了に伴い `#021` を `実装完了（現行）` へ更新。 |
