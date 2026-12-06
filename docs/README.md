@@ -1,7 +1,7 @@
 # 🗂️ Gemio 設計書・技術ドキュメント一覧（インデックス）
 
 **作成日:** 2026年11月17日  
-**最終更新日:** 2026年12月05日  
+**最終更新日:** 2026年12月07日  
 **ステータス:** 運用中  
 **対象範囲:** `docs/` 配下の設計書（`design/`）、技術調査資料（`tech_docs/`）、運用ルール、および開発履歴サマリー  
 
@@ -57,7 +57,9 @@
 | **#018** | **[018_remove_web_search_features.md](./design/018_remove_web_search_features.md)**<br>Web検索支援機能の全面廃止と `/materials` 手動専用化 | 2026-11-24 | Core / App / TUI / CLI | ✅ **実装完了（現行）** | Web検索支援関連（`request_user_search`, `UserSearchModal`, `+WEB`/`-WEB`, `/web`, `--no-web-search`, `core/search.py`）を全面廃止し、`/materials` と入力診断を `core/context/materials.py` へ統合維持。 |
 | **#019** | **[019_tools_governance_and_external_extensions.md](./design/019_tools_governance_and_external_extensions.md)**<br>Tools ガバナンス基盤強化および外部拡張基盤 | 2026-11-25 | Core / Project / App / TUI | ✅ **実装完了（現行）** | Tools への承認機構・AI制御・統一サーキットブレーカー・`ToolRuntimeContext`・TOFU信頼検証・`~/.gemio/` ロード・オンデマンドシークレット・クォータ制御・`/tools` UI 基盤の実装およびドキュメント同期完了。 |
 | **#020** | **[020_tavily_web_search_tools.md](./design/020_tavily_web_search_tools.md)**<br>Tavily Web検索・ページ本文抽出 外部拡張ツール | 2026-11-28 | Examples / Core / App / Tests | ✅ **実装完了（現行）** | `examples/tools/tavily_search.py`（`POST /search`・`POST /extract`）および `examples/tools/README.md` の標準ライブラリ実装、多層セキュリティ・SSRF/リダイレクト遮断・キャッシュ・`tvly-` キー検知強化を完了。 |
-| **#021** | **[021_genai_dependency_isolation/](./design/021_genai_dependency_isolation/README.md)**<br>google-genai 依存の局所化およびテスト非依存化リファクタリング | 2026-12-01 | Core / App / Tests | ✅ **実装完了（現行）** | 将来の OpenAI 互換実装（`#022` 予定）の前段階として、中立型 `llm_types`・`LLMClient` 契約を導入し、`google.genai` 依存を `core/client.py` へ局所化、`FakeLLMClient` による全テスト非依存化（境界テスト除く）および AST 境界ガード固定を完了（Stage 0〜5 完了・`v0.4.1`）。 |
+| **#021** | **[021_genai_dependency_isolation/](./design/021_genai_dependency_isolation/README.md)**<br>google-genai 依存の局所化およびテスト非依存化リファクタリング | 2026-12-01 | Core / App / Tests | ✅ **実装完了（現行）** | 将来の OpenAI 互換実装（`#023`）の前段階として、中立型 `llm_types`・`LLMClient` 契約を導入し、`google.genai` 依存を `core/client.py` へ局所化、`FakeLLMClient` による全テスト非依存化（境界テスト除く）および AST 境界ガード固定を完了（Stage 0〜5 完了・`v0.4.1`）。 |
+| **#022** | **[022_remove_in_container_mode.md](./design/022_remove_in_container_mode.md)**<br>`in_container` モード廃止・`host_docker` 一本化 | 2026-12-07 | Project / App / TUI / Tests | 📝 **設計完了（実装準備中）** | 開発者モード（`--dev`）のコンテナ内直接起動（`in_container`）、`_is_running_in_container()`、`execution_mode`、`ApiKeyModal`、遅延初期化を全面撤去し、`docker exec` 委譲方式へ一本化する設計・作業計画。 |
+| **#023** | **[023_openai_compat_mvp/](./design/023_openai_compat_mvp/README.md)**<br>OpenAI 互換クライアント実装（MVP） | 2026-12-07 | Core / App / CLI / TUI / Tests | 📝 **設計完了（実装準備中）** | `openai` SDK の 1 ファイル局所化（`core/openai_client.py`）、Python 関数 ➔ JSON Schema 変換器、壊れた引数 JSON 再試行、`--provider` / `--base-url` 結線、モデル名解決分離を含む MVP 設計・全体作業計画。 |
 
 ---
 
@@ -108,3 +110,4 @@
 | 2026-12-03 | AI Agent | 運用中 | `#021` Stage 3（Core層脱 `google.genai` 移行および Coreテスト非依存化）完了に伴いステータスを更新。 |
 | 2026-12-04 | AI Agent | 運用中 | `#021` Stage 4（App/CLI/TUI/ツールテスト全面非依存化および AST 境界ガード確立）完了に伴いステータスを更新。 |
 | 2026-12-05 | AI Agent | 運用中 | `#021` Stage 5（`GenAIClient.generate_content()` 廃止・`generate()` 一本化、`v0.4.1` 更新、ドキュメント同期）完了に伴い `#021` を `実装完了（現行）` へ更新。 |
+| 2026-12-07 | AI Agent | 運用中 | `#022`（`022_remove_in_container_mode.md`）および `#023`（`023_openai_compat_mvp/README.md`）の作成（ステータス: `設計完了（実装準備中）`）に伴い一覧表を更新。 |
