@@ -28,7 +28,6 @@ class SessionSnapshot:
     project_name: str
     project_path: Path
     is_dev_mode: bool
-    execution_mode: str
     container_name: str | None
     approval_mode: str
     current_model: str
@@ -56,8 +55,6 @@ class SessionSnapshot:
         """ステータスバー向けのコンパクトな動作モード表記を返します。"""
         if not self.is_dev_mode:
             return "STD"
-        if self.execution_mode == "in_container":
-            return "DEV:in-container"
         label = self.container_name or "docker"
         return f"DEV:{label}"
 
@@ -66,8 +63,6 @@ class SessionSnapshot:
         """ウェルカム表示や診断画面向けの日本語動作モード表記を返します。"""
         if not self.is_dev_mode:
             return "基本モード (Standard)"
-        if self.execution_mode == "in_container":
-            return "開発者モード (Dev Container内実行)"
         return f"開発者モード (Docker: {self.container_name})"
 
     @property

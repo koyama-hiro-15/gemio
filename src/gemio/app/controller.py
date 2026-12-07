@@ -7,7 +7,6 @@ LLMClient（デフォルト: GenAIClient）、ChatSession、ChatAgent、SecretSt
 型付きユースケースAPIを提供します。
 """
 
-import os
 from pathlib import Path
 import threading
 from typing import Any, Callable
@@ -56,14 +55,6 @@ from gemio.project import (
 )
 
 _UNSET = object()
-
-
-def _has_env_gemini_api_key() -> bool:
-    """環境変数に GEMINI_API_KEY または GOOGLE_API_KEY が非空で設定されているか判定します。"""
-    return any(
-        bool(os.environ.get(key, "").strip())
-        for key in ("GEMINI_API_KEY", "GOOGLE_API_KEY")
-    )
 
 
 class GemioController:
@@ -141,21 +132,12 @@ class GemioController:
         self.chat_session = ChatSession()
         self._setup_tools_skills_and_prompts()
 
-        self.ai_client: LLMClient | None = None
-        self.chat_agent: ChatAgent | None = None
-
-        in_container_without_key = (
-            isinstance(self.project, DeveloperProject)
-            and self.project.execution_mode == "in_container"
-            and not _has_env_gemini_api_key()
-            and not (api_key and api_key.strip())
-        )
-        self._needs_api_key_input: bool = in_container_without_key
-        if not self._needs_api_key_input:
-            self._init_ai_agents(api_key=api_key)
+        self.ai_client: LLMClient
+        self.chat_agent: ChatAgent
+        self._init_ai_agents(api_key=api_key)
 
     # =====================================================================
-    # 1. 初期化・対話ハンドラバインド・APIキー設定
+    # 1. 初期化・対話ハンドラバインド・初期同意設定
     # =====================================================================
 
     def _create_project(self, initial_approval_mode: str) -> Project:
@@ -268,9 +250,10 @@ class GemioController:
         )
 
     def _init_ai_agents(self, api_key: str | None = None) -> None:
-        if self.ai_client is not None:
+        prev_client = getattr(self, "ai_client", None)
+        if prev_client is not None:
             try:
-                self.ai_client.close()
+                prev_client.close()
             except Exception:
                 pass
 
@@ -297,32 +280,6 @@ class GemioController:
         self._interaction_handler = handler
 
     @property
-    def needs_api_key_input(self) -> bool:
-        """コンテナ内起動時にユーザーからのAPIキー直接入力が未完了かどうかを返します。"""
-        return self._needs_api_key_input
-
-    @property
-    def is_in_container(self) -> bool:
-        """現在 Dev Container 等のコンテナ内起動モード（in_container）で動作しているかを返します。"""
-        return (
-            isinstance(self.project, DeveloperProject)
-            and self.project.execution_mode == "in_container"
-        )
-
-    @property
-    def is_client_ready(self) -> bool:
-        """AIクライアント（LLMClient）および ChatAgent が初期化完了しているかを返します。"""
-        return self.ai_client is not None and self.chat_agent is not None
-
-    def set_api_key(self, api_key: str) -> None:
-        """ユーザーから入力された API キーを用いてクライアントとエージェントを初期化します。"""
-        cleaned = api_key.strip()
-        if not cleaned:
-            raise ValueError("APIキーが空です。")
-        self._init_ai_agents(api_key=cleaned)
-        self._needs_api_key_input = False
-
-    @property
     def needs_initial_trust_consent(self) -> bool:
         """起動オプション --trust に対する初期同意確認が未解決かどうかを返します。"""
         return not self._trust_consent_resolved
@@ -337,12 +294,6 @@ class GemioController:
         self.project.set_approval_mode(mode)
         self._trust_consent_resolved = True
         return mode, fallback
-
-    def _ensure_client_ready(self) -> None:
-        if not self.is_client_ready:
-            raise RuntimeError(
-                "AIクライアントが初期化されていません。先にAPIキーを設定してください。"
-            )
 
     # =====================================================================
     # 2. Project / ToolExecutionGuard / ChatAgent からの同期コールバック中継
@@ -602,7 +553,6 @@ class GemioController:
     def get_snapshot(self) -> SessionSnapshot:
         """UI のステータスバーや診断表示向けの不変状態スナップショットを返します。"""
         is_dev = isinstance(self.project, DeveloperProject)
-        exec_mode = self.project.execution_mode if is_dev else ""
         container = self.project.container_name if is_dev else None
         usage = self.get_token_usage()
 
@@ -610,7 +560,6 @@ class GemioController:
             project_name=self.project_path.name or str(self.project_path),
             project_path=self.project_path,
             is_dev_mode=is_dev,
-            execution_mode=exec_mode,
             container_name=container,
             approval_mode=self.project.approval_mode,
             current_model=self.current_model,
@@ -690,43 +639,32 @@ class GemioController:
     @property
     def has_cached_models(self) -> bool:
         """APIからモデル一覧を一度でも取得・キャッシュ済みかどうかを返します。"""
-        return (
-            self.ai_client is not None
-            and self.ai_client.get_cached_models() is not None
-        )
+        return self.ai_client.get_cached_models() is not None
 
     def get_cached_models(self) -> list[ModelInfo]:
         """
         通信を行わず即座に利用可能なモデル一覧（キャッシュ未取得時はフォールバック一覧）を返します。
         """
-        if self.ai_client is not None:
-            cached = self.ai_client.get_cached_models()
-            if cached is not None:
-                return cached
+        cached = self.ai_client.get_cached_models()
+        if cached is not None:
+            return cached
         return get_fallback_model_catalog()
 
     def fetch_available_models(self, *, force_refresh: bool = False) -> list[ModelInfo]:
         """
         API からテキスト生成対応モデルの一覧とスペックを取得し、キャッシュを更新して返します。
         """
-        if self.ai_client is not None:
-            return self.ai_client.list_available_models(force_refresh=force_refresh)
-        return get_fallback_model_catalog()
+        return self.ai_client.list_available_models(force_refresh=force_refresh)
 
     def get_current_model_info(self) -> ModelInfo | None:
         """現在のAIモデルに関するキャッシュ済みスペック情報があれば返します。"""
-        if self.ai_client is not None:
-            return self.ai_client.get_cached_model_info(self.current_model)
-        return None
+        return self.ai_client.get_cached_model_info(self.current_model)
 
     def set_model(self, model_name_or_alias: str) -> str:
         """使用するAIモデルを切り替え、解決後のモデル名を返します。"""
         resolved = resolve_model_name(model_name_or_alias)
-        if self.ai_client is not None:
-            self.ai_client.set_model(resolved)
-            self.current_model = self.ai_client.model_name
-        else:
-            self.current_model = resolved
+        self.ai_client.set_model(resolved)
+        self.current_model = self.ai_client.model_name
         return self.current_model
 
     def list_materials(self) -> list[ReferenceMaterial]:
@@ -797,8 +735,6 @@ class GemioController:
         成功した場合のみ token_tracker の直近コンテキスト量（last_prompt_tokens）を更新します。
         失敗時は既存の値を維持します。
         """
-        if self.ai_client is None:
-            return
         request_contents = self.chat_session.build_request_contents()
         system_instruction = self.prompt_composer.compose()
         measured_tokens = self.ai_client.count_tokens(
@@ -814,8 +750,6 @@ class GemioController:
         on_retry_warning: Callable[[str], None] | None = None,
     ) -> CompactionResult:
         """古い対話ターン群を構造化要約へ圧縮し、成功時は直近コンテキスト量を再計測して更新します。"""
-        self._ensure_client_ready()
-        assert self.ai_client is not None
         result = self.chat_session.compact(
             client=self.ai_client,
             keep_recent_turns=keep_recent_turns,
@@ -946,9 +880,6 @@ class GemioController:
         """
         通常のプロンプト入力に対するAI思考・ツール実行ループを1ターン実行します。
         """
-        self._ensure_client_ready()
-        assert self.chat_agent is not None
-
         cancel_event = self._begin_execution()
         try:
             return self.chat_agent.process_prompt(

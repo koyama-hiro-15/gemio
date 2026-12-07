@@ -57,7 +57,6 @@ from gemio.tui.messages import (
     PromptSubmitted,
 )
 from gemio.tui.screens import (
-    ApiKeyModal,
     ApprovalModal,
     AskUserModal,
     FilePreviewModal,
@@ -178,23 +177,7 @@ class GemioApp(App[int]):
         self._run_startup_onboarding()
 
     def _run_startup_onboarding(self) -> None:
-        """起動直後に必要なモーダル（コンテナAPIキー入力 ➔ トラスト同意 ➔ 拡張ツールTOFU確認 ➔ サンドボックス検査）を順次実行します。"""
-        if self.controller.needs_api_key_input:
-            self.push_screen(
-                ApiKeyModal(),
-                callback=self._on_startup_api_key_entered,
-            )
-            return
-        self._continue_onboarding_trust_consent()
-
-    def _on_startup_api_key_entered(self, entered_key: str | None) -> None:
-        if not entered_key:
-            self.controller.close()
-            self.exit(result=1, return_code=1)
-            return
-        self.controller.set_api_key(entered_key)
-        self.refresh_status_and_welcome()
-        self.notify("APIキーを受け付けました。")
+        """起動直後に必要なモーダル（トラスト同意 ➔ 拡張ツールTOFU確認 ➔ サンドボックス検査）を順次実行します。"""
         self._continue_onboarding_trust_consent()
 
     def _continue_onboarding_trust_consent(self) -> None:
@@ -349,9 +332,7 @@ class GemioApp(App[int]):
         can_open_external = False
 
         if parsed.kind == "web":
-            allow_browser = can_open_browser(
-                in_container=self.controller.is_in_container
-            )
+            allow_browser = can_open_browser()
         elif parsed.kind == "local_file":
             if parsed.resolved_path is not None:
                 can_preview, _, preview_note = (
@@ -390,10 +371,7 @@ class GemioApp(App[int]):
             self.copy_to_clipboard(parsed.copy_text)
             self.notify("クリップボードにコピーしました。")
         elif action == "open_browser":
-            ok, msg = open_url_in_browser(
-                parsed.raw_href,
-                in_container=self.controller.is_in_container,
-            )
+            ok, msg = open_url_in_browser(parsed.raw_href)
             self.notify(msg, severity="information" if ok else "warning")
         elif action == "preview":
             self._open_local_file_preview(parsed)
@@ -642,13 +620,6 @@ class GemioApp(App[int]):
     # =====================================================================
 
     def _start_chat_worker(self, prompt_text: str) -> None:
-        if not self.controller.is_client_ready:
-            self.notify(
-                "APIキーが設定されていません。先にAPIキーを入力してください。",
-                severity="error",
-            )
-            return
-
         turn_widget = TurnWidget(prompt_text)
         self.timeline.mount_entry(turn_widget, force_scroll=True)
         self.activity_bar.start_busy("Gemioが思考・実行中...")
@@ -734,9 +705,6 @@ class GemioApp(App[int]):
     def _start_compact_worker(self, keep_recent_turns: int) -> None:
         if self.controller.is_busy:
             self.notify("AI処理中はコンテキスト圧縮を実行できません。", severity="warning")
-            return
-        if not self.controller.is_client_ready:
-            self.notify("APIキーが設定されていません。", severity="error")
             return
         self.activity_bar.start_busy("古い対話履歴を構造化要約へ圧縮中...")
         self._run_compact_in_thread(keep_recent_turns)
@@ -931,10 +899,7 @@ class GemioApp(App[int]):
                 fetch_callback=lambda force: self.controller.fetch_available_models(
                     force_refresh=force
                 ),
-                auto_fetch=(
-                    self.controller.is_client_ready
-                    and not self.controller.has_cached_models
-                ),
+                auto_fetch=(not self.controller.has_cached_models),
             ),
             callback=self._on_model_selected,
         )

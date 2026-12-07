@@ -1,7 +1,6 @@
 import fnmatch
 import json
 import os
-import shutil
 import signal
 import stat
 import subprocess
@@ -365,7 +364,7 @@ def classify_workspace_entry(
 class DeveloperProject(Project):
     """
     開発者モード（--dev）用のプロジェクトクラス。
-    Dev Container内起動（In-Container）およびホストOSからのコンテナ委譲実行（Host-Orchestrated）の両方に対応し、
+    ホストOSから対象Dockerコンテナへの委譲実行（docker exec）に対応し、
     安全性が検証されたDockerサンドボックス内でのみシェルコマンドを実行します。
     """
 
@@ -400,7 +399,6 @@ class DeveloperProject(Project):
             circuit_breaker=circuit_breaker,
         )
         self.container_name: str | None = container_name
-        self.execution_mode: str = ""  # "in_container" または "host_docker"
         self.container_workspace_dir: str = f"/workspaces/{self.project_path.name}"
         self._active_process: subprocess.Popen | None = None
         self._last_inspect_info: dict[str, Any] = {}
@@ -443,71 +441,6 @@ class DeveloperProject(Project):
         """
         self.terminate_active_process()
         super()._kill_process()
-
-    @staticmethod
-    def _is_running_in_container() -> bool:
-        """
-        現在プロセスがLinuxコンテナ（Docker / Podman）の内部で動作しているかを厳格に判定します。
-        ホストOS上の環境変数による誤判定（ホストOSでの誤実行）を防ぐため、
-        Linuxプラットフォームかつコンテナ実体ファイルが存在する場合のみ True を返します。
-        """
-        if sys.platform != "linux":
-            return False
-        if Path("/.dockerenv").exists() or Path("/run/.containerenv").exists():
-            return True
-        return False
-
-    @staticmethod
-    def _disable_process_dumpable() -> None:
-        """
-        Linuxコンテナ内で実行時、子プロセスから親プロセス（Gemio自身）のメモリ（/proc/$PPID/mem や ptrace）を
-        読み取られるのを防ぐため、prctl(PR_SET_DUMPABLE, 0) を設定します。
-        """
-        if sys.platform != "linux":
-            return
-        try:
-            import ctypes
-            libc = ctypes.CDLL("libc.so.6", use_errno=True)
-            PR_SET_DUMPABLE = 4
-            libc.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0)
-        except Exception:
-            pass
-
-    @staticmethod
-    def _validate_in_container_security() -> None:
-        """
-        コンテナ内部で起動されている場合の致命的なセキュリティ境界（docker.sockマウント、特権モード）を検査します。
-        ※環境変数内の各種APIキーについては起動を妨げず、診断ステータスで強い警告（danger）として通知します。
-        """
-        # 1. Dockerソケットのマウント検査
-        if Path("/var/run/docker.sock").exists():
-            raise SandboxSecurityError(
-                "[SECURITY_ALERT] コンテナ内に '/var/run/docker.sock' が検出されました。\n"
-                "ホストOSのDockerデーモンを乗っ取られるリスクがあるため、開発者モードの実行を拒否しました。"
-            )
-
-        # 2. Linux Capabilities による特権モード (--privileged) 検査
-        status_path = Path("/proc/1/status")
-        if status_path.exists():
-            try:
-                status_text = status_path.read_text(encoding="utf-8", errors="ignore")
-                for line in status_text.splitlines():
-                    if line.startswith("CapEff:"):
-                        cap_hex = line.split(":", 1)[1].strip().lower()
-                        # 特権コンテナの全ビット有効マスク (0000003fffffffff / 000001ffffffffff / ffffffffffffffff)
-                        if cap_hex in (
-                            "0000003fffffffff",
-                            "000001ffffffffff",
-                            "ffffffffffffffff",
-                        ):
-                            raise SandboxSecurityError(
-                                "[SECURITY_ALERT] 特権モード (--privileged) で起動されたコンテナが検出されました。\n"
-                                "コンテナエスケープのリスクがあるため、開発者モードの実行を拒否しました。"
-                            )
-            except SandboxSecurityError:
-                raise
-            except Exception:
-                pass
 
     @staticmethod
     def _sanitize_inspect_info(info: dict[str, Any]) -> dict[str, Any]:
@@ -701,19 +634,11 @@ class DeveloperProject(Project):
 
     def _verify_and_setup_sandbox(self) -> None:
         """
-        起動環境を判別し、コンテナ内実行またはホストからのDockerコンテナ委譲実行のセットアップを行います。
+        ホストOSから委譲実行するDockerコンテナを特定し、安全性検証およびセットアップを行います。
         安全性が確認できない場合は SandboxSecurityError を送出します。
         """
-        if not self.container_name and self._is_running_in_container():
-            self._validate_in_container_security()
-            self._disable_process_dumpable()
-            self.container_workspace_dir = str(self.project_path)
-            self.execution_mode = "in_container"
-            return
-
         target = self.container_name or self._discover_container_for_workspace()
         self._validate_and_configure_docker_container(target)
-        self.execution_mode = "host_docker"
 
     def _collect_local_workspace_raw_entries(self, root_dir: Path) -> list[dict[str, Any]]:
         """
@@ -936,47 +861,23 @@ class DeveloperProject(Project):
         """
         detected: set[str] = set()
 
-        if self.execution_mode == "in_container":
-            # 1. 現在のプロセス環境変数 (os.environ) からキー名のみを検査
-            for key in os.environ.keys():
-                if is_sensitive_env_key(key) and bool(os.environ.get(key, "").strip()):
-                    detected.add(key.strip())
-
-            # 2. コンテナ初期プロセス (/proc/1/environ) からキー名のみを検査（値部分はデコード・保持しない）
-            proc1_env_path = Path("/proc/1/environ")
-            if proc1_env_path.exists():
-                try:
-                    proc1_bytes = proc1_env_path.read_bytes()
-                    for env_b in proc1_bytes.split(b"\x00"):
-                        if b"=" not in env_b:
-                            continue
-                        key_b, val_b = env_b.split(b"=", 1)
-                        if not val_b.strip():
-                            continue
-                        key_name = key_b.decode("utf-8", errors="ignore").strip()
-                        if key_name and is_sensitive_env_key(key_name):
-                            detected.add(key_name)
-                except Exception:
-                    pass
-        else:
-            # host_docker モード:
-            # 1. docker inspect の Config.Env（サニタイズ済み）から非空の機密キー名を抽出
-            target_inspect = inspect_data if inspect_data is not None else self._last_inspect_info
-            config_sec = (target_inspect or {}).get("Config") or {}
-            env_list = config_sec.get("Env") or []
-            if isinstance(env_list, list):
-                for item in env_list:
-                    if not isinstance(item, str) or "=" not in item:
-                        continue
-                    key_part, val_part = item.split("=", 1)
-                    key_name = key_part.strip()
-                    if key_name and val_part.strip() and is_sensitive_env_key(key_name):
-                        detected.add(key_name)
-
-            # 2. docker exec プローブで取得した非空環境変数キー名から機密キー名を抽出
-            for key_name in self._last_probed_env_keys:
-                if key_name and is_sensitive_env_key(key_name):
+        # 1. docker inspect の Config.Env（サニタイズ済み）から非空の機密キー名を抽出
+        target_inspect = inspect_data if inspect_data is not None else self._last_inspect_info
+        config_sec = (target_inspect or {}).get("Config") or {}
+        env_list = config_sec.get("Env") or []
+        if isinstance(env_list, list):
+            for item in env_list:
+                if not isinstance(item, str) or "=" not in item:
+                    continue
+                key_part, val_part = item.split("=", 1)
+                key_name = key_part.strip()
+                if key_name and val_part.strip() and is_sensitive_env_key(key_name):
                     detected.add(key_name)
+
+        # 2. docker exec プローブで取得した非空環境変数キー名から機密キー名を抽出
+        for key_name in self._last_probed_env_keys:
+            if key_name and is_sensitive_env_key(key_name):
+                detected.add(key_name)
 
         return sorted(detected)
 
@@ -1010,155 +911,117 @@ class DeveloperProject(Project):
             "no_new_privileges": False,
         }
 
-        if self.execution_mode == "host_docker":
-            # 1. docker inspect による最新コンテナ設定の取得（環境変数の値は即座にマスク）
-            inspect_data = self._last_inspect_info
-            if self.container_name:
-                try:
-                    res = subprocess.run(
-                        ["docker", "inspect", str(self.container_name)],
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        timeout=10,
-                    )
-                    if res.returncode == 0 and res.stdout.strip():
-                        data_list = json.loads(res.stdout)
-                        if data_list:
-                            inspect_data = self._sanitize_inspect_info(data_list[0])
-                            self._last_inspect_info = inspect_data
-                except Exception:
-                    pass
-
-            host_cfg = (inspect_data or {}).get("HostConfig") or {}
-            config_sec = (inspect_data or {}).get("Config") or {}
-
-            net_mode = str(host_cfg.get("NetworkMode") or "default").lower()
-            network_info["mode"] = net_mode
-            network_info["is_isolated"] = net_mode == "none"
-
-            resources_info["readonly_rootfs"] = bool(host_cfg.get("ReadonlyRootfs", False))
-            mem_bytes = int(host_cfg.get("Memory") or 0)
-            if mem_bytes > 0:
-                resources_info["memory_limit"] = f"{mem_bytes / (1024 ** 3):.2f} GB"
-            nano_cpus = int(host_cfg.get("NanoCpus") or 0)
-            if nano_cpus > 0:
-                resources_info["cpus"] = f"{nano_cpus / 1e9:.2f} CPUs"
-            pids_lim = int(host_cfg.get("PidsLimit") or 0)
-            if pids_lim > 0:
-                resources_info["pids_limit"] = str(pids_lim)
-            resources_info["cap_drop"] = list(host_cfg.get("CapDrop") or [])
-            sec_opts = [str(s) for s in (host_cfg.get("SecurityOpt") or [])]
-            resources_info["no_new_privileges"] = any("no-new-privileges" in s for s in sec_opts)
-
-            # docker inspect の Mounts をマップに反映
-            norm_project = str(self.project_path).replace("\\", "/").lower().rstrip("/")
-            for m in (inspect_data or {}).get("Mounts") or []:
-                dst = (m.get("Destination") or "").replace("\\", "/").rstrip("/")
-                if not dst:
-                    continue
-                src = (m.get("Source") or "").replace("\\", "/")
-                src_lower = src.lower().rstrip("/")
-                m_type = str(m.get("Type") or "bind").lower()
-                rw_flag = bool(m.get("RW", True))
-                is_null = src_lower in ("/dev/null", "nul")
-                is_isolated = (
-                    m_type in ("volume", "tmpfs")
-                    or (dst != workspace_dir and not src_lower.startswith(norm_project) and not is_null)
+        # 1. docker inspect による最新コンテナ設定の取得（環境変数の値は即座にマスク）
+        inspect_data = self._last_inspect_info
+        if self.container_name:
+            try:
+                res = subprocess.run(
+                    ["docker", "inspect", str(self.container_name)],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=10,
                 )
-                mounts_map[dst] = {
-                    "destination": dst,
-                    "source": "/dev/null" if is_null else src,
-                    "rw": rw_flag and not is_null,
-                    "fstype": m_type,
-                    "is_dev_null": is_null,
-                    "is_isolated_volume": is_isolated,
-                }
+                if res.returncode == 0 and res.stdout.strip():
+                    data_list = json.loads(res.stdout)
+                    if data_list:
+                        inspect_data = self._sanitize_inspect_info(data_list[0])
+                        self._last_inspect_info = inspect_data
+            except Exception:
+                pass
 
-            cfg_user = str(config_sec.get("User") or "").strip()
-            if cfg_user:
-                user_info["user_str"] = cfg_user
-                if cfg_user in ("0", "root") or cfg_user.startswith("0:"):
-                    user_info["uid"] = 0
-                    user_info["is_root"] = True
+        host_cfg = (inspect_data or {}).get("HostConfig") or {}
+        config_sec = (inspect_data or {}).get("Config") or {}
 
-            # 2. docker exec プローブでコンテナ内部の実効UID/GID、/proc/self/mountinfo、statを取得
-            id_str, mountinfo_text, probe_entries = self._probe_container_via_exec()
-            if id_str:
-                user_info["user_str"] = id_str
-                if "uid=0(" in id_str or id_str.startswith("uid=0 "):
-                    user_info["uid"] = 0
-                    user_info["is_root"] = True
-                else:
-                    for token in id_str.split():
-                        if token.startswith("uid="):
-                            num_part = token[4:].split("(", 1)[0]
-                            if num_part.isdigit():
-                                user_info["uid"] = int(num_part)
-                                user_info["is_root"] = int(num_part) == 0
-                        elif token.startswith("gid="):
-                            num_part = token[4:].split("(", 1)[0]
-                            if num_part.isdigit():
-                                user_info["gid"] = int(num_part)
+        net_mode = str(host_cfg.get("NetworkMode") or "default").lower()
+        network_info["mode"] = net_mode
+        network_info["is_isolated"] = net_mode == "none"
 
-            if mountinfo_text:
-                proc_mounts = parse_proc_mountinfo(mountinfo_text)
-                for m_dst, m_data in proc_mounts.items():
-                    norm_dst = m_dst.rstrip("/") or "/"
-                    if norm_dst in mounts_map:
-                        mounts_map[norm_dst]["rw"] = mounts_map[norm_dst]["rw"] and m_data["rw"]
-                        if m_data["is_dev_null"]:
-                            mounts_map[norm_dst]["is_dev_null"] = True
-                            mounts_map[norm_dst]["source"] = "/dev/null"
-                            mounts_map[norm_dst]["rw"] = False
-                        if m_data["is_isolated_volume"]:
-                            mounts_map[norm_dst]["is_isolated_volume"] = True
-                    elif norm_dst == "/" or norm_dst == workspace_dir or norm_dst.startswith(workspace_dir + "/"):
-                        mounts_map[norm_dst] = m_data
+        resources_info["readonly_rootfs"] = bool(host_cfg.get("ReadonlyRootfs", False))
+        mem_bytes = int(host_cfg.get("Memory") or 0)
+        if mem_bytes > 0:
+            resources_info["memory_limit"] = f"{mem_bytes / (1024 ** 3):.2f} GB"
+        nano_cpus = int(host_cfg.get("NanoCpus") or 0)
+        if nano_cpus > 0:
+            resources_info["cpus"] = f"{nano_cpus / 1e9:.2f} CPUs"
+        pids_lim = int(host_cfg.get("PidsLimit") or 0)
+        if pids_lim > 0:
+            resources_info["pids_limit"] = str(pids_lim)
+        resources_info["cap_drop"] = list(host_cfg.get("CapDrop") or [])
+        sec_opts = [str(s) for s in (host_cfg.get("SecurityOpt") or [])]
+        resources_info["no_new_privileges"] = any("no-new-privileges" in s for s in sec_opts)
 
-            raw_entries = (
-                probe_entries
-                if probe_entries is not None
-                else self._collect_local_workspace_raw_entries(self.project_path)
+        # docker inspect の Mounts をマップに反映
+        norm_project = str(self.project_path).replace("\\", "/").lower().rstrip("/")
+        for m in (inspect_data or {}).get("Mounts") or []:
+            dst = (m.get("Destination") or "").replace("\\", "/").rstrip("/")
+            if not dst:
+                continue
+            src = (m.get("Source") or "").replace("\\", "/")
+            src_lower = src.lower().rstrip("/")
+            m_type = str(m.get("Type") or "bind").lower()
+            rw_flag = bool(m.get("RW", True))
+            is_null = src_lower in ("/dev/null", "nul")
+            is_isolated = (
+                m_type in ("volume", "tmpfs")
+                or (dst != workspace_dir and not src_lower.startswith(norm_project) and not is_null)
             )
-        else:
-            # In-Container モード: コンテナ内部のPythonプロセスから直接検査
-            uid_val = os.getuid() if hasattr(os, "getuid") else 1000
-            gid_val = os.getgid() if hasattr(os, "getgid") else 1000
-            user_info = {
-                "uid": uid_val,
-                "gid": gid_val,
-                "user_str": f"uid={uid_val} gid={gid_val}",
-                "is_root": uid_val == 0,
+            mounts_map[dst] = {
+                "destination": dst,
+                "source": "/dev/null" if is_null else src,
+                "rw": rw_flag and not is_null,
+                "fstype": m_type,
+                "is_dev_null": is_null,
+                "is_isolated_volume": is_isolated,
             }
-            mountinfo_path = Path("/proc/self/mountinfo")
-            if mountinfo_path.exists():
-                try:
-                    mounts_map = parse_proc_mountinfo(
-                        mountinfo_path.read_text(encoding="utf-8", errors="ignore")
-                    )
-                except Exception:
-                    pass
-            if "/" in mounts_map:
-                resources_info["readonly_rootfs"] = not mounts_map["/"].get("rw", True)
 
-            # ネットワークインターフェースの有無からオフライン状態を推定
-            net_dev_path = Path("/proc/net/dev")
-            if net_dev_path.exists():
-                try:
-                    devs = [
-                        line.split(":", 1)[0].strip()
-                        for line in net_dev_path.read_text(encoding="utf-8", errors="ignore").splitlines()
-                        if ":" in line
-                    ]
-                    non_lo = [d for d in devs if d != "lo"]
-                    network_info["mode"] = "none" if not non_lo else f"container ({', '.join(non_lo)})"
-                    network_info["is_isolated"] = not non_lo
-                except Exception:
-                    pass
+        cfg_user = str(config_sec.get("User") or "").strip()
+        if cfg_user:
+            user_info["user_str"] = cfg_user
+            if cfg_user in ("0", "root") or cfg_user.startswith("0:"):
+                user_info["uid"] = 0
+                user_info["is_root"] = True
 
-            raw_entries = self._collect_local_workspace_raw_entries(self.project_path)
+        # 2. docker exec プローブでコンテナ内部の実効UID/GID、/proc/self/mountinfo、statを取得
+        id_str, mountinfo_text, probe_entries = self._probe_container_via_exec()
+        if id_str:
+            user_info["user_str"] = id_str
+            if "uid=0(" in id_str or id_str.startswith("uid=0 "):
+                user_info["uid"] = 0
+                user_info["is_root"] = True
+            else:
+                for token in id_str.split():
+                    if token.startswith("uid="):
+                        num_part = token[4:].split("(", 1)[0]
+                        if num_part.isdigit():
+                            user_info["uid"] = int(num_part)
+                            user_info["is_root"] = int(num_part) == 0
+                    elif token.startswith("gid="):
+                        num_part = token[4:].split("(", 1)[0]
+                        if num_part.isdigit():
+                            user_info["gid"] = int(num_part)
+
+        if mountinfo_text:
+            proc_mounts = parse_proc_mountinfo(mountinfo_text)
+            for m_dst, m_data in proc_mounts.items():
+                norm_dst = m_dst.rstrip("/") or "/"
+                if norm_dst in mounts_map:
+                    mounts_map[norm_dst]["rw"] = mounts_map[norm_dst]["rw"] and m_data["rw"]
+                    if m_data["is_dev_null"]:
+                        mounts_map[norm_dst]["is_dev_null"] = True
+                        mounts_map[norm_dst]["source"] = "/dev/null"
+                        mounts_map[norm_dst]["rw"] = False
+                    if m_data["is_isolated_volume"]:
+                        mounts_map[norm_dst]["is_isolated_volume"] = True
+                elif norm_dst == "/" or norm_dst == workspace_dir or norm_dst.startswith(workspace_dir + "/"):
+                    mounts_map[norm_dst] = m_data
+
+        raw_entries = (
+            probe_entries
+            if probe_entries is not None
+            else self._collect_local_workspace_raw_entries(self.project_path)
+        )
 
         # ワークスペース自体のRW判定
         ws_mount = mounts_map.get(workspace_dir)
@@ -1177,8 +1040,7 @@ class DeveloperProject(Project):
                         "AIが実行するシェルコマンドやテストコードから環境変数（env や /proc/*/environ）経由で値が読み取られるリスクがあります。"
                     ),
                     "recommendation": (
-                        "テスト対象アプリで必須でない場合は、compose.yaml / devcontainer.json / docker run -e やシェルの環境変数から削除してください"
-                        "（Dev Container内起動時は環境変数を削除すると起動時セキュア入力プロンプトが利用できます）。"
+                        "テスト対象アプリで必須でない場合は、compose.yaml / devcontainer.json / docker run -e やシェルの環境変数から削除してください。"
                     ),
                 }
             )
@@ -1243,8 +1105,7 @@ class DeveloperProject(Project):
         ]
 
         return {
-            "execution_mode": self.execution_mode,
-            "container_name": self.container_name or "in-container",
+            "container_name": self.container_name or "",
             "workspace_dir": workspace_dir,
             "workspace_rw": workspace_rw,
             "user": user_info,
@@ -1290,11 +1151,7 @@ class DeveloperProject(Project):
             rel_workdir = resolved_workdir.relative_to(self.project_path)
             rel_workdir_str = str(rel_workdir).replace("\\", "/") if str(rel_workdir) != "." else "."
 
-            env_label = (
-                "Dev Container (In-Container)"
-                if self.execution_mode == "in_container"
-                else f"Docker Container ({self.container_name})"
-            )
+            env_label = f"Docker Container ({self.container_name})"
             clean_desc = " ".join(description.strip().splitlines()) if description else ""
             if not clean_desc:
                 desc_display = "(説明なし)"
@@ -1321,28 +1178,24 @@ class DeveloperProject(Project):
 
             clean_env = scrub_environment(os.environ)
 
-            if self.execution_mode == "in_container":
-                shell_bin = "/bin/bash" if shutil.which("/bin/bash") else "/bin/sh"
-                exec_args = [shell_bin, "-c", command]
-                exec_cwd = str(resolved_workdir)
-            elif self.execution_mode == "host_docker":
-                if rel_workdir_str == ".":
-                    container_cwd = self.container_workspace_dir
-                else:
-                    container_cwd = str(PurePosixPath(self.container_workspace_dir) / rel_workdir_str)
-                exec_args = [
-                    "docker",
-                    "exec",
-                    "-w",
-                    container_cwd,
-                    str(self.container_name),
-                    "/bin/sh",
-                    "-c",
-                    command,
-                ]
-                exec_cwd = str(self.project_path)
+            if not self.container_name:
+                return "[ERROR] サンドボックスコンテナ名が正しく初期化されていません。"
+
+            if rel_workdir_str == ".":
+                container_cwd = self.container_workspace_dir
             else:
-                return "[ERROR] サンドボックス実行モードが正しく初期化されていません。"
+                container_cwd = str(PurePosixPath(self.container_workspace_dir) / rel_workdir_str)
+            exec_args = [
+                "docker",
+                "exec",
+                "-w",
+                container_cwd,
+                str(self.container_name),
+                "/bin/sh",
+                "-c",
+                command,
+            ]
+            exec_cwd = str(self.project_path)
 
             popen_kwargs: dict[str, Any] = {
                 "cwd": exec_cwd,

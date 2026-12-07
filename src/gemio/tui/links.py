@@ -197,10 +197,8 @@ def has_gui_environment() -> bool:
     return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
-def can_open_browser(*, in_container: bool = False) -> bool:
+def can_open_browser() -> bool:
     """現在 Web ブラウザ起動が利用可能かを判定します。"""
-    if in_container:
-        return False
     if os.name == "nt" or sys.platform in {"win32", "darwin"}:
         return True
     if has_gui_environment() and (
@@ -245,17 +243,10 @@ def _build_wsl_powershell_url_command(url: str) -> list[str]:
     ]
 
 
-def open_url_in_browser(
-    url: str,
-    *,
-    in_container: bool = False,
-) -> tuple[bool, str]:
+def open_url_in_browser(url: str) -> tuple[bool, str]:
     """
     指定 URL をブラウザで開きます。TUI 端末を汚さないよう標準入出力を切り離して起動します。
     """
-    if in_container:
-        return False, "コンテナ内環境ではブラウザを開けません。"
-
     cleaned_url = url.strip()
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned_url):
         return False, "不正な制御文字を含む URL は開けません。"

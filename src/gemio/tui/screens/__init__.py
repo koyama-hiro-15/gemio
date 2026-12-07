@@ -2,7 +2,6 @@
 Gemio Textual UI モーダル画面（ModalScreen）公開ファサード。
 """
 
-from gemio.tui.screens.api_key import ApiKeyModal
 from gemio.tui.screens.approval import ApprovalModal
 from gemio.tui.screens.ask_user import AskUserModal
 from gemio.tui.screens.consent import TrustConsentModal
@@ -19,7 +18,6 @@ from gemio.tui.screens.tool_quota import ToolQuotaModal
 from gemio.tui.screens.tools import ToolQuotaEditModal, ToolsModal
 
 __all__ = [
-    "ApiKeyModal",
     "ApprovalModal",
     "AskUserModal",
     "FilePreviewModal",

@@ -102,12 +102,7 @@ class SandboxStatusModal(ModalScreen[None]):
 
     def _populate_developer_mode(self) -> None:
         st = self.status
-        exec_mode = st.get("execution_mode", "")
-        mode_desc = (
-            f"Host-Orchestrated (Docker: {st.get('container_name', '')})"
-            if exec_mode == "host_docker"
-            else "In-Container (Dev Container内直接実行)"
-        )
+        mode_desc = f"Docker Sandbox ({st.get('container_name', '')})"
         ws_dir = str(st.get("workspace_dir", ""))
         ws_rw = "rw" if st.get("workspace_rw", True) else "ro"
 

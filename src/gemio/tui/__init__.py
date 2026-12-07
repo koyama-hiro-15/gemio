@@ -6,7 +6,6 @@ from gemio.tui.app import GemioApp
 from gemio.tui.bridge import MODAL_ABORT_SENTINEL, ThreadModalBridge
 from gemio.tui.commands_palette import GemioCommandProvider
 from gemio.tui.screens import (
-    ApiKeyModal,
     ApprovalModal,
     AskUserModal,
     FilePreviewModal,
@@ -26,7 +25,6 @@ from gemio.tui.screens import (
 )
 
 __all__ = [
-    "ApiKeyModal",
     "ApprovalModal",
     "AskUserModal",
     "FilePreviewModal",
