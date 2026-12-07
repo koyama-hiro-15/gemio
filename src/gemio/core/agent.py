@@ -263,6 +263,36 @@ class ChatAgent:
                     func_name = tool_call.name
                     func_args = dict(tool_call.arguments)
 
+                    if tool_call.parse_error:
+                        if cancel_event is not None and cancel_event.is_set():
+                            for remaining_call in calls[idx:]:
+                                turn_contents.append(
+                                    ChatMessage.tool_result(
+                                        name=remaining_call.name,
+                                        result="[ABORTED] 作業が強制中止されたためスキップされました。",
+                                        call_id=remaining_call.id,
+                                    )
+                                )
+                            abort_text = self._emit_turn_cancelled_log(on_log_append)
+                            return True, abort_text, executed_calls, True
+
+                        emit_agent_log(
+                            on_log_append,
+                            f"{get_now_time_text()}\nTool call parse error: {func_name} ({tool_call.parse_error})",
+                            AgentLogCategory.WARNING,
+                        )
+                        turn_contents.append(
+                            ChatMessage.tool_result(
+                                name=func_name,
+                                result=(
+                                    f"[ERROR] ツール '{func_name}' の引数 JSON の解析に失敗しました"
+                                    f"（{tool_call.parse_error}）。有効な JSON オブジェクト形式で再度呼び出してください。"
+                                ),
+                                call_id=tool_call.id,
+                            )
+                        )
+                        continue
+
                     try:
                         if cancel_event is not None and cancel_event.is_set():
                             raise AgentExecutionAborted(

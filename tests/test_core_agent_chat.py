@@ -361,3 +361,79 @@ def test_chat_agent_evaluates_dynamic_tools_and_prompts_mid_loop():
     assert cfg2 is not None
     assert "target_work_tool" in [f.__name__ for f in cfg2.tools]
     assert "【動的追加ルール】" in cfg2.system_instruction
+
+
+def test_agent_loop_recovers_from_tool_call_parse_error_without_executing_tool():
+    """
+    ToolCall.parse_error が設定されている場合、ツール実行や承認・実行回数加算を行わず
+    [ERROR] ツール結果を返却して同一ターン内の他ツール呼び出しおよび次ループでの再試行を継続できること
+    """
+    executed_log: list[str] = []
+
+    def ok_tool(name: str) -> str:
+        executed_log.append(f"ok:{name}")
+        return f"hello {name}"
+
+    def bad_target_tool(path: str) -> str:
+        executed_log.append(f"bad:{path}")
+        return "should not run"
+
+    client = FakeLLMClient(
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="bad_target_tool",
+                        arguments={},
+                        id="call_bad_1",
+                        parse_error="Expecting ',' delimiter: line 1 column 20",
+                    ),
+                    ToolCall(
+                        name="ok_tool",
+                        arguments={"name": "world"},
+                        id="call_ok_1",
+                    ),
+                ]
+            ),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="bad_target_tool",
+                        arguments={"path": "fixed.py"},
+                        id="call_retry_1",
+                    ),
+                ]
+            ),
+            LLMResponse(text="修正して再試行し完了しました。"),
+        ]
+    )
+
+    logs: list[tuple[str, str | None]] = []
+    agent = ChatAgent(client=client, tools=[ok_tool, bad_target_tool])
+    res = agent.process_prompt(
+        "ツールを実行して",
+        on_log_append=lambda msg, category=None: logs.append((msg, category)),
+    )
+
+    assert res.aborted is False
+    assert res.response_text == "修正して再試行し完了しました。"
+    # 1回目の bad_target_tool は実行されず、ok_tool と2回目の再試行のみ実行されること
+    assert executed_log == ["ok:world", "bad:fixed.py"]
+    assert res.turn.tool_call_count == 2
+
+    # 警告ログにパースエラーが出力されていること
+    warning_logs = [msg for msg, cat in logs if cat == AgentLogCategory.WARNING]
+    assert any("bad_target_tool" in msg and "parse error" in msg.lower() for msg in warning_logs)
+
+    # 履歴上の tool_result にエラー案内と call_id が保存され、再試行のモデル呼び出しへ渡っていること
+    contents = res.turn.contents
+    assert contents[2].role == "tool"
+    err_tr = contents[2].tool_results[0]
+    assert err_tr.name == "bad_target_tool"
+    assert err_tr.call_id == "call_bad_1"
+    assert "[ERROR]" in str(err_tr.result)
+    assert "JSON" in str(err_tr.result)
+
+    assert contents[3].role == "tool"
+    assert contents[3].tool_results[0].call_id == "call_ok_1"
+    assert contents[3].tool_results[0].result == "hello world"

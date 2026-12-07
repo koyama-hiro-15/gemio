@@ -145,6 +145,7 @@ def test_core_neutral_modules_have_no_external_sdk_or_ui_dependencies():
         "src/gemio/core/models.py",
         "src/gemio/core/llm_types.py",
         "src/gemio/core/llm_client.py",
+        "src/gemio/core/tools/schema.py",
     )
     for rel in neutral_files:
         roots = _collect_imported_roots(REPO_ROOT / rel)

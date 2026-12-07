@@ -43,6 +43,10 @@ from gemio.core.tools.registry import (
     TrustOrigin,
     extract_tool_summary,
 )
+from gemio.core.tools.schema import (
+    callable_to_openai_tool_schema,
+    callables_to_openai_tools,
+)
 
 __all__ = [
     "BUILTIN_TOOLSET_NAME",
@@ -78,4 +82,6 @@ __all__ = [
     "load_tool_candidate",
     "load_user_toolsets",
     "load_project_toolsets",
+    "callable_to_openai_tool_schema",
+    "callables_to_openai_tools",
 ]
