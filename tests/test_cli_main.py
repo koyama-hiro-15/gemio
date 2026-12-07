@@ -145,7 +145,7 @@ def test_cli_preflight_rejects_non_tty_invalid_dir_security_error_and_missing_ap
          patch("sys.stdout", _FakeTTYStream(True)), \
          patch.object(
              DeveloperProject,
-             "_is_running_in_container",
+             "_verify_and_setup_sandbox",
              side_effect=SandboxSecurityError("docker.sock detected"),
          ):
         assert run_cli([str(tmp_path), "--dev"]) == 1
@@ -216,12 +216,10 @@ def test_controller_from_args_composes_system_instructions(tmp_path):
         assert "run_sandbox_command" not in std_inst
         ctrl_std.close()
 
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
-         patch.object(DeveloperProject, "_validate_in_container_security"), \
-         patch.dict("os.environ", {"GEMINI_API_KEY": "DUMMY_ENV_KEY"}, clear=True), \
+    with patch.object(DeveloperProject, "_verify_and_setup_sandbox"), \
          _patch_cli_fake_controller():
         ctrl_dev = create_controller_from_args(
-            parse_args([str(tmp_path), "--dev"])
+            parse_args([str(tmp_path), "--dev", "--container", "safe-dev"])
         )
         assert ctrl_dev.chat_agent is not None
         dev_inst = ctrl_dev.chat_agent.instruction

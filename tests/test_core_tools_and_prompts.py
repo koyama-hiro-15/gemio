@@ -138,9 +138,12 @@ def test_project_and_developer_project_agent_toolsets_match_agent_tools(tmp_path
     assert ts_funcs == set(proj.agent_tools())
     assert any(ts.name == "project_interaction" and ts.always_active for ts in proj_toolsets)
 
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
-         patch.object(DeveloperProject, "_validate_in_container_security"):
-        dev_proj = DeveloperProject(str(tmp_path), require_approval=True)
+    with patch.object(DeveloperProject, "_verify_and_setup_sandbox"):
+        dev_proj = DeveloperProject(
+            str(tmp_path),
+            require_approval=True,
+            container_name="safe-dev",
+        )
         dev_toolsets = dev_proj.agent_toolsets()
         dev_ts_funcs = {spec.func for ts in dev_toolsets for spec in ts.tools}
         assert dev_ts_funcs == set(dev_proj.agent_tools())

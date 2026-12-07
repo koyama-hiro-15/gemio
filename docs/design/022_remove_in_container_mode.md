@@ -2,7 +2,7 @@
 
 **作成日:** 2026年12月07日  
 **最終更新日:** 2026年12月07日  
-**ステータス:** 設計完了（実装準備中）  
+**ステータス:** 実装完了（現行）  
 **対象システム:** `src/gemio/project/developer.py`, `src/gemio/app/{controller,state}.py`, `src/gemio/tui/{app,links,__init__}.py`, `src/gemio/tui/screens/{api_key.py,sandbox.py,__init__.py}`, `src/gemio/tui/styles/app.tcss`, `tests/`, `manuals/`, `docs/`  
 
 ### 【要約】
@@ -95,3 +95,4 @@
 | 日付 | 更新者 | ステータス | 変更内容の要約 |
 | :--- | :--- | :--- | :--- |
 | 2026-12-07 | AI Agent | 設計完了（実装準備中） | 初版作成。案 1（`in_container`・`_is_running_in_container()`・`execution_mode`・`ApiKeyModal`・遅延初期化の完全撤去）に基づく影響範囲・テスト移行方針・作業計画を策定。 |
+| 2026-12-07 | AI Agent | 実装完了（現行） | Stage A-1（プロダクションコードからの完全撤去）・Stage A-2（テスト移行・全153件テスト合格・ドキュメント同期）を完了。 |

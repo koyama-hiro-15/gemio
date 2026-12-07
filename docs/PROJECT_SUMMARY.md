@@ -510,3 +510,13 @@
     - `tests/test_architecture_boundaries.py` により、プロダクション・テスト双方の `google` 依存1ファイル限定、中立モジュールのSDK/UI非依存、および4層単方向依存を AST 静的に強制し、全159件の自動テスト合格を確認。
   - **パッチバージョン更新（`v0.4.0` ➔ `v0.4.1`）およびドキュメント同期**:
     - `pyproject.toml`, `src/gemio/__init__.py`, `tests/test_core_tools_and_prompts.py`, `CHANGELOG.md`, `README.md`, `docs/README.md`, `docs/design/021_genai_dependency_isolation/`, `manuals/07_ARCHITECTURE_REFERENCE.md`, `manuals/08_CONTRIBUTING_GUIDE.md` を同期更新。
+
+- **2026年12月07日**: `in_container` モード廃止・`host_docker` 一本化完了（設計書 `#022`）
+  - **開発者モード（`--dev`）の Docker コンテナ委譲一本化 (`src/gemio/project/developer.py`)**:
+    - `in_container` 分岐、`_is_running_in_container()`、`execution_mode`、`_disable_process_dumpable()`（`prctl(PR_SET_DUMPABLE, 0)`）、`_validate_in_container_security()`、`/proc/1/environ` 走査、およびローカルシェル直接実行パスを完全撤去し、ホストOSからの `docker inspect` / `docker exec` 委譲方式のみへ整理。
+  - **App / TUI 層の遅延初期化・`ApiKeyModal` 撤去 (`src/gemio/app/`, `src/gemio/tui/`)**:
+    - `src/gemio/tui/screens/api_key.py`（`ApiKeyModal`）を削除し、`GemioController` の `needs_api_key_input` / `is_in_container` / `set_api_key()` / `is_client_ready` / 遅延初期化を撤去して起動時即初期化へ一本化。
+    - `SessionSnapshot.execution_mode`、`tui/links.py` の `in_container` 分岐、`SandboxStatusModal` の `In-Container` 表記を削除。
+  - **テスト移行・検証・ドキュメント同期**:
+    - 関連テスト（`test_project_developer.py`, `test_app_controller_and_commands.py`, `test_cli_main.py`, `test_core_tools_and_prompts.py`, `test_tui_links_and_redraw.py`, `test_tui_modals.py`）を整理・移行し、全153件の自動テスト合格を確認。
+    - 設計書（`#005` 注記, `#022` 完了）、`docs/README.md`、`manuals/` 各文書、`examples/tools/README.md` を同期更新。

@@ -169,39 +169,30 @@ def test_parse_slash_command_all_variants():
     )
 
 
-def test_controller_deferred_api_key_and_trust_consent_lifecycle(tmp_path):
+def test_controller_dev_mode_and_trust_consent_lifecycle(tmp_path):
     """
-    1. in_container かつ環境変数キー未設定時はクライアント初期化を保留し、set_api_key で有効化されること
+    1. dev_mode 時はコンストラクタで即座に AI クライアントが初期化され、スナップショットへコンテナ名が反映されること
     2. --trust 指定時は同意を得るまで安全側モードで待機し、apply_initial_trust_consent で反映されること
     """
     cfg = AppConfig(
         project_path=tmp_path,
         dev_mode=True,
+        container_name="safe-dev",
         requested_edit=True,
         requested_trust=True,
     )
     created: list[FakeLLMClient] = []
     factory = FakeLLMClient.make_factory(created_clients=created)
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
-         patch.object(DeveloperProject, "_validate_in_container_security"), \
-         patch.dict("os.environ", {"PATH": "/usr/bin"}, clear=True):
-        ctrl = GemioController(cfg, client_factory=factory)
-        assert ctrl.needs_api_key_input is True
-        assert ctrl.is_client_ready is False
+    with patch.object(DeveloperProject, "_verify_and_setup_sandbox"):
+        ctrl = GemioController(cfg, api_key="DUMMY_DEV_KEY", client_factory=factory)
+        assert len(created) == 1
+        assert created[0].init_api_key == "DUMMY_DEV_KEY"
         assert ctrl.needs_initial_trust_consent is True
         assert ctrl.project.approval_mode == APPROVAL_MODE_EDIT
 
         snap = ctrl.get_snapshot()
-        assert snap.mode_badge_text == "DEV:in-container"
+        assert snap.mode_badge_text == "DEV:safe-dev"
         assert snap.approval_badge_text == "EDIT"
-        with pytest.raises(RuntimeError):
-            ctrl.run_chat_turn("テスト")
-
-        ctrl.set_api_key("DUMMY_CONTAINER_KEY")
-        assert ctrl.needs_api_key_input is False
-        assert ctrl.is_client_ready is True
-        assert len(created) == 1
-        assert created[0].init_api_key == "DUMMY_CONTAINER_KEY"
 
         mode, fb = ctrl.apply_initial_trust_consent(True)
         assert mode == APPROVAL_MODE_TRUST
@@ -622,7 +613,6 @@ def test_controller_client_factory_di_lifecycle(tmp_path):
     ctrl = GemioController(cfg, client_factory=factory)
 
     assert len(created) == 1
-    assert ctrl.is_client_ready is True
     assert ctrl.ai_client is created[0]
     assert isinstance(ctrl.ai_client, LLMClient)
     assert ctrl.current_model == "gemini-4-carbon"
@@ -646,43 +636,6 @@ def test_controller_client_factory_di_lifecycle(tmp_path):
     assert created[0].closed is False
     ctrl.close()
     assert created[0].closed is True
-
-
-def test_controller_client_factory_with_deferred_api_key(tmp_path):
-    """
-    in_container かつ環境変数キー未設定時は client_factory も遅延呼び出しされ、
-    set_api_key での初期化および再設定時の旧クライアント close() が正しく動作すること
-    """
-    from tests.helpers.fake_client import FakeLLMClient
-
-    created: list[FakeLLMClient] = []
-    factory = FakeLLMClient.make_factory(created_clients=created)
-    cfg = AppConfig(project_path=tmp_path, dev_mode=True, initial_model="argon")
-
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
-         patch.object(DeveloperProject, "_validate_in_container_security"), \
-         patch.dict("os.environ", {"PATH": "/usr/bin"}, clear=True):
-        ctrl = GemioController(cfg, client_factory=factory)
-        assert ctrl.needs_api_key_input is True
-        assert ctrl.is_client_ready is False
-        assert created == []
-
-        ctrl.set_api_key("  DUMMY_KEY_1  ")
-        assert ctrl.needs_api_key_input is False
-        assert ctrl.is_client_ready is True
-        assert len(created) == 1
-        assert created[0].init_api_key == "DUMMY_KEY_1"
-        assert created[0].model_name == "gemini-4-argon"
-        assert created[0].token_tracker is ctrl.token_tracker
-
-        ctrl.set_api_key("DUMMY_KEY_2")
-        assert len(created) == 2
-        assert created[0].closed is True
-        assert created[1].init_api_key == "DUMMY_KEY_2"
-        assert created[1].closed is False
-
-        ctrl.close()
-        assert created[1].closed is True
 
 
 def test_public_api_exports_llm_abstractions():

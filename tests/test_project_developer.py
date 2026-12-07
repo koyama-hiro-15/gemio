@@ -45,24 +45,31 @@ def test_scrub_environment_removes_secrets():
     assert "DB_PASSWORD" not in cleaned
 
 
-def test_is_running_in_container_strict_check():
-    """環境変数だけではコンテナ内と誤認せず、Linuxかつ実体ファイルがある場合のみTrueとなること"""
-    # Windows や macOS では、仮に環境変数やファイルがあっても必ず False
-    with patch("gemio.project.developer.sys.platform", "win32"), \
-         patch.dict("os.environ", {"DEVCONTAINER": "true", "REMOTE_CONTAINERS": "true"}), \
-         patch("gemio.project.developer.Path.exists", return_value=True):
-        assert DeveloperProject._is_running_in_container() is False
-
-    # Linux ホストであっても、/.dockerenv や /run/.containerenv が無ければ環境変数があっても False
-    with patch("gemio.project.developer.sys.platform", "linux"), \
-         patch.dict("os.environ", {"DEVCONTAINER": "true", "REMOTE_CONTAINERS": "true"}), \
-         patch("gemio.project.developer.Path.exists", return_value=False):
-        assert DeveloperProject._is_running_in_container() is False
-
-    # Linux かつ /.dockerenv が存在する場合は True
-    with patch("gemio.project.developer.sys.platform", "linux"), \
-         patch("gemio.project.developer.Path.exists", return_value=True):
-        assert DeveloperProject._is_running_in_container() is True
+def _make_safe_dev_project(tmp_path, **kwargs) -> DeveloperProject:
+    """docker inspect をモックして安全なホスト委譲 DeveloperProject を生成するテスト用ヘルパー。"""
+    inspect_data = [
+        {
+            "Name": "/safe-devcontainer",
+            "State": {"Running": True},
+            "HostConfig": {"Privileged": False, "NetworkMode": "none"},
+            "Mounts": [
+                {
+                    "Source": str(tmp_path),
+                    "Destination": "/workspaces/project",
+                }
+            ],
+            "Config": {"WorkingDir": "/workspaces/project"},
+        }
+    ]
+    mock_inspect = MagicMock()
+    mock_inspect.returncode = 0
+    mock_inspect.stdout = json.dumps(inspect_data)
+    with patch("subprocess.run", return_value=mock_inspect):
+        return DeveloperProject(
+            str(tmp_path),
+            container_name="safe-devcontainer",
+            **kwargs,
+        )
 
 
 def test_truncate_command_output():
@@ -75,73 +82,6 @@ def test_truncate_command_output():
     assert "log line 99" in truncated
     assert "中略" in truncated
     assert "log line 50" not in truncated
-
-
-def test_in_container_initialization_and_command_execution(tmp_path):
-    """コンテナ内起動（In-Container）と判定され安全検査を通過した場合の動作テスト"""
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
-         patch.object(DeveloperProject, "_validate_in_container_security"):
-        dev_proj = DeveloperProject(str(tmp_path), require_approval=False)
-        assert dev_proj.execution_mode == "in_container"
-
-        mock_proc = MagicMock()
-        mock_proc.communicate.return_value = (b"4 passed in 0.12s\n", b"")
-        mock_proc.returncode = 0
-
-        with patch("subprocess.Popen", return_value=mock_proc) as mock_popen, \
-             patch.dict("os.environ", {"GEMINI_API_KEY": "secret-key-123", "PATH": "/usr/bin"}):
-            res = dev_proj.run_sandbox_command("pytest -v")
-            assert "成功 (終了コード: 0)" in res
-            assert "4 passed in 0.12s" in res
-
-            # 子プロセスに渡された環境変数から GEMINI_API_KEY がスクラブされていること
-            called_kwargs = mock_popen.call_args.kwargs
-            assert "GEMINI_API_KEY" not in called_kwargs["env"]
-
-
-def test_in_container_rejects_docker_sock(tmp_path):
-    """コンテナ内に /var/run/docker.sock が存在する場合は SandboxSecurityError で拒否されること"""
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
-         patch("gemio.project.developer.Path.exists", return_value=True):
-        with pytest.raises(SandboxSecurityError) as exc_info:
-            DeveloperProject(str(tmp_path), require_approval=False)
-        assert "docker.sock" in str(exc_info.value)
-
-
-def test_in_container_allows_startup_and_warns_when_api_keys_in_environ(tmp_path):
-    """
-    コンテナ内起動時に環境変数へ各種APIキーが設定されている場合、
-    起動は拒否せず、inspect_sandbox_status で値を保持せずにキー名のみを検出し danger 警告を出すこと
-    """
-    assert is_sensitive_env_key("GEMINI_API_KEY") is True
-    assert is_sensitive_env_key("CUSTOM_SERVICE_TOKEN") is True
-    assert is_sensitive_env_key("PATH") is False
-
-    secret_val = "DUMMY_SUPER_SECRET_VALUE_DO_NOT_LEAK"
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
-         patch("gemio.project.developer.Path.exists", return_value=False), \
-         patch.dict(
-             "os.environ",
-             {
-                 "GEMINI_API_KEY": secret_val,
-                 "OPENAI_API_KEY": secret_val,
-                 "EMPTY_API_KEY": "   ",
-                 "PATH": "/usr/bin",
-             },
-             clear=True,
-         ):
-        dev_proj = DeveloperProject(str(tmp_path), require_approval=False)
-        assert dev_proj.execution_mode == "in_container"
-
-        status = dev_proj.inspect_sandbox_status()
-        assert status["sensitive_env_keys"] == ["GEMINI_API_KEY", "OPENAI_API_KEY"]
-
-        # 強い警告 (danger) が含まれ、かつシークレットの値そのものは一切含まれないこと
-        danger_warns = [w for w in status["warnings"] if w["level"] == "danger"]
-        assert len(danger_warns) == 1
-        assert "GEMINI_API_KEY" in danger_warns[0]["path"]
-        assert "OPENAI_API_KEY" in danger_warns[0]["path"]
-        assert secret_val not in json.dumps(status, ensure_ascii=False)
 
 
 def test_host_docker_detects_sensitive_env_keys_and_masks_values(tmp_path):
@@ -189,8 +129,11 @@ def test_host_docker_detects_sensitive_env_keys_and_masks_values(tmp_path):
     mock_probe.returncode = 0
     mock_probe.stdout = probe_stdout
 
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=False), \
-         patch("subprocess.run", side_effect=[mock_inspect, mock_inspect, mock_probe]):
+    assert is_sensitive_env_key("GEMINI_API_KEY") is True
+    assert is_sensitive_env_key("CUSTOM_SERVICE_TOKEN") is True
+    assert is_sensitive_env_key("PATH") is False
+
+    with patch("subprocess.run", side_effect=[mock_inspect, mock_inspect, mock_probe]):
         dev_proj = DeveloperProject(
             str(tmp_path),
             require_approval=False,
@@ -210,15 +153,6 @@ def test_host_docker_detects_sensitive_env_keys_and_masks_values(tmp_path):
         assert secret_val_2 not in json.dumps(status, ensure_ascii=False)
 
 
-def test_in_container_security_passes_when_clean(tmp_path):
-    """コンテナ内起動時に docker.sock・特権モード・環境変数APIキーのいずれも存在しない場合は正常に初期化されること"""
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
-         patch("gemio.project.developer.Path.exists", return_value=False), \
-         patch.dict("os.environ", {"PATH": "/usr/bin"}, clear=True):
-        dev_proj = DeveloperProject(str(tmp_path), require_approval=False)
-        assert dev_proj.execution_mode == "in_container"
-
-
 def test_host_os_rejects_when_no_container_available(tmp_path):
     """ホストOS上で稼働中のコンテナが見つからない場合、ホスト直接実行せず拒否されること"""
     mock_ps_result = MagicMock()
@@ -226,8 +160,7 @@ def test_host_os_rejects_when_no_container_available(tmp_path):
     mock_ps_result.stdout = ""
     mock_ps_result.stderr = ""
 
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=False), \
-         patch("subprocess.run", return_value=mock_ps_result):
+    with patch("subprocess.run", return_value=mock_ps_result):
         with pytest.raises(SandboxSecurityError) as exc_info:
             DeveloperProject(str(tmp_path), require_approval=False)
         assert "ホストOS上で直接シェルコマンドを実行することは禁止" in str(exc_info.value)
@@ -248,8 +181,7 @@ def test_host_os_rejects_privileged_container(tmp_path):
     mock_inspect.returncode = 0
     mock_inspect.stdout = json.dumps(inspect_data)
 
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=False), \
-         patch("subprocess.run", return_value=mock_inspect):
+    with patch("subprocess.run", return_value=mock_inspect):
         with pytest.raises(SandboxSecurityError) as exc_info:
             DeveloperProject(str(tmp_path), require_approval=False, container_name="unsafe-container")
         assert "特権モード" in str(exc_info.value)
@@ -270,73 +202,48 @@ def test_host_os_rejects_host_network_container(tmp_path):
     mock_inspect.returncode = 0
     mock_inspect.stdout = json.dumps(inspect_data)
 
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=False), \
-         patch("subprocess.run", return_value=mock_inspect):
+    with patch("subprocess.run", return_value=mock_inspect):
         with pytest.raises(SandboxSecurityError) as exc_info:
             DeveloperProject(str(tmp_path), require_approval=False, container_name="hostnet-container")
         assert "--network host" in str(exc_info.value)
 
 
 def test_host_os_delegates_to_safe_docker_container(tmp_path):
-    """ホストOS起動時、安全なコンテナが確認できれば docker exec で委譲実行されること"""
-    inspect_data = [
-        {
-            "Name": "/safe-devcontainer",
-            "State": {"Running": True},
-            "HostConfig": {"Privileged": False, "NetworkMode": "none"},
-            "Mounts": [
-                {
-                    "Source": str(tmp_path),
-                    "Destination": "/workspaces/project",
-                }
-            ],
-            "Config": {"WorkingDir": "/workspaces/project"},
-        }
-    ]
-    mock_inspect = MagicMock()
-    mock_inspect.returncode = 0
-    mock_inspect.stdout = json.dumps(inspect_data)
+    """ホストOS起動時、安全なコンテナが確認できれば docker exec で委譲実行され環境変数シークレットがスクラブされること"""
+    dev_proj = _make_safe_dev_project(tmp_path, require_approval=False)
+    assert dev_proj.container_name == "safe-devcontainer"
+    assert dev_proj.container_workspace_dir == "/workspaces/project"
 
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=False), \
-         patch("subprocess.run", return_value=mock_inspect):
-        dev_proj = DeveloperProject(
-            str(tmp_path),
-            require_approval=False,
-            container_name="safe-devcontainer",
-        )
-        assert dev_proj.execution_mode == "host_docker"
-        assert dev_proj.container_name == "safe-devcontainer"
-        assert dev_proj.container_workspace_dir == "/workspaces/project"
+    mock_proc = MagicMock()
+    mock_proc.communicate.return_value = (b"Hello from container\n", b"")
+    mock_proc.returncode = 0
 
-        mock_proc = MagicMock()
-        mock_proc.communicate.return_value = (b"Hello from container\n", b"")
-        mock_proc.returncode = 0
-
-        with patch("subprocess.Popen", return_value=mock_proc) as mock_popen:
-            res = dev_proj.run_sandbox_command("echo Hello")
-            assert "成功" in res
-            exec_args = mock_popen.call_args.args[0]
-            assert exec_args[:4] == ["docker", "exec", "-w", "/workspaces/project"]
-            assert "safe-devcontainer" in exec_args
+    with patch("subprocess.Popen", return_value=mock_proc) as mock_popen, \
+         patch.dict("os.environ", {"GEMINI_API_KEY": "secret-key-123", "PATH": "/usr/bin"}):
+        res = dev_proj.run_sandbox_command("echo Hello")
+        assert "成功" in res
+        exec_args = mock_popen.call_args.args[0]
+        assert exec_args[:4] == ["docker", "exec", "-w", "/workspaces/project"]
+        assert "safe-devcontainer" in exec_args
+        # 子プロセスに渡された環境変数から GEMINI_API_KEY がスクラブされていること
+        assert "GEMINI_API_KEY" not in mock_popen.call_args.kwargs["env"]
 
 
 def test_sandbox_command_timeout_kills_process(tmp_path):
     """コマンドがタイムアウトした際、プロセスがkillされタイムアウトエラーが返ること"""
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
-         patch.object(DeveloperProject, "_validate_in_container_security"):
-        dev_proj = DeveloperProject(str(tmp_path), require_approval=False)
+    dev_proj = _make_safe_dev_project(tmp_path, require_approval=False)
 
-        mock_proc = MagicMock()
-        mock_proc.communicate.side_effect = [
-            subprocess.TimeoutExpired(cmd="sleep 100", timeout=5),
-            (b"partial output", b""),
-        ]
+    mock_proc = MagicMock()
+    mock_proc.communicate.side_effect = [
+        subprocess.TimeoutExpired(cmd="sleep 100", timeout=5),
+        (b"partial output", b""),
+    ]
 
-        with patch("subprocess.Popen", return_value=mock_proc):
-            res = dev_proj.run_sandbox_command("sleep 100", timeout=5)
-            assert "タイムアウト（5秒）" in res
-            assert "partial output" in res
-            mock_proc.kill.assert_called_once()
+    with patch("subprocess.Popen", return_value=mock_proc):
+        res = dev_proj.run_sandbox_command("sleep 100", timeout=5)
+        assert "タイムアウト（5秒）" in res
+        assert "partial output" in res
+        mock_proc.kill.assert_called_once()
 
 
 def test_sandbox_command_keyboard_interrupt_kills_child_process_and_reraises(tmp_path):
@@ -344,42 +251,38 @@ def test_sandbox_command_keyboard_interrupt_kills_child_process_and_reraises(tmp
     コマンド実行中（communicate待機中）に Ctrl+C (KeyboardInterrupt) が発生した際、
     子プロセスが即座に強制終了（kill / wait）され、KeyboardInterrupt が握りつぶされず上位へ再送出されること
     """
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
-         patch.object(DeveloperProject, "_validate_in_container_security"):
-        dev_proj = DeveloperProject(str(tmp_path), require_approval=False)
+    dev_proj = _make_safe_dev_project(tmp_path, require_approval=False)
 
-        mock_proc = MagicMock()
-        mock_proc.pid = 99999
-        mock_proc.communicate.side_effect = KeyboardInterrupt()
+    mock_proc = MagicMock()
+    mock_proc.pid = 99999
+    mock_proc.communicate.side_effect = KeyboardInterrupt()
 
-        with patch("subprocess.Popen", return_value=mock_proc), \
-             patch.object(DeveloperProject, "_kill_process_group_if_posix") as mock_kill_pg:
-            with pytest.raises(KeyboardInterrupt):
-                dev_proj.run_sandbox_command("pytest -v")
+    with patch("subprocess.Popen", return_value=mock_proc), \
+         patch.object(DeveloperProject, "_kill_process_group_if_posix") as mock_kill_pg:
+        with pytest.raises(KeyboardInterrupt):
+            dev_proj.run_sandbox_command("pytest -v")
 
-            mock_kill_pg.assert_called_once_with(mock_proc)
-            mock_proc.kill.assert_called_once()
-            mock_proc.wait.assert_called_once_with(timeout=2)
-            assert dev_proj._active_process is None
+        mock_kill_pg.assert_called_once_with(mock_proc)
+        mock_proc.kill.assert_called_once()
+        mock_proc.wait.assert_called_once_with(timeout=2)
+        assert dev_proj._active_process is None
 
 
 def test_sandbox_command_approval_and_circuit_breaker(tmp_path):
     """シェル実行が拒否された後にAIが連続してコマンド実行を試みた場合、サーキットブレーカーが作動すること"""
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
-         patch.object(DeveloperProject, "_validate_in_container_security"):
-        dev_proj = DeveloperProject(
-            str(tmp_path),
-            require_approval=True,
-            approval_callback=lambda _: "n",
-        )
+    dev_proj = _make_safe_dev_project(
+        tmp_path,
+        require_approval=True,
+        approval_callback=lambda _: "n",
+    )
 
-        # 1回目は拒否メッセージが返る
-        res1 = dev_proj.run_sandbox_command("rm -rf build")
-        assert "拒否されました" in res1
+    # 1回目は拒否メッセージが返る
+    res1 = dev_proj.run_sandbox_command("rm -rf build")
+    assert "拒否されました" in res1
 
-        # リセットなしに2回目を強行しようとすると AgentExecutionAborted が送出される
-        with pytest.raises(AgentExecutionAborted):
-            dev_proj.run_sandbox_command("pytest")
+    # リセットなしに2回目を強行しようとすると AgentExecutionAborted が送出される
+    with pytest.raises(AgentExecutionAborted):
+        dev_proj.run_sandbox_command("pytest")
 
 
 def test_parse_proc_mountinfo_and_classify_workspace_entry():
@@ -524,8 +427,7 @@ def test_inspect_sandbox_status_host_docker(tmp_path):
     mock_probe.returncode = 0
     mock_probe.stdout = probe_stdout
 
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=False), \
-         patch("subprocess.run", side_effect=[mock_inspect, mock_inspect, mock_probe]):
+    with patch("subprocess.run", side_effect=[mock_inspect, mock_inspect, mock_probe]):
         dev_proj = DeveloperProject(
             str(tmp_path),
             require_approval=False,
@@ -575,39 +477,37 @@ def test_developer_project_edit_mode_auto_edits_but_confirms_command_and_blocks_
         called_actions.append(desc)
         return next(decisions)
 
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
-         patch.object(DeveloperProject, "_validate_in_container_security"):
-        dev_proj = DeveloperProject(
-            str(tmp_path),
-            approval_mode="edit",
-            approval_callback=mock_approval,
-        )
-        assert dev_proj.edit_mode is True
+    dev_proj = _make_safe_dev_project(
+        tmp_path,
+        approval_mode="edit",
+        approval_callback=mock_approval,
+    )
+    assert dev_proj.edit_mode is True
 
-        # 1. ファイル書き込みは承認要求なしで自動成功する
-        assert "成功" in dev_proj.write_file("app.py", "print('ok')\n")
-        assert len(called_actions) == 0
+    # 1. ファイル書き込みは承認要求なしで自動成功する
+    assert "成功" in dev_proj.write_file("app.py", "print('ok')\n")
+    assert len(called_actions) == 0
 
-        # 2. run_sandbox_command (1回目: 'y' で許可) -> 承認コールバックが呼ばれる
-        mock_proc = MagicMock()
-        mock_proc.communicate.return_value = (b"ok\n", b"")
-        mock_proc.returncode = 0
-        with patch("subprocess.Popen", return_value=mock_proc):
-            res_cmd1 = dev_proj.run_sandbox_command("pytest")
-            assert "成功 (終了コード: 0)" in res_cmd1
-            assert len(called_actions) == 1
-            assert "サンドボックス内シェルコマンドの実行" in called_actions[0]
+    # 2. run_sandbox_command (1回目: 'y' で許可) -> 承認コールバックが呼ばれる
+    mock_proc = MagicMock()
+    mock_proc.communicate.return_value = (b"ok\n", b"")
+    mock_proc.returncode = 0
+    with patch("subprocess.Popen", return_value=mock_proc):
+        res_cmd1 = dev_proj.run_sandbox_command("pytest")
+        assert "成功 (終了コード: 0)" in res_cmd1
+        assert len(called_actions) == 1
+        assert "サンドボックス内シェルコマンドの実行" in called_actions[0]
 
-        # 3. run_sandbox_command (2回目: 'n' で拒否)
-        res_cmd2 = dev_proj.run_sandbox_command("rm -rf dist")
-        assert "拒否されました" in res_cmd2
-        assert len(called_actions) == 2
+    # 3. run_sandbox_command (2回目: 'n' で拒否)
+    res_cmd2 = dev_proj.run_sandbox_command("rm -rf dist")
+    assert "拒否されました" in res_cmd2
+    assert len(called_actions) == 2
 
-        # 4. 拒否直後にユーザーへ報告せず write_file でファイル書き換えを試みるとサーキットブレーカーが作動
-        with pytest.raises(AgentExecutionAborted) as exc_info:
-            dev_proj.write_file("app.py", "print('hacked')\n")
-        assert "サーキットブレーカー" in str(exc_info.value)
-        assert dev_proj.read_file("app.py") == "print('ok')\n"
+    # 4. 拒否直後にユーザーへ報告せず write_file でファイル書き換えを試みるとサーキットブレーカーが作動
+    with pytest.raises(AgentExecutionAborted) as exc_info:
+        dev_proj.write_file("app.py", "print('hacked')\n")
+    assert "サーキットブレーカー" in str(exc_info.value)
+    assert dev_proj.read_file("app.py") == "print('ok')\n"
 
 
 def test_run_sandbox_command_approval_displays_full_command_and_description(tmp_path):
@@ -624,64 +524,62 @@ def test_run_sandbox_command_approval_displays_full_command_and_description(tmp_
         called_actions.append(desc)
         return "y"
 
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
-         patch.object(DeveloperProject, "_validate_in_container_security"):
-        dev_proj = DeveloperProject(
-            str(tmp_path),
-            require_approval=True,
-            approval_callback=mock_approval,
+    dev_proj = _make_safe_dev_project(
+        tmp_path,
+        require_approval=True,
+        approval_callback=mock_approval,
+    )
+
+    mock_proc = MagicMock()
+    mock_proc.communicate.return_value = (b"done\n", b"")
+    mock_proc.returncode = 0
+
+    # 5行・300文字を大きく超える複数行Python検証コマンド
+    long_python_cmd = "\n".join(
+        [
+            "python -c \"",
+            "import sys",
+            "import pathlib",
+            "data = [i * 2 for i in range(100)]",
+            "print('step 1: initialized data list with 100 elements')",
+            "print('step 2: checking sum of elements =', sum(data))",
+            "print('step 3: verifying path resolution and environment')",
+            "assert sum(data) == 9900, 'unexpected sum value in verification'",
+            "print('FINAL_LINE_MARKER_FOR_FULL_COMMAND_VERIFICATION')",
+            "\"",
+        ]
+    )
+    assert len(long_python_cmd) > 300
+    assert len(long_python_cmd.splitlines()) > 5
+
+    with patch("subprocess.Popen", return_value=mock_proc):
+        # Case 1: 通常の description 付き + 長いコマンド
+        dev_proj.run_sandbox_command(
+            long_python_cmd,
+            description="データ集計ロジックの計算結果をPythonワンライナーで検証",
         )
+        desc1 = called_actions[-1]
+        assert "説明: データ集計ロジックの計算結果をPythonワンライナーで検証" in desc1
+        assert "実行コマンド:\n" in desc1
+        assert "実行コマンド (" not in desc1
+        assert "FINAL_LINE_MARKER_FOR_FULL_COMMAND_VERIFICATION" in desc1
+        assert "省略" not in desc1
 
-        mock_proc = MagicMock()
-        mock_proc.communicate.return_value = (b"done\n", b"")
-        mock_proc.returncode = 0
+        # Case 2: description 未指定（デフォルト引数）
+        dev_proj.run_sandbox_command("pytest -q")
+        desc2 = called_actions[-1]
+        assert "説明: (説明なし)" in desc2
+        assert "実行コマンド:\n    pytest -q" in desc2
 
-        # 5行・300文字を大きく超える複数行Python検証コマンド
-        long_python_cmd = "\n".join(
-            [
-                "python -c \"",
-                "import sys",
-                "import pathlib",
-                "data = [i * 2 for i in range(100)]",
-                "print('step 1: initialized data list with 100 elements')",
-                "print('step 2: checking sum of elements =', sum(data))",
-                "print('step 3: verifying path resolution and environment')",
-                "assert sum(data) == 9900, 'unexpected sum value in verification'",
-                "print('FINAL_LINE_MARKER_FOR_FULL_COMMAND_VERIFICATION')",
-                "\"",
-            ]
-        )
-        assert len(long_python_cmd) > 300
-        assert len(long_python_cmd.splitlines()) > 5
+        # Case 3: description が150文字を超える場合（120文字はそのまま、160文字は150文字で切り詰め）
+        desc_120 = "あ" * 120
+        dev_proj.run_sandbox_command("pytest", description=desc_120)
+        assert f"説明: {desc_120}\n" in called_actions[-1]
 
-        with patch("subprocess.Popen", return_value=mock_proc):
-            # Case 1: 通常の description 付き + 長いコマンド
-            dev_proj.run_sandbox_command(
-                long_python_cmd,
-                description="データ集計ロジックの計算結果をPythonワンライナーで検証",
-            )
-            desc1 = called_actions[-1]
-            assert "説明: データ集計ロジックの計算結果をPythonワンライナーで検証" in desc1
-            assert "実行コマンド:\n" in desc1
-            assert "実行コマンド (" not in desc1
-            assert "FINAL_LINE_MARKER_FOR_FULL_COMMAND_VERIFICATION" in desc1
-            assert "省略" not in desc1
-
-            # Case 2: description 未指定（デフォルト引数）
-            dev_proj.run_sandbox_command("pytest -q")
-            desc2 = called_actions[-1]
-            assert "説明: (説明なし)" in desc2
-            assert "実行コマンド:\n    pytest -q" in desc2
-
-            # Case 3: description が150文字を超える場合（120文字はそのまま、160文字は150文字で切り詰め）
-            desc_120 = "あ" * 120
-            dev_proj.run_sandbox_command("pytest", description=desc_120)
-            assert f"説明: {desc_120}\n" in called_actions[-1]
-
-            desc_160 = "い" * 160
-            dev_proj.run_sandbox_command("pytest", description=desc_160)
-            expected_truncated = ("い" * 150) + "..."
-            assert f"説明: {expected_truncated}\n" in called_actions[-1]
+        desc_160 = "い" * 160
+        dev_proj.run_sandbox_command("pytest", description=desc_160)
+        expected_truncated = ("い" * 150) + "..."
+        assert f"説明: {expected_truncated}\n" in called_actions[-1]
 
 
 def test_developer_project_get_system_instruction_includes_sandbox_addon(tmp_path):
@@ -691,10 +589,8 @@ def test_developer_project_get_system_instruction_includes_sandbox_addon(tmp_pat
     """
     from gemio.project import DEVELOPER_PROJECT_INSTRUCTION, PROJECT_SYSTEM_INSTRUCTION
 
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
-         patch.object(DeveloperProject, "_validate_in_container_security"):
-        dev_proj = DeveloperProject(str(tmp_path), require_approval=True)
-        inst = dev_proj.get_system_instruction()
+    dev_proj = _make_safe_dev_project(tmp_path, require_approval=True)
+    inst = dev_proj.get_system_instruction()
 
     assert PROJECT_SYSTEM_INSTRUCTION.strip() in inst
     assert DEVELOPER_PROJECT_INSTRUCTION.strip() in inst

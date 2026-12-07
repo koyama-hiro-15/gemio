@@ -1,7 +1,7 @@
 # 🏗️ Gemio アーキテクチャ & 内部仕様リファレンスマニュアル
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年12月05日  
+**最終更新日:** 2026年12月07日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 全パッケージ (`src/gemio/core/`, `src/gemio/project/`, `src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/__init__.py`)  
 
@@ -26,7 +26,7 @@
    - [3.4 プロンプト合成・Skills・ツール管理 (`prompts.py`, `skills/`, `tools/`)](#34-プロンプト合成skillsツール管理-promptspy-skills-tools)
 4. [`gemio.project` パッケージ詳細仕様](#4-gemioproject-パッケージ詳細仕様)
    - [4.1 `Project`（ファイル境界保護・BFS探索・3段階承認・サーキットブレーカー）](#41-projectファイル境界保護bfs探索3段階承認サーキットブレーカー)
-   - [4.2 `DeveloperProject`（サンドボックス2方式・3段階セキュリティ境界・診断プローブ）](#42-developerprojectサンドボックス2方式3段階セキュリティ境界診断プローブ)
+   - [4.2 `DeveloperProject`（Docker委譲実行・3段階セキュリティ境界・診断プローブ）](#42-developerprojectdocker委譲実行3段階セキュリティ境界診断プローブ)
 5. [`gemio.app`・`gemio.tui`・`gemio.cli` パッケージ詳細仕様](#5-gemioappgemiotuigemiocli-パッケージ詳細仕様)
    - [5.1 `gemio.app`（UI非依存のアプリケーション制御・コマンド解析層）](#51-gemioappui非依存のアプリケーション制御コマンド解析層)
    - [5.2 `gemio.tui`（Textual TUI 4ゾーン画面・モーダル・同期ブリッジ層）](#52-gemiotuitextual-tui-4ゾーン画面モーダル同期ブリッジ層)
@@ -137,7 +137,7 @@ Gemioは標準の `src` レイアウト（`src/gemio/`）を採用し、責務�
 ### 1.3 セキュリティ＆プライバシーの4大設計原則
 
 1. **ホストOSシェル直接実行の100%禁止**:
-   基本モード（`Project`）はサブプロセス実行機能を一切持たず、開発者モード（`DeveloperProject`）も安全なLinuxコンテナ内（`in_container`）または稼働中Dockerコンテナへの `docker exec` 委譲（`host_docker`）が確認できない限り `SandboxSecurityError` で起動を拒否します。
+   基本モード（`Project`）はサブプロセス実行機能を一切持たず、開発者モード（`DeveloperProject`）も稼働中Dockerコンテナへの安全な `docker exec` 委譲構成が確認できない限り `SandboxSecurityError` で起動を拒否します。
 2. **ローカル環境情報（物理パス・OS例外）のプロンプト非露出**:
    `ReferenceMaterial`、`SkillSpec`、`ToolSpec` はホストOSの物理ファイルパス属性を一切保持しません。ツールやエラーメッセージからもローカル物理パスを除去します。
 3. **Web非接続設計と作業前提資料の入力テキスト診断**:
@@ -211,7 +211,7 @@ gemio/
 │   │   ├── commands_palette.py          # GemioCommandProvider (Ctrl+P コマンドパレット統合)
 │   │   ├── messages.py                  # カスタム Message 定義
 │   │   ├── styles/app.tcss              # Textual CSS スタイルシート (256色・80x24互換)
-│   │   ├── screens/                     # 全15種 ModalScreen (tools, trust, quota, secret, materials 等)
+│   │   ├── screens/                     # 全16種 ModalScreen (tools, trust, quota, secret, materials 等)
 │   │   └── widgets/                     # 4ゾーン・タイムライン用 Widget (header, turn, composer 等)
 │   └── cli/                             # 【CLIブートストラップ層】
 │       ├── __init__.py
@@ -274,7 +274,7 @@ gemio/
   * **重要仕様**: 現在の対話コンテキスト規模を表す `last_prompt_tokens`（プロンプトヘッダーや `/tokens` の健全性診断に使用、警告閾値 `50,000` / 危険閾値 `150,000`）は **`source == "chat"` のときのみ更新**されます。これにより、途中で要約圧縮を実行しても対話コンテキスト量の計測値が上書きされません。
 
 #### `GenAIClient(LLMClient)` (`src/gemio/core/client.py`)
-* プロジェクト内で唯一 `google.genai` SDK へ直接依存する境界モジュールです。`api_key` が明示指定された場合（`in_container` 起動時のマスク入力）は環境変数を介さず `genai.Client(api_key=api_key)` で初期化します。
+* プロジェクト内で唯一 `google.genai` SDK へ直接依存する境界モジュールです。`api_key` が明示指定された場合は環境変数を介さず `genai.Client(api_key=api_key)` で初期化します。
 * **中立型 ⇄ `google.genai.types` 相互変換境界**:
   * `generate(messages: Sequence[ChatMessage], config: GenerationConfig | None, ...) -> LLMResponse` と `count_tokens(messages: Sequence[ChatMessage], ...)` にAPIを一本化しています（レガシー互換用の旧 `generate_content()` は `#021` Stage 5 にて廃止）。
   * 内部ヘルパー `_to_genai_contents` / `_to_genai_config` / `_from_genai_response` / `_extract_token_usage_from_genai` により、`provider_payload` の無損失復元、ツール有無に応じた `AutomaticFunctionCallingConfig(disable=True)` 付与、Thinking 対応有無に応じた `ThinkingConfig(include_thoughts=True)` 付与を集約しています。
@@ -393,19 +393,17 @@ gemio/
 
 ---
 
-### 4.2 `DeveloperProject`（サンドボックス2方式・3段階セキュリティ境界・診断プローブ）
+### 4.2 `DeveloperProject`（Docker委譲実行・3段階セキュリティ境界・診断プローブ）
 
-#### 実行モードの厳格判定 (`_verify_and_setup_sandbox`)
-1. **`in_container` モード**:
-   `container_name` 未指定 かつ `sys.platform == "linux"` かつ実体ファイル（`/.dockerenv` または `/run/.containerenv`）が存在する場合のみ成立します（環境変数 `DEVCONTAINER` 等はホストOS上で偽装・誤設定され得るため使用しません）。初期化時に `prctl(PR_SET_DUMPABLE, 0)` を呼び出して子プロセスからの親メモリ読み取りを禁止します。
-2. **`host_docker` モード**:
-   上記以外の場合はすべて `docker` CLI 経由の委譲モードになります。`--container` 未指定時は稼働中コンテナの `devcontainer.local_folder` ラベルまたはバインドマウント `Source` パスの一致から対象コンテナを自動探索します。
+#### サンドボックス検証と自動探索 (`_verify_and_setup_sandbox`)
+* 開発者モード（`--dev`）はホストOSから対象Dockerコンテナへの `docker exec` 委譲方式のみに一本化されています（`#022` にてコンテナ内直接起動 `in_container` は廃止）。
+* `--container` 未指定時は稼働中コンテナの `devcontainer.local_folder` ラベルまたはバインドマウント `Source` パスの一致から対象コンテナを自動探索し、`docker inspect` で安全性を検証します。
 
 #### コンテナセキュリティの3段階境界
 | レベル | 判定条件 | 挙動 |
 | :--- | :--- | :--- |
-| **🚨 起動拒否 (`SandboxSecurityError`)** | コンテナ未稼働、`--privileged`（または `CapEff` 全ビット有効）、`/var/run/docker.sock` マウント、`--network host`、ホストルート（`/`, `C:\`）マウント | コンテナ脱獄・ホスト乗っ取りが可能なため起動を即時ブロック |
-| **🔴 危険警告 (`danger`)** | コンテナ環境変数（`os.environ` / `/proc/1/environ` / `Config.Env`）への機密キー設定、未マスクの機密ファイル・機密ディレクトリ露出 | 起動は許可し、`/sandbox` 診断パネルで赤枠・強い警告と対策コマンドを表示 |
+| **🚨 起動拒否 (`SandboxSecurityError`)** | コンテナ未稼働、`--privileged`、`/var/run/docker.sock` マウント、`--network host`、ホストルート（`/`, `C:\`）マウント | コンテナ脱獄・ホスト乗っ取りが可能なため起動を即時ブロック |
+| **🔴 危険警告 (`danger`)** | コンテナ環境変数（`Config.Env` / `docker exec` プローブ）への機密キー設定、未マスクの機密ファイル・機密ディレクトリ露出 | 起動は許可し、`/sandbox` 診断パネルで赤枠・強い警告と対策コマンドを表示 |
 | **🟡 注意案内 (`warning`)** | コンテナの `root` (UID 0) 実行、`.git/`・`.devcontainer/`・`.gemio/`・`.venv/`・`node_modules/` 等のホストとの `rw` 共有 | `/sandbox` 診断パネルで黄色警告と `:ro` / 匿名ボリューム隔離の推奨設定を表示 |
 
 #### 値を保持しない機密環境変数検査と子プロセス管理
@@ -425,10 +423,9 @@ gemio/
   * `SecretStore` は環境変数またはオンデマンド・マスク入力で得た拡張ツール用シークレットをメモリ内のみに保持します。
   * `TrustedProjectToolsStore` はプロジェクト固有 `.gemio/tools/*.py` の SHA-256 を `~/.gemio/trusted_project_tools.json` に記録し、`trusted` / `new` / `modified` を判定します。
 * **`GemioController` (`controller.py`)**:
-  * `self.ai_client: LLMClient | None` を保持し、キーワード専用 DI 引数 `client_factory`（省略時は `GenAIClient`）経由で単一の `LLMClient` を生成して `ChatAgent`・`ContextCompactor` で共有します。また、単一の `CircuitBreaker`・`ToolQuotaManager`・`SecretStore`・`ToolExecutionGuard` で `Project` と拡張ツールを統合制御します。
+  * `self.ai_client: LLMClient` を保持し、キーワード専用 DI 引数 `client_factory`（省略時は `GenAIClient`）経由で初期化時に単一の `LLMClient` を生成して `ChatAgent`・`ContextCompactor` で共有します。また、単一の `CircuitBreaker`・`ToolQuotaManager`・`SecretStore`・`ToolExecutionGuard` で `Project` と拡張ツールを統合制御します。
   * `resolve_pending_project_tool()`, `load_skipped_project_tool()`, `list_toolsets_status()`, `set_toolset_enabled()`, `set_tool_secret()`, `clear_tool_secret()`, `set_tool_quota_override()`, `clear_tool_quota_override()` のツール管理 API を提供します。
   * `list_materials()` / `add_user_material()` / `remove_material()` / `clear_materials()` の作業前提資料管理 API（機密診断付き）を提供します。
-  * `in_container` かつ環境変数 API キー未設定時はクライアント初期化を保留し（`needs_api_key_input == True`）、TUI の `ApiKeyModal` 完了後に `set_api_key()` で結線します。
   * `cancel_active_execution()` により `cancel_event.set()` と `project.terminate_active_process()` を同時実行し、**アプリ自体を落とさず進行中ターンと子プロセスのみを安全に停止**します。
 
 ---
@@ -446,7 +443,7 @@ gemio/
   4. `Footer`: キーバインド表示（`^Q`:終了 / `F1`:ヘルプ / `F2`:モデル / `F3`:承認切替 / `F4`:入力欄 / `^L`:再描画）および `GemioCommandProvider`（`Ctrl+P` コマンドパレット）連携。
   5. **リンククリック一元処理 (`links.py`, `screens/link_action.py`)**: タイムラインおよび各モーダル内の `Markdown` はすべて `open_links=False` で構築し、`GemioApp.on_markdown_link_clicked()` で `LinkActionModal`（コピー・ブラウザ起動・`FilePreviewModal`・`app.suspend()` 併用外部エディタ起動）を表示します。
   6. **画面復旧機構 (`action_redraw_screen`)**: `Ctrl+L` / `F8` / `/redraw`（`/refresh`）/ Footer クリック / コマンドパレットから `app.suspend()` 再初期化＋全スクリーン再描画を実行できます。
-* **`ThreadModalBridge` (`bridge.py`) と全17種 `ModalScreen` (`screens/`)**:
+* **`ThreadModalBridge` (`bridge.py`) と全16種 `ModalScreen` (`screens/`)**:
   * 重い AI 通信・`/sandbox` 診断はすべて `@work(thread=True)` ワーカースレッド上で実行します。
   * ワーカースレッドからの承認要求・`ask_user`・上限確認・未設定シークレット入力・ツールクォータ追加確認時は、`ThreadModalBridge` が `app.call_from_thread` ＋ `threading.Event` でメインスレッドに `ApprovalModal` / `AskUserModal` / `IterationLimitModal` / `SecretInputModal` / `ToolQuotaModal` をプッシュし、メインイベントループを一切ブロックせずにユーザーの応答を返します。
   * `/tools` からは `ToolsModal`（＋ `ToolQuotaEditModal` / `SecretInputModal` / `ProjectToolsTrustModal`）を開き、ツールセット一覧・ON/OFF・シークレット設定・回数上限上書き・スキップツールの後追い読み込みを行えます。
@@ -466,7 +463,6 @@ gemio/
 2. `check_tty_available()` で対話型TTYであることを確認し、`AppConfig.from_namespace()` でパス存在を検証。
 3. `GemioController(config)` を生成（`--dev` 時は `DeveloperProject` の脱獄構成チェックを実行し、違反時は TUI 起動前に `SandboxSecurityError` を標準エラー出力へ出して終了コード `1` で終了）。
 4. `GemioApp(controller).run()` を開始し、`on_mount` のオンボーディングチェーンを実行：
-   * `needs_api_key_input` なら `ApiKeyModal` でマスク入力を取得（キャンセル時は終了コード `1`）。
    * `--trust` 指定時は `TrustConsentModal` で同意確認（拒否時は `--edit` または `normal` へフォールバック）。
    * `has_pending_project_tools` なら `ProjectToolsTrustModal` で `.gemio/tools/*.py` ごとに TOFU 信頼確認を実施。
    * `--dev` 指定時はワーカーでサンドボックス診断を実行し、`danger` 警告があれば自動で `SandboxStatusModal` を開いて通知。
@@ -597,3 +593,4 @@ finally:
 | 2026-11-30 | AI Agent | 運用中 | Markdown リンク操作（`links.py`, `LinkActionModal`, `FilePreviewModal`）および画面復旧（`RedrawCommand`, `Ctrl+L`/`F8`/`/redraw`）を反映。 |
 | 2026-11-30 | AI Agent | 運用中 | `/compact` 実行時の `SummaryCard`（初期折りたたみ・展開時遅延Markdown描画・要約/保持ターン境界挿入・スクロール維持）仕様を反映。 |
 | 2026-12-05 | AI Agent | 運用中 | `#021` 完了（`v0.4.1`）に伴い、中立型 `core/llm_types.py`・`core/llm_client.py`（`LLMClient`, `TokenUsageTracker`）、`core/client.py` への `google.genai` 1ファイル局所化・`generate()` 一本化、`GemioController` の `client_factory` DI、AST境界ガードテスト（全15テストモジュール）、および公開API・`__version__` を同期。 |
+| 2026-12-07 | AI Agent | 運用中 | `#022`（`in_container` モード廃止・`docker exec` 委譲一本化）に伴い、`DeveloperProject`・`GemioController`（即初期化化）・`ApiKeyModal` 撤去・全16種 `ModalScreen`・起動オンボーディングフローを同期更新。 |

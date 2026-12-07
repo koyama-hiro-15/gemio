@@ -1,7 +1,7 @@
 # 🧩 Gemio Skills & カスタムツール拡張マニュアル
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年11月28日  
+**最終更新日:** 2026年12月07日  
 **ステータス:** 運用中  
 **対象システム:** Skills管理・拡張ツール・ガバナンス基盤・`/tools` 管理UI (`src/gemio/core/skills/`, `src/gemio/core/tools/`, `src/gemio/app/`, `src/gemio/tui/screens/tools.py`, `src/gemio/project/base.py`)  
 
@@ -298,8 +298,8 @@ Gemini API への Function Calling スキーマに内部オブジェクトを露
 
 #### (4) `--dev`（開発者モード）環境を考慮した外部通信ツールの実装指針
 * 外部通信には必ず明示的なタイムアウト（15〜30 秒等）を設定してください。
-* **`host_docker` モード**: Gemio 本体はホストOS側で動くため、Docker コンテナが `--network none`（完全オフライン）であってもホスト側から外部ツールを安全に実行できます。
-* **`in_container` モード**: コンテナが `--network none` 等で通信できない場合、スタックトレースや環境パスを露出させず「外部ネットワークに接続できません（ネットワーク隔離設定を確認してください）」という明確な `[ERROR]` 文字列を返してください。また `~/.gemio/` をコンテナ内から利用する場合は `:ro`（読み取り専用）マウントを推奨します。
+* 開発者モード（`--dev`）でも Gemio 本体はホストOS側で動作しシェル実行のみ `docker exec` でコンテナへ委譲されるため、Docker コンテナが `--network none`（完全オフライン）であってもホスト側から外部ツールを安全に実行できます。
+* 万一ホスト環境側でオフライン等により通信できない場合は、スタックトレースや環境パスを露出させず「外部ネットワークに接続できません」等の明確な `[ERROR]` 文字列を返してください。またプロジェクトの `.gemio/` をコンテナへマウントする場合は `:ro`（読み取り専用）マウントを推奨します。
 
 #### (5) 公式リファレンス実装（`examples/tools/tavily_search.py`）
 `examples/tools/` 配下に、上記ガバナンス設計と標準ライブラリのみで実装された **Tavily Search / Extract API 連携ツール**（`tavily_search.py`）および導入ガイド（`README.md`）を用意しています。`~/.gemio/tools/` 等へコピーするだけで `TAVILY_API_KEY` によるリアルタイム Web 検索・本文抽出を安全に導入できます。
@@ -363,7 +363,7 @@ AIが自分のルール（Skills）や実行コード（カスタムツール）
 
 ### ⚠️ 2. 未知の外部リポジトリにおける `.gemio/tools/` の注意点と TOFU 保護
 **カスタムツール（`.gemio/tools/*.py`）は、Gemio本体と同じPythonプロセス上でインポート・実行されます。**
-ホストOSから起動（基本モード、または開発者モードの Host-Orchestrated モード）している場合、`.gemio/tools/*.py` 内のPythonコードはホストOS上で動作します。
+`.gemio/tools/*.py` 内のPythonコードは Gemio 本体と同じホストOS上のPythonプロセスで動作します（開発者モードの `--dev` でも本体はホスト側で起動されます）。
 * Gemio はプロジェクトローカルの `.gemio/tools/*.py` を起動時にそのまま実行せず、**初回検出時およびファイル改変時に事前確認モーダル（`ProjectToolsTrustModal`）を表示してコード先頭プレビューと SHA-256 を確認する（TOFU）仕組み**を備えています。
 * 信頼できない第三者のリポジトリを開く際は、内容を十分確認するまで「読み込まない (Esc)」を選択してください（信頼済みレコードはリポジトリ外の `~/.gemio/trusted_project_tools.json` に保護保存されます）。
 
@@ -403,3 +403,4 @@ Skills やカスタムツールのローダーは、ホストOSの絶対パス�
 | 2026-11-14 | AI Agent | 運用中 | 初版作成。Skills（`.gemio/skills/`）、カスタムツール（`.gemio/tools/`）、動的ツールセット（`--dynamic-tools`）の仕様・テンプレート・セキュリティ保護ルールを策定。 |
 | 2026-11-25 | AI Agent | 運用中 | `#019` 実装に伴い、`~/.gemio/{tools,skills}/` グローバル配置、`.gemio/tools/` の TOFU 信頼検証、`ToolPolicy`（4段階リスク区分・クォータ・Spotlighting）、`ToolRuntimeContext`、オンデマンドシークレット管理、および `/tools` 管理 UI の仕様を反映。 |
 | 2026-11-28 | AI Agent | 運用中 | `#020` 実装に伴い、外部API連携の公式リファレンス実装（`examples/tools/tavily_search.py` / `README.md`）の案内を追記。 |
+| 2026-12-07 | AI Agent | 運用中 | `#022`（`in_container` モード廃止）に伴い、開発者モードにおけるホスト側実行前提の説明を同期。 |

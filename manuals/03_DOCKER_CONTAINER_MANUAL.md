@@ -1,12 +1,12 @@
 # 🐳 Gemio向け Docker サンドボックスコンテナ作成マニュアル
 
 **作成日:** 2026年11月03日  
-**最終更新日:** 2026年11月24日  
+**最終更新日:** 2026年12月07日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 開発者モード (`compose.yaml`, `Dockerfile`, `.dockerignore`, `manuals/04_SANDBOX_PROTECTION_GUIDELINE.md`, `src/gemio/project/developer.py`, `src/gemio/project/base.py`)  
 
 ### 【要約】
-本マニュアルは、Gemioの「開発者モード（`--dev`）」および「トラストモード（`--trust`）」で安全・高速にコード検証やテスト（`run_sandbox_command`）を実行するためのDockerコンテナおよびDev Container環境を構築するガイドです。Gemioのセーフティゲート（安全基準）を満たす堅牢化設定、`04_SANDBOX_PROTECTION_GUIDELINE.md` に基づく4分類のファイル・フォルダ保護（設定・Git領域の `:ro` 化、仮想環境 `.venv` の隔離、機密ファイルのマスク）、両モード共通でのコンテナ内APIキー・機密環境変数診断（強い警告通知）とDev Container内起動時のセキュア入力仕様、多言語（Node.js/TypeScript, Go, Rust等）への応用ポイント、およびトラブルシューティングを網羅しています。
+本マニュアルは、Gemioの「開発者モード（`--dev`）」および「トラストモード（`--trust`）」で安全・高速にコード検証やテスト（`run_sandbox_command`）を実行するためのDockerコンテナおよびDev Container環境を構築するガイドです。Gemioのセーフティゲート（安全基準）を満たす堅牢化設定、`04_SANDBOX_PROTECTION_GUIDELINE.md` に基づく4分類のファイル・フォルダ保護（設定・Git領域の `:ro` 化、仮想環境 `.venv` の隔離、機密ファイルのマスク）、コンテナ内APIキー・機密環境変数診断（強い警告通知）、多言語（Node.js/TypeScript, Go, Rust等）への応用ポイント、およびトラブルシューティングを網羅しています。
 
 ---
 
@@ -53,7 +53,7 @@ Gemioは接続先のコンテナを起動時に検査し、**以下のいずれ�
 | **ホストネットワーク共有（`--network host`）** | ホストOSのすべての開放ポートやネットワークインターフェースに直接アクセスできてしまいます。 |
 | **ホストルート（`/` や `C:\`）のマウント** | ホストOSのシステム全体がコンテナ内に露出してしまいます。 |
 
-*(※なお、コンテナ内の環境変数に各種APIキーやトークンが設定されている場合は、開発対象アプリのテスト等を妨げないよう起動はブロックしませんが、ホストOS起動・コンテナ内起動の両方でキー名を自動検出し、診断パネル上で **`🔴 危険（danger）` の強い警告**として通知します)*
+*(※なお、コンテナ内の環境変数に各種APIキーやトークンが設定されている場合は、開発対象アプリのテスト等を妨げないよう起動はブロックしませんが、キー名を自動検出し、診断パネル上で **`🔴 危険（danger）` の強い警告**として通知します)*
 
 ### 1.2 推奨する最高強度の隔離構成（`--network none`）
 GemioはホストOS側でGemini APIと通信し、コマンド実行のみをプロセス間通信（`docker exec`）経由でコンテナへ送信します。
@@ -444,19 +444,12 @@ VS Codeの **Dev Containers** 拡張機能を使って、エディタ環境ご�
 }
 ```
 
-#### Dev Container起動後の2つの接続スタイル
-1. **ホストOS側のターミナルから接続する（APIキー入力不要・推奨）**:
-   VS CodeでDev Containerを起動した状態で、**ホストOS側のターミナル**から以下を実行します：
-   ```bash
-   python -m gemio . --dev
-   ```
-   Gemioが `devcontainer.local_folder` ラベルから稼働中のDev Containerを自動検出し、ホスト側の環境変数 `GEMINI_API_KEY` を使って即座に接続します。
-2. **Dev Container内の統合ターミナルで直接起動する（セキュア入力プロンプト）**:
-   VS Code内の統合ターミナル（コンテナ内部）で以下を実行します：
-   ```bash
-   python -m gemio --dev
-   ```
-   起動時に「🔐 コンテナ内起動：APIキーの安全入力」パネルとOS別の環境変数確認・コピーコマンドが表示されます。ホストOSで別ターミナルを開いてコマンド（例: PowerShellなら `Set-Clipboard $env:GEMINI_API_KEY`）を実行し、プロンプト（`****` マスク表示）に貼り付けて `[Enter]` を押すことで、コンテナの環境変数や `/proc` に一切痕跡を残さず安全に起動できます。
+#### Dev Container 起動後の接続方法（ホストOS側ターミナルから起動）
+VS Code で Dev Container を起動した状態で、**ホストOS側のターミナル**から以下を実行します：
+```bash
+python -m gemio . --dev
+```
+Gemio が `devcontainer.local_folder` ラベルから稼働中の Dev Container を自動検出し、ホスト側の環境変数（APIキー）のまま `docker exec` 経由で安全に接続します（※従来のコンテナ内直接起動モードは `#022` にて廃止されました）。
 
 ---
 
@@ -623,7 +616,7 @@ python -m gemio . --dev --container gemio-sandbox --trust
 
 #### Q5. 起動時や `/sandbox` 診断パネルで `🔴 コンテナ環境変数 (GEMINI_API_KEY, ...)` の危険アラートが表示される
 * **原因**: `devcontainer.json` の `remoteEnv` / `containerEnv`、または `compose.yaml` の `environment` / `env_file`、`docker run -e` 等でコンテナ内部にAPIキーや機密トークンが渡されています。
-* **対処**: テスト対象アプリ自体の動作に必須でない限り、コンテナ内のAIによる `env` や `/proc/*/environ` からのAPIキー読み取りを防ぐため、コンテナ設定ファイルからAPIキーの引き継ぎ設定を削除してコンテナを再作成（Rebuild Container）してください（Dev Container内起動時は環境変数を削除すると起動時のセキュア入力プロンプトが利用できます）。
+* **対処**: テスト対象アプリ自体の動作に必須でない限り、コンテナ内のAIによる `env` や `/proc/*/environ` からのAPIキー読み取りを防ぐため、コンテナ設定ファイルからAPIキーの引き継ぎ設定を削除してコンテナを再作成（Rebuild Container）してください。
 
 ---
 
@@ -645,3 +638,4 @@ python -m gemio . --dev --container gemio-sandbox --trust
 | 2026-11-23 | AI Agent | 運用中 | 6.3節のWeb検索連携手順を `+WEB` ツール連携および単発 `/search` 任意資料化仕様（`#016`）に合わせて更新。 |
 | 2026-11-24 | AI Agent | 運用中 | 6.3節を人間介在型 Web 検索支援（`#017`：`UserSearchModal`・`/web`・`/materials`）に合わせて更新。 |
 | 2026-11-24 | AI Agent | 運用中 | Web検索支援機能の全面廃止（`#018`）に伴い、6.3節を `/materials` 手動資料登録との連携手順へ更新。 |
+| 2026-12-07 | AI Agent | 運用中 | `#022`（`in_container` モード廃止）に伴い、Dev Container 利用時の起動手順をホストOS側ターミナルからの `docker exec` 委譲へ一本化。 |

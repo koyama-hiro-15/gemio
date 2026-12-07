@@ -11,7 +11,6 @@ from gemio.project import (
     DeveloperProject,
 )
 from gemio.tui import (
-    ApiKeyModal,
     ApprovalModal,
     AskUserModal,
     FilePreviewModal,
@@ -171,16 +170,14 @@ async def test_ask_user_custom_input_and_approval_kill_exit_code(tmp_path):
     assert not (tmp_path / "kill_test.txt").exists()
 
 
-async def test_startup_onboarding_chain_api_key_trust_and_sandbox_danger_alert(tmp_path):
+async def test_startup_onboarding_chain_trust_and_sandbox_danger_alert(tmp_path):
     """
-    in_container (APIキー未設定) + --trust + --edit 起動時に:
-    1. ApiKeyModal が最初に開き、空Enterでは閉じず、キー入力で確定すること
-    2. 続けて TrustConsentModal が開き、Escキャンセル時は EDIT モードへフォールバックすること
-    3. サンドボックス診断で danger 警告がある場合は自動で SandboxStatusModal が開くこと
+    --dev + --trust + --edit 起動時に:
+    1. TrustConsentModal が開き、Escキャンセル時は EDIT モードへフォールバックすること
+    2. サンドボックス診断で danger 警告がある場合は自動で SandboxStatusModal が開くこと
     """
     danger_status = {
-        "execution_mode": "in_container",
-        "container_name": None,
+        "container_name": "safe-dev",
         "workspace_dir": "/app",
         "workspace_rw": True,
         "user": {"user_str": "uid=1000(sandbox)", "is_root": False},
@@ -218,15 +215,15 @@ async def test_startup_onboarding_chain_api_key_trust_and_sandbox_danger_alert(t
     cfg = AppConfig(
         project_path=tmp_path,
         dev_mode=True,
+        container_name="safe-dev",
         requested_edit=True,
         requested_trust=True,
     )
     created: list[FakeLLMClient] = []
     factory = FakeLLMClient.make_factory(created_clients=created)
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
-         patch.object(DeveloperProject, "_validate_in_container_security"), \
-         patch.dict("os.environ", {"PATH": "/usr/bin"}, clear=True):
+    with patch.object(DeveloperProject, "_verify_and_setup_sandbox"):
         ctrl = GemioController(cfg, client_factory=factory)
+        assert len(created) == 1
         with patch.object(
             ctrl.project,
             "inspect_sandbox_status",
@@ -235,29 +232,15 @@ async def test_startup_onboarding_chain_api_key_trust_and_sandbox_danger_alert(t
             app = GemioApp(ctrl)
             async with app.run_test(size=(80, 24)) as pilot:
                 await pilot.pause()
-                # Step 1: ApiKeyModal
-                assert isinstance(app.screen, ApiKeyModal)
-                await pilot.press("enter")
-                await pilot.pause()
-                # 空入力では閉じないこと
-                assert isinstance(app.screen, ApiKeyModal)
 
-                key_input = app.screen.query_one("#api-key-input", Input)
-                key_input.value = "DUMMY_ENTERED_API_KEY"
-                await pilot.press("enter")
-                await pilot.pause()
-                assert ctrl.is_client_ready is True
-                assert len(created) == 1
-                assert created[0].init_api_key == "DUMMY_ENTERED_API_KEY"
-
-                # Step 2: TrustConsentModal -> Esc で拒否 -> EDIT にフォールバック
+                # Step 1: TrustConsentModal -> Esc で拒否 -> EDIT にフォールバック
                 assert isinstance(app.screen, TrustConsentModal)
                 await pilot.press("escape")
                 await app.workers.wait_for_complete()
                 await pilot.pause()
                 assert ctrl.project.approval_mode == APPROVAL_MODE_EDIT
 
-                # Step 3: danger 警告により SandboxStatusModal が自動で開いていること
+                # Step 2: danger 警告により SandboxStatusModal が自動で開いていること
                 for _ in range(30):
                     await pilot.pause(0.02)
                     if isinstance(app.screen, SandboxStatusModal):
@@ -333,7 +316,7 @@ async def test_modals_fit_content_height_and_keep_buttons_visible(tmp_path):
     """
     dev_small = {
         "is_dev_mode": True,
-        "execution_mode": "in_container",
+        "container_name": "safe-dev",
         "workspace_dir": "/app",
         "workspace_rw": True,
         "user": {"user_str": "uid=1000", "is_root": False},
@@ -393,7 +376,6 @@ async def test_modals_fit_content_height_and_keep_buttons_visible(tmp_path):
                 AskUserModal("続行しますか？", ["はい", "いいえ"]),
                 IterationLimitModal(),
                 TrustConsentModal(),
-                ApiKeyModal(),
                 ModelSelectModal("gemini-4-neon"),
                 SandboxStatusModal(ctrl.inspect_sandbox()),
                 SandboxStatusModal(dev_small),

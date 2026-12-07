@@ -1,20 +1,20 @@
 # 🛠️ Gemio 開発者モード（Developer Mode）詳細マニュアル
 
 **作成日:** 2026年11月02日  
-**最終更新日:** 2026年11月25日  
+**最終更新日:** 2026年12月07日  
 **ステータス:** 運用中  
-**対象システム:** Gemio 開発者モード (`src/gemio/project/developer.py`, `src/gemio/project/base.py`, `src/gemio/core/prompts.py`, `src/gemio/cli/main.py`, `src/gemio/cli/ui/`)  
+**対象システム:** Gemio 開発者モード (`src/gemio/project/developer.py`, `src/gemio/project/base.py`, `src/gemio/project/prompts.py`, `src/gemio/app/`, `src/gemio/tui/`)  
 
 ### 【要約】
-本ドキュメントは、Gemioの「開発者モード（`--dev`）」を使用して、隔離されたDev Container / Dockerサンドボックス内で安全にシェルコマンド実行・ビルド・テスト検証・デバッグを行うための詳細マニュアルです。2つの実行アーキテクチャ（ホストOS起動委譲／Dev Container内直接起動）、両モード共通でのAPIキー・機密環境変数のキー名検査（値は読み取らず強い警告で通知）とDev Container内起動時のセキュア入力機構、堅牢な `.devcontainer/devcontainer.json` の構築手順、セーフティゲートと多言語対応ガードレールの仕様、および3段階の承認モード（通常承認モード／エディットモード `--edit`／トラストモード `--trust`）を活用した実践ワークフローを解説します。
+本ドキュメントは、Gemioの「開発者モード（`--dev`）」を使用して、ホストOSから隔離されたDev Container / Dockerサンドボックスへ `docker exec` で委譲実行し、安全にシェルコマンド実行・ビルド・テスト検証・デバッグを行うための詳細マニュアルです。コンテナ内APIキー・機密環境変数のキー名検査（値は読み取らず強い警告で通知）、堅牢な `.devcontainer/devcontainer.json` の構築手順、セーフティゲートと多言語対応ガードレールの仕様、および3段階の承認モード（通常承認モード／エディットモード `--edit`／トラストモード `--trust`）を活用した実践ワークフローを解説します。
 
 ---
 
 ## 目次
 1. [開発者モードの概要とリスクベースの設計思想](#1-開発者モードの概要とリスクベースの設計思想)
-2. [2つの起動アーキテクチャと実践手順](#2-2つの起動アーキテクチャと実践手順)
-   - [2.1 パターンA：ホストOS起動・コンテナ委譲（Host-Orchestrated モード・最推奨）](#21-パターンaホストos起動コンテナ委譲host-orchestrated-モード最推奨)
-   - [2.2 パターンB：Dev Container内起動（In-Container モード）](#22-パターンbdev-container内起動in-container-モード)
+2. [起動アーキテクチャと実践手順（ホストOS起動・コンテナ委譲）](#2-起動アーキテクチャと実践手順ホストos起動コンテナ委譲)
+   - [2.1 ホストOS起動・コンテナ委譲の仕組みとメリット](#21-ホストos起動コンテナ委譲の仕組みとメリット)
+   - [2.2 起動手順（Docker / Dev Container 共通）](#22-起動手順docker--dev-container-共通)
 3. [堅牢なサンドボックス環境（Docker / Dev Container）の構築ガイド](#3-堅牢なサンドボックス環境docker--dev-containerの構築ガイド)
    - [3.1 ネットワーク完全遮断（`--network none`）による最高強度のサンドボックス構築](#31-ネットワーク完全遮断--network-noneによる最高強度のサンドボックス構築)
    - [3.2 推奨 `.devcontainer/devcontainer.json` テンプレート](#32-推奨-devcontainerdevcontainerjson-テンプレート)
@@ -58,39 +58,32 @@ Gemioの**開発者モード（`--dev`）**は、ソフトウェア開発にお�
 
 ---
 
-## 2. 2つの起動アーキテクチャと実践手順
+## 2. 起動アーキテクチャと実践手順（ホストOS起動・コンテナ委譲）
 
-`DeveloperProject` は、起動時に実行環境を厳格に判別し、以下の2つのアーキテクチャに対応します。
+`DeveloperProject` は、ホストOS側で起動した Gemio 本体から稼働中の Docker コンテナへ `docker exec` でシェルコマンドのみを委譲実行する単一アーキテクチャを採用しています（※従来のコンテナ内直接起動モード `in_container` は `#022` にて廃止されました）。
 
 ```text
-【パターンA: ホストOS起動・コンテナ委譲 (Host-Orchestrated) ★最推奨】
+【ホストOS起動・Dockerコンテナ委譲 (docker exec)】
   ┌─ ホストOS (Windows / macOS / Linux) ──┐      ┌─ Docker コンテナ (--network none 等) ┐
   │  Gemio 本体 (--dev)                   │      │  ・必要な言語ツール・ライブラリ導入済 │
   │  (APIキーはホスト側メモリのみに保持)  ├───(docker exec)───> /bin/sh                  │
   └───────────────────────────────────────┘      └──────────────────────────────────────┘
-
-【パターンB: Dev Container内起動 (In-Container)】
-  ┌─ Dev Container (隔離されたLinuxコンテナ) ─────────────────────────────────┐
-  │  ・環境変数(os.environ / /proc/1/environ)のAPIキー有無を検査・強い警告通知│
-  │  ・環境変数未設定時は起動時プロンプト(****マスク)でAPIキーを直接メモリ保持│
-  │  ・prctl(PR_SET_DUMPABLE, 0) で子プロセスからのメモリ読み取りを遮断       │
-  │  Gemio 本体 (--dev) ──────(クリーンな subprocess)──────> /bin/bash        │
-  └───────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-### 2.1 パターンA：ホストOS起動・コンテナ委譲（Host-Orchestrated モード）
-Gemio本体はホストOSのターミナルで起動し、シェルコマンド（`run_sandbox_command`）の実行だけを稼働中のDockerコンテナ（または起動中のDev Container）内へ委譲する方式です。
+### 2.1 ホストOS起動・コンテナ委譲の仕組みとメリット
+Gemio本体はホストOSのターミナルで起動し、シェルコマンド（`run_sandbox_command`）の実行だけを稼働中のDockerコンテナ（または起動中のDev Container）内へ委譲します。
 
-#### 特徴・メリット
-* **ホスト側のシステム環境変数（`GEMINI_API_KEY`）でそのまま起動可能**:
-  Gemio本体がホストOS側にあるため、ホストOSに設定した環境変数をそのまま使ってコピペなしで起動できます。コンテナ内部にはAPIキーが一切渡りません。
+* **ホスト側のシステム環境変数でそのまま起動可能**:
+  Gemio本体がホストOS側にあるため、ホストOSに設定した環境変数をそのまま使って起動できます。コンテナ内部にはAPIキーが一切渡りません（なお、拡張ツールが要求するAPIキーが未設定の場合は初回実行時や `/tools` からオンデマンドでマスク入力でき、メモリ内のみに保持されます）。
 * **完全オフラインコンテナ（`--network none`）との組み合わせが可能**:
-  Gemini APIとの通信およびホスト側拡張ツール（`~/.gemio/tools/` 等）の実行はホストOS側で行い、コマンド実行はプロセス間通信の `docker exec` で行うため、**コンテナのインターネット接続を完全遮断（`--network none`）した状態でも100%動作します**。外部ドキュメント等の参照情報も `/materials` から安全に与えて実装・テストに活用できます。
+  LLM APIとの通信およびホスト側拡張ツール（`~/.gemio/tools/` 等）の実行はホストOS側で行い、コマンド実行はプロセス間通信の `docker exec` で行うため、**コンテナのインターネット接続を完全遮断（`--network none`）した状態でも100%動作します**。外部ドキュメント等の参照情報も `/materials` から安全に与えて実装・テストに活用できます。
 * **コンテナ側にGemioの依存ライブラリが不要**: Node.js専用やRust専用のコンテナでもそのまま利用できます。
 
-#### 起動手順
+---
+
+### 2.2 起動手順（Docker / Dev Container 共通）
 1. 対象プロジェクトのDockerコンテナ（またはVS CodeのDev Container）を起動しておきます。
 2. ホストOSのターミナルで以下を実行します：
    ```bash
@@ -100,50 +93,13 @@ Gemio本体はホストOSのターミナルで起動し、シェルコマンド�
    # バインドマウント情報や devcontainer.local_folder ラベルからコンテナを自動検出する場合
    python -m gemio /path/to/project --dev
    ```
-
----
-
-### 2.2 パターンB：Dev Container内起動（In-Container モード）
-VS Codeの「**Dev Containers: Reopen in Container**」や `@devcontainers/cli` でコンテナ内部のターミナルに入り、コンテナの中で直接Gemioを起動する方式です。
-
-#### コンテナ内起動におけるAPIキー保護の仕組み（3重の防御）
-Linuxコンテナ内で環境変数（`remoteEnv` や `docker run -e`、`.bashrc` 等）にAPIキーを設定すると、`/proc/$PPID/environ` や `/proc/1/environ` に起動時の文字列が残り続け、AIがシェルツール経由で読み取れてしまうリスクがあります。
-そのため、Gemioのコンテナ内起動モードでは以下の**3重の保護機構**を採用しています。
-
-1. **起動時のセキュア入力プロンプト（`****` マスク表示＆OS別コマンド案内）**:
-   コンテナの環境変数にAPIキーを設定せずに起動すると、ホストOS側のシステム環境変数からAPIキーを取り出すための**OS別コマンド案内パネル**が表示されます。入力（ペースト）した文字はすべて `****` でマスク表示され、再確認なしでそのままスムーズに起動します。環境変数やシェル履歴、ディスクには一切記録されません（なお、拡張ツールが要求する API キーについても環境変数未設定時は初回実行時や `/tools` からオンデマンドでマスク入力でき、同様にメモリ内のみに保持されます）。
-2. **コンテナ環境変数へのAPIキー・機密トークン露出の自動検知と強い警告通知**:
-   `os.environ` または `/proc/1/environ` に各種APIキー・トークン（`GEMINI_API_KEY`, `OPENAI_API_KEY`, `*_TOKEN`, `*_SECRET` 等）が設定されている場合、開発作業を妨げずに起動しつつ、直後の `/sandbox` 診断パネルで**「🔴 危険（`danger`）」の強い警告**として設定されている変数名（※値は読み取らずキー名のみ）を通知します（ホストOS起動モードでも同様にコンテナ内環境変数を検査します）。
-3. **プロセスメモリダンプのOSレベル遮断（`prctl(PR_SET_DUMPABLE, 0)`）**:
-   Linuxカーネルの `PR_SET_DUMPABLE=0` を自動適用し、AIが実行する子プロセスから親プロセス（Gemio自身）のメモリ（`/proc/$PPID/mem` や `ptrace`）を覗き見る行為もOSレベルで遮断します。
-
-#### 起動手順（ステップ・バイ・ステップ）
-1. **VS CodeでDev Containerを開く**:
-   VS Codeのコマンドパレット（`Ctrl+Shift+P` / `Cmd+Shift+P`）から **`Dev Containers: Reopen in Container`** を実行します。
-2. **コンテナ内の統合ターミナルでGemioを起動する**:
-   ```bash
-   python -m gemio --dev
-   ```
-3. **ホストOSの別ターミナルからAPIキーをコピー＆ペーストする**:
-   画面に表示される案内に従い、ホストOS（手元のPC）で別のターミナルを開いて以下のいずれかのコマンドを実行し、APIキーをコピーします。
-   * **Windows (PowerShell)**:
-     * クリップボードへ直接コピー（画面非表示・推奨）: `Set-Clipboard $env:GEMINI_API_KEY`
-     * 画面に表示してコピー: `$env:GEMINI_API_KEY`
-   * **Windows (コマンドプロンプト)**:
-     * クリップボードへ直接コピー: `echo | set /p="%GEMINI_API_KEY%" | clip`
-     * 画面に表示してコピー: `echo %GEMINI_API_KEY%`
-   * **macOS / Linux / WSL**:
-     * クリップボードへ直接コピー (macOS): `printf "%s" "$GEMINI_API_KEY" | pbcopy`
-     * 画面に表示してコピー: `echo $GEMINI_API_KEY`
-4. **プロンプトに貼り付けて `[Enter]` を押す**:
-   `GEMINI_API_KEY を入力してください > ****` に貼り付けて Enter を押すと、そのまま対話セッションが開始されます（コピーに使ったホスト側の別ターミナルは閉じて構いません）。
-5. ウェルカムバナーの「動作モード」に **`開発者モード (Dev Container内実行)`** と表示されれば準備完了です。
+3. ウェルカムバナーの「動作モード」に **`開発者モード (Docker: <コンテナ名>)`** と表示されれば準備完了です。
 
 ---
 
 ## 3. 堅牢なサンドボックス環境（Docker / Dev Container）の構築ガイド
 
-### 3.1 ネットワーク完全遮断（`--network none`）による最高強度のサンドボックス構築（パターンA向け）
+### 3.1 ネットワーク完全遮断（`--network none`）による最高強度のサンドボックス構築
 あらかじめ開発に必要なライブラリやツール（`pytest`, `ruff`, `npm`, `cargo`, `go` 等）をインストールしたDockerイメージを用意し、**`--network none`（外部ネットワーク完全遮断）** で起動してホストOSから接続する方法です。
 
 ```bash
@@ -179,7 +135,7 @@ VS CodeのDev Containerを使用する場合は、プロジェクト直下に `.
 
 > **⚠️ 重要（APIキーの取り扱い）**:
 > `devcontainer.json` の `remoteEnv` や `containerEnv` には、原則として **`GEMINI_API_KEY` や `GOOGLE_API_KEY` 等の機密キーを記載しないでください**。
-> コンテナ環境変数にAPIキーを設定すると、AIが実行するシェルやテストコードから環境変数（`env` や `/proc/*/environ`）経由で読み取られるリスクがあるため、起動時の診断パネルで `🔴 危険` の強い警告が表示されます（環境変数に設定しなければ、コンテナ内起動時は安全なマスク入力プロンプトが利用できます）。
+> コンテナ環境変数にAPIキーを設定すると、AIが実行するシェルやテストコードから環境変数（`env` や `/proc/*/environ`）経由で読み取られるリスクがあるため、起動時の診断パネルで `🔴 危険` の強い警告が表示されます。
 
 #### 基本テンプレート（Python開発環境の例）
 ```jsonc
@@ -249,16 +205,16 @@ VS CodeのDev Containerを使用する場合は、プロジェクト直下に `.
 ### 4.1 Gate 1：コンテナ隔離と危険構成の強制検査 (`SandboxSecurityError`)
 `DeveloperProject` は初期化時に以下の検査を実行し、違反があれば即座に `SandboxSecurityError` で起動を拒否します。
 
-1. **ホストOS誤判定の完全防止（実体ファイル検証）**:
-   * `_is_running_in_container()` は環境変数（`DEVCONTAINER` 等）に依存せず、`sys.platform == "linux"` かつ `/.dockerenv` または `/run/.containerenv` が実在する場合のみコンテナ内と判定します。Windows / macOS や生身のLinuxホスト上でローカルシェルが直接実行されることは絶対にありません。
+1. **稼働中Dockerコンテナ検証の必須化（ホストシェル直接実行の完全排除）**:
+   * 開発者モードではローカルシェルを直接実行するコードパスが存在せず、常に `docker inspect` で安全性を検証したコンテナへの `docker exec` のみで実行します。対象コンテナが見つからない場合や `docker` コマンドが利用できない環境では即座に `SandboxSecurityError` で起動を拒否します。
 2. **`/var/run/docker.sock` の遮断**:
    * コンテナへの `docker.sock` マウントを検知した場合は起動を拒否します。
 3. **特権モード（`--privileged`）およびホストネットワーク共有（`--network host`）の遮断**:
    * 特権コンテナおよびホストOSのネットワーク空間を共有する `--network host` コンテナへの接続を拒否します。
 4. **ホストルートマウントの遮断**:
    * ホストの `/` や `C:\` が直接マウントされているコンテナを拒否します。
-5. **コンテナ内起動時のプロセスメモリ保護**:
-   * コンテナ内起動（`in_container`）時、`prctl(PR_SET_DUMPABLE, 0)` により、子プロセスからの親プロセスメモリ読み取り（`/proc/$PPID/mem` 等）をカーネルレベルで禁止します（※コンテナ環境変数に各種APIキーが設定されている場合は、起動拒否ではなく後述の `/sandbox` 診断にて両モード共通で `🔴 危険` の強い警告として通知します）。
+5. **コンテナ環境変数の機密キー検査（値非保持）**:
+   * `docker inspect`（取得直後に値を `<redacted>` 置換）および `docker exec` プローブでコンテナ内環境変数のキー名のみを検査し、機密キーが設定されている場合は `/sandbox` 診断にて `🔴 危険` の強い警告として通知します。
 
 ---
 
@@ -365,7 +321,7 @@ python -m gemio ./external-repo --dev --container sandbox
 * **`[SECURITY_ALERT] 特権モード (--privileged) / ホストネットワーク共有モード (--network host) で実行されているため...`**:
   `--privileged` や `--network host` を外してコンテナを起動し直してください。
 * **診断パネル（`/sandbox`）で `🔴 コンテナ環境変数 (GEMINI_API_KEY, ...)` の危険アラートが表示される**:
-  コンテナ内の環境変数（または `/proc/1/environ`）にAPIキーや機密トークンが設定されています。テスト対象アプリ自体の動作に必須でない限り、AIからシェル経由で読み取られるリスクを防ぐため、`compose.yaml` の `environment` / `env_file`、`devcontainer.json` の `remoteEnv` / `containerEnv`、またはシェルの環境変数から削除してコンテナを再起動してください（Dev Container内起動時は環境変数を削除すると起動時のセキュア入力プロンプトが利用できます）。
+  コンテナ内の環境変数にAPIキーや機密トークンが設定されています。テスト対象アプリ自体の動作に必須でない限り、AIからシェル経由で読み取られるリスクを防ぐため、`compose.yaml` の `environment` / `env_file`、`devcontainer.json` の `remoteEnv` / `containerEnv`、または `docker run -e` から削除してコンテナを再起動してください。
 
 ---
 
@@ -388,3 +344,4 @@ python -m gemio ./external-repo --dev --container sandbox
 | 2026-11-24 | AI Agent | 運用中 | Google Search Grounding 廃止に伴い、レシピ3を人間介在型 Web 検索支援（`#017`：`UserSearchModal`・`/web`・`/materials`）へ更新。 |
 | 2026-11-24 | AI Agent | 運用中 | Web検索支援機能の全面廃止（`#018`）に伴い、レシピ3を `/materials` 手動資料登録とオフライン検証の連携手順へ更新。 |
 | 2026-11-25 | AI Agent | 運用中 | Tools ガバナンス基盤強化（`#019`）に伴い、`host_docker` + `--network none` 環境でのホスト側拡張ツール実行および拡張ツール用シークレットのオンデマンドマスク入力保護を追記。 |
+| 2026-12-07 | AI Agent | 運用中 | `#022`（`in_container` モード廃止）に伴い、起動アーキテクチャをホストOS起動・Dockerコンテナ委譲へ一本化し、セーフティゲートおよびトラブルシューティングを同期。 |

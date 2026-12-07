@@ -5,7 +5,6 @@ from rich.console import Console
 from textual.widgets import Button, Footer, Markdown, Static
 
 from gemio.app import AppConfig, GemioController
-from gemio.project import DeveloperProject
 from gemio.tui import (
     AskUserModal,
     FilePreviewModal,
@@ -66,15 +65,11 @@ def test_parse_markdown_link_variants(tmp_path):
 
 def test_open_url_in_browser_detached_and_non_gui_safety():
     """
-    1. in_container=True 時はブラウザ起動を拒否すること
+    1. http/https 以外の危険なスキームや制御文字は拒否すること
     2. GUI Linux や WSL では標準入出力を切り離して Popen 起動しシンプル文言を返すこと
     3. 非GUI素のLinuxでは CLI ブラウザを誤起動せず失敗を返すこと
     """
-    ok_c, msg_c = open_url_in_browser("https://example.com", in_container=True)
-    assert ok_c is False
-    assert "コンテナ" in msg_c
-
-    ok_bad, _ = open_url_in_browser("javascript:alert(1)", in_container=False)
+    ok_bad, _ = open_url_in_browser("javascript:alert(1)")
     assert ok_bad is False
 
     # GUI Linux
@@ -187,12 +182,12 @@ def test_open_local_file_externally_gui_and_non_gui_editor(tmp_path):
         mock_run.assert_called_once_with(["vim", "+12", str(sample)], check=False)
 
 
-async def test_tui_web_link_click_copy_browser_and_in_container_disable(tmp_path):
+async def test_tui_web_link_click_copy_and_browser_open(tmp_path):
     """
     1. AssistantMessageCard 内の Web リンククリックで LinkActionModal が開き、
        app.open_url が自動呼び出しされないこと
     2. [コピー] で copy_to_clipboard とシンプル通知が呼ばれること
-    3. [ブラウザで開く] が in_container=True では無効化され、通常環境では起動・通知されること
+    3. [ブラウザで開く] が can_open_browser=False では無効化され、利用可能環境では起動・通知されること
     """
     cfg = AppConfig(project_path=tmp_path)
     ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
@@ -235,26 +230,15 @@ async def test_tui_web_link_click_copy_browser_and_in_container_disable(tmp_path
             assert isinstance(app.screen, LinkActionModal)
             await pilot.click("#btn-link-open-browser")
             await pilot.pause()
-            mock_open_br.assert_called_once_with("https://example.com/docs", in_container=False)
+            mock_open_br.assert_called_once_with("https://example.com/docs")
             mock_notify.assert_called_with("ブラウザで開きました。", severity="information")
 
-    # in_container=True 時はブラウザ起動ボタンが無効化されること
-    cfg_dev = AppConfig(project_path=tmp_path, dev_mode=True)
-    with patch.object(DeveloperProject, "_is_running_in_container", return_value=True), \
-         patch.object(DeveloperProject, "_validate_in_container_security"), \
-         patch.dict("os.environ", {"GEMINI_API_KEY": "DUMMY"}, clear=True):
-        ctrl_dev = GemioController(cfg_dev, client_factory=FakeLLMClient.make_factory())
-        app_dev = GemioApp(ctrl_dev, run_initial_sandbox_probe=False)
-        async with app_dev.run_test(size=(80, 24)) as pilot:
-            tw = TurnWidget("test")
-            app_dev.timeline.mount_entry(tw, force_scroll=True)
-            tw.assistant_card.set_response("[link](https://example.com)")
+        # can_open_browser() == False の環境ではブラウザ起動ボタンが無効化されること
+        with patch("gemio.tui.app.can_open_browser", return_value=False):
+            md.post_message(Markdown.LinkClicked(md, "https://example.com/docs"))
             await pilot.pause()
-            md = tw.assistant_card.query_one(Markdown)
-            md.post_message(Markdown.LinkClicked(md, "https://example.com"))
-            await pilot.pause()
-            assert isinstance(app_dev.screen, LinkActionModal)
-            assert app_dev.screen.query_one("#btn-link-open-browser", Button).disabled is True
+            assert isinstance(app.screen, LinkActionModal)
+            assert app.screen.query_one("#btn-link-open-browser", Button).disabled is True
             await pilot.press("escape")
             await pilot.pause()
 
