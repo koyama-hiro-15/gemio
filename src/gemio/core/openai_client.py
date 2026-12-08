@@ -6,6 +6,8 @@ OpenAI Chat Completions API（および互換サーバー）通信クライア�
 OpenAI Chat Completions API リクエスト・レスポンス間の変換を担当します。
 """
 
+import base64
+import copy
 import json
 import os
 from typing import Any, Callable, Sequence
@@ -32,6 +34,17 @@ from gemio.core.tools.schema import callables_to_openai_tools
 
 DEFAULT_OPENAI_TIMEOUT = 120.0
 DEFAULT_DUMMY_OPENAI_API_KEY = "not-needed"
+
+_KNOWN_MESSAGE_FIELDS = frozenset(
+    {"role", "content", "tool_calls", "function_call", "refusal", "audio", "annotations"}
+)
+_KNOWN_TOOL_CALL_FIELDS = frozenset({"id", "type", "function"})
+_MOCK_FALLBACK_EXTRA_KEYS = (
+    "extra_content",
+    "reasoning_details",
+    "reasoning_content",
+    "reasoning",
+)
 
 
 class OpenAICompatClient(LLMClient):
@@ -169,6 +182,72 @@ class OpenAICompatClient(LLMClient):
         return json.dumps(result, ensure_ascii=False, default=str)
 
     @classmethod
+    def _to_plain_json_value(cls, value: Any) -> Any:
+        """SDK 拡張フィールドを不変・JSON 互換のプレーンな Python 値へ再帰的に正規化します。"""
+        if value is None or isinstance(value, (bool, int, float, str)):
+            return value
+        if isinstance(value, bytes):
+            return base64.b64encode(value).decode("ascii")
+        if isinstance(value, dict):
+            return {str(k): cls._to_plain_json_value(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [cls._to_plain_json_value(item) for item in value]
+        model_dump = getattr(value, "model_dump", None)
+        if callable(model_dump):
+            try:
+                return cls._to_plain_json_value(model_dump(exclude_none=True))
+            except Exception:
+                pass
+        return str(value)
+
+    @classmethod
+    def _is_json_like_value(cls, value: Any) -> bool:
+        """モックフォールバック抽出時に MagicMock 等を誤抽出しないための型判定。"""
+        if value is None or isinstance(value, (bool, int, float, str, bytes)):
+            return True
+        if isinstance(value, dict):
+            return all(isinstance(k, str) and cls._is_json_like_value(v) for k, v in value.items())
+        if isinstance(value, (list, tuple)):
+            return all(cls._is_json_like_value(item) for item in value)
+        return callable(getattr(value, "model_dump", None))
+
+    @classmethod
+    def _extract_extra_fields(
+        cls,
+        obj: Any,
+        *,
+        standard_keys: frozenset[str],
+    ) -> dict[str, Any]:
+        """
+        OpenAI SDK オブジェクトの `model_extra`（またはモック互換属性）から
+        プロバイダ固有の拡張フィールド（`extra_content`, `reasoning_details`, `reasoning_content` 等）を
+        名前を限定せず不透明データとして抽出します。
+        """
+        if obj is None:
+            return {}
+
+        raw_extra = getattr(obj, "model_extra", None)
+        if isinstance(raw_extra, dict):
+            return {
+                str(k): cls._to_plain_json_value(v)
+                for k, v in raw_extra.items()
+                if k not in standard_keys and v is not None
+            }
+
+        obj_dict = getattr(obj, "__dict__", None)
+        if not isinstance(obj_dict, dict):
+            return {}
+
+        extracted: dict[str, Any] = {}
+        for key in _MOCK_FALLBACK_EXTRA_KEYS:
+            if key in standard_keys or key not in obj_dict:
+                continue
+            val = obj_dict[key]
+            if val is not None and cls._is_json_like_value(val):
+                extracted[key] = cls._to_plain_json_value(val)
+        return extracted
+
+    @classmethod
     def _to_openai_messages(
         cls,
         messages: Sequence[ChatMessage],
@@ -194,9 +273,19 @@ class OpenAICompatClient(LLMClient):
                     }
                 )
             elif msg.role == "assistant":
+                openai_meta = (
+                    msg.provider_payload
+                    if msg.provider_name == "openai"
+                    and isinstance(msg.provider_payload, dict)
+                    else {}
+                )
+                msg_extra = openai_meta.get("message_extra")
+                tool_calls_extra = openai_meta.get("tool_calls_extra")
+
                 if msg.tool_calls:
-                    tool_calls_list = [
-                        {
+                    tool_calls_list: list[dict[str, Any]] = []
+                    for idx, tc in enumerate(msg.tool_calls):
+                        tc_dict: dict[str, Any] = {
                             "id": tc.id or f"call_{idx}",
                             "type": "function",
                             "function": {
@@ -206,22 +295,31 @@ class OpenAICompatClient(LLMClient):
                                 ),
                             },
                         }
-                        for idx, tc in enumerate(msg.tool_calls)
-                    ]
-                    payload.append(
-                        {
-                            "role": "assistant",
-                            "content": msg.text or None,
-                            "tool_calls": tool_calls_list,
-                        }
-                    )
+                        if isinstance(tool_calls_extra, list) and idx < len(tool_calls_extra):
+                            tc_ext = tool_calls_extra[idx]
+                            if isinstance(tc_ext, dict):
+                                for ext_k, ext_v in tc_ext.items():
+                                    if ext_k not in _KNOWN_TOOL_CALL_FIELDS:
+                                        tc_dict[ext_k] = copy.deepcopy(ext_v)
+                        tool_calls_list.append(tc_dict)
+
+                    asst_dict: dict[str, Any] = {
+                        "role": "assistant",
+                        "content": msg.text or None,
+                        "tool_calls": tool_calls_list,
+                    }
                 else:
-                    payload.append(
-                        {
-                            "role": "assistant",
-                            "content": msg.text,
-                        }
-                    )
+                    asst_dict = {
+                        "role": "assistant",
+                        "content": msg.text,
+                    }
+
+                if isinstance(msg_extra, dict):
+                    for ext_k, ext_v in msg_extra.items():
+                        if ext_k not in _KNOWN_MESSAGE_FIELDS:
+                            asst_dict[ext_k] = copy.deepcopy(ext_v)
+
+                payload.append(asst_dict)
             elif msg.role == "tool":
                 for tr in msg.tool_results:
                     payload.append(
@@ -318,7 +416,13 @@ class OpenAICompatClient(LLMClient):
                     thoughts_list.append(reasoning_val.strip())
                     break
 
+        message_extra = cls._extract_extra_fields(
+            message,
+            standard_keys=_KNOWN_MESSAGE_FIELDS,
+        )
+
         tool_calls_list: list[ToolCall] = []
+        tool_calls_extra_list: list[dict[str, Any]] = []
         raw_tool_calls = getattr(message, "tool_calls", None) or []
         for idx, raw_tc in enumerate(raw_tool_calls):
             raw_id = getattr(raw_tc, "id", None)
@@ -365,6 +469,18 @@ class OpenAICompatClient(LLMClient):
                     parse_error=parse_error,
                 )
             )
+            tool_calls_extra_list.append(
+                cls._extract_extra_fields(
+                    raw_tc,
+                    standard_keys=_KNOWN_TOOL_CALL_FIELDS,
+                )
+            )
+
+        payload_meta: dict[str, Any] = {}
+        if message_extra:
+            payload_meta["message_extra"] = message_extra
+        if any(tc_ext for tc_ext in tool_calls_extra_list):
+            payload_meta["tool_calls_extra"] = tool_calls_extra_list
 
         tool_calls = tuple(tool_calls_list)
         thoughts = tuple(thoughts_list)
@@ -372,6 +488,8 @@ class OpenAICompatClient(LLMClient):
             text=text,
             tool_calls=tool_calls,
             thoughts=thoughts,
+            provider_name="openai" if payload_meta else None,
+            provider_payload=payload_meta if payload_meta else None,
         )
         usage = cls._extract_token_usage_from_openai(response)
 

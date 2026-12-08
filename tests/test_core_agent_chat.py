@@ -262,6 +262,37 @@ def test_process_prompt_server_error_preserves_executed_tools_and_turn_integrity
     assert agent.session.history.message_count == 6
 
 
+def test_process_prompt_non_retryable_api_error_surfaces_error_detail():
+    """
+    400 Bad Request 等の非リトライ対象 API エラー発生時、
+    「APIリクエストエラー」と実際の例外型・エラー詳細がログおよび中断応答に出力されること
+    """
+
+    def sample_tool() -> str:
+        return "2026-12-09"
+
+    client = FakeLLMClient(
+        responses=[
+            LLMResponse(tool_calls=[ToolCall(name="sample_tool", arguments={}, id="call_1")]),
+            ValueError("Error code: 400 - Function call is missing a thought_signature"),
+        ]
+    )
+    logs: list[tuple[str, str | None]] = []
+    agent = ChatAgent(client=client, tools=[sample_tool])
+
+    res = agent.process_prompt(
+        "日付を教えて",
+        on_log_append=lambda msg, category=None: logs.append((msg, category)),
+    )
+
+    assert res.aborted is True
+    assert "APIリクエストエラーが発生したため、処理を一時中断しました。" in res.response_text
+    assert "ValueError: Error code: 400 - Function call is missing a thought_signature" in res.response_text
+
+    warning_logs = [msg for msg, cat in logs if cat == AgentLogCategory.WARNING]
+    assert any("APIリクエストエラー" in msg and "thought_signature" in msg for msg in warning_logs)
+
+
 def test_chat_agent_token_usage_integration():
     """ツールループ実行時のコンテキスト量・累積トークン量集計と ChatSession.reset 連携が正しく機能すること"""
     def dummy_tool(x: int) -> int:

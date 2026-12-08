@@ -167,6 +167,17 @@ class ChatAgent:
         return [t.strip() for t in response.thoughts if t.strip()]
 
     @staticmethod
+    def _format_api_error_detail(err: Exception, max_chars: int = 500) -> str:
+        """API 例外の型名と概要メッセージを安全な長さに整形して返します。"""
+        err_type = type(err).__name__
+        raw_msg = " ".join(str(err).split())
+        if not raw_msg:
+            return err_type
+        if len(raw_msg) > max_chars:
+            raw_msg = raw_msg[:max_chars] + "..."
+        return f"{err_type}: {raw_msg}"
+
+    @staticmethod
     def _emit_turn_cancelled_log(on_log_append: Callable | None) -> str:
         """ユーザーによるターン中断メッセージを構築し、ABORT カテゴリでログ出力します。"""
         abort_text = (
@@ -189,12 +200,12 @@ class ChatAgent:
         on_log_append: Callable | None,
         tool_executor: Callable | None,
         cancel_event: threading.Event | None = None,
-    ) -> tuple[bool, str, int, bool]:
+    ) -> tuple[bool, str, int, bool, ChatMessage | None]:
         """
         AIモデルとの生成およびツール呼び出しループを実行します。
 
         Returns:
-            (完了したか, 最終または中断応答テキスト, 実行ツール呼び出し数, 中断終了フラグ)
+            (完了したか, 最終または中断応答テキスト, 実行ツール呼び出し数, 中断終了フラグ, 最終アシスタントメッセージ)
         """
         executed_calls = 0
 
@@ -204,7 +215,7 @@ class ChatAgent:
         for _ in range(max_iter):
             if cancel_event is not None and cancel_event.is_set():
                 abort_text = self._emit_turn_cancelled_log(on_log_append)
-                return True, abort_text, executed_calls, True
+                return True, abort_text, executed_calls, True, None
 
             request_contents = self.session.build_request_contents(
                 pending_contents=turn_contents
@@ -218,13 +229,25 @@ class ChatAgent:
                     on_retry_warning=on_retry_warn,
                     usage_source="chat",
                 )
-            except Exception:
+            except Exception as err:
                 if cancel_event is not None and cancel_event.is_set():
                     abort_text = self._emit_turn_cancelled_log(on_log_append)
-                    return True, abort_text, executed_calls, True
+                    return True, abort_text, executed_calls, True, None
 
+                try:
+                    is_retryable = self.client.is_retryable_error(err)
+                except Exception:
+                    is_retryable = False
+
+                reason_line = (
+                    "申し訳ありません。サーバー混雑または通信エラーが発生したため、処理を一時中断しました。"
+                    if is_retryable
+                    else "申し訳ありません。APIリクエストエラーが発生したため、処理を一時中断しました。"
+                )
+                err_detail = self._format_api_error_detail(err)
                 error_text = (
-                    "申し訳ありません。サーバー混雑または通信エラーが発生したため、処理を一時中断しました。\n"
+                    f"{reason_line}\n"
+                    f"エラー詳細: {err_detail}\n"
                     "直前までに実行されたツール結果（ファイルの作成・修正など）は保持されています。\n"
                     "作業を再開する場合は「続けてください」と入力するか、新しい指示を入力してください。"
                 )
@@ -233,11 +256,11 @@ class ChatAgent:
                     f"{get_now_time_text()}\n{error_text}",
                     AgentLogCategory.WARNING,
                 )
-                return True, error_text, executed_calls, True
+                return True, error_text, executed_calls, True, None
 
             if cancel_event is not None and cancel_event.is_set():
                 abort_text = self._emit_turn_cancelled_log(on_log_append)
-                return True, abort_text, executed_calls, True
+                return True, abort_text, executed_calls, True, None
 
             extracted_thoughts = self._extract_thoughts(response)
             if extracted_thoughts:
@@ -274,7 +297,7 @@ class ChatAgent:
                                     )
                                 )
                             abort_text = self._emit_turn_cancelled_log(on_log_append)
-                            return True, abort_text, executed_calls, True
+                            return True, abort_text, executed_calls, True, None
 
                         emit_agent_log(
                             on_log_append,
@@ -346,7 +369,7 @@ class ChatAgent:
                             f"{get_now_time_text()}\n{abort_text}",
                             AgentLogCategory.ABORT,
                         )
-                        return True, abort_text, executed_calls, True
+                        return True, abort_text, executed_calls, True, None
 
                     turn_contents.append(
                         ChatMessage.tool_result(
@@ -366,19 +389,23 @@ class ChatAgent:
                                 )
                             )
                         abort_text = self._emit_turn_cancelled_log(on_log_append)
-                        return True, abort_text, executed_calls, True
+                        return True, abort_text, executed_calls, True, None
 
                 continue
 
             response_text = response.text or ""
+            final_assistant_msg = response.assistant_message or ChatMessage.assistant(
+                text=response_text,
+                thoughts=response.thoughts,
+            )
             emit_agent_log(
                 on_log_append,
                 f"{get_now_time_text()}\n{response_text}",
                 AgentLogCategory.ASSISTANT,
             )
-            return True, response_text, executed_calls, False
+            return True, response_text, executed_calls, False, final_assistant_msg
 
-        return False, "", executed_calls, False
+        return False, "", executed_calls, False, None
 
     def process_prompt(
         self,
@@ -409,15 +436,18 @@ class ChatAgent:
         turn_thoughts: list[str] = []
         total_tool_calls = 0
         aborted = False
+        final_assistant_msg: ChatMessage | None = None
 
         try:
-            completed, response_text, calls_cnt, aborted = self._execute_agent_loop(
-                self.max_iterations,
-                turn_contents,
-                turn_thoughts,
-                on_log_append,
-                tool_executor,
-                cancel_event=cancel_event,
+            completed, response_text, calls_cnt, aborted, final_assistant_msg = (
+                self._execute_agent_loop(
+                    self.max_iterations,
+                    turn_contents,
+                    turn_thoughts,
+                    on_log_append,
+                    tool_executor,
+                    cancel_event=cancel_event,
+                )
             )
             total_tool_calls += calls_cnt
 
@@ -459,15 +489,19 @@ class ChatAgent:
                             f"-> ユーザーの指示により、追加で {extra_iterations} 回のループを実行します。\n",
                             AgentLogCategory.WARNING,
                         )
-                        completed_extra, response_text, extra_calls, aborted = (
-                            self._execute_agent_loop(
-                                extra_iterations,
-                                turn_contents,
-                                turn_thoughts,
-                                on_log_append,
-                                tool_executor,
-                                cancel_event=cancel_event,
-                            )
+                        (
+                            completed_extra,
+                            response_text,
+                            extra_calls,
+                            aborted,
+                            final_assistant_msg,
+                        ) = self._execute_agent_loop(
+                            extra_iterations,
+                            turn_contents,
+                            turn_thoughts,
+                            on_log_append,
+                            tool_executor,
+                            cancel_event=cancel_event,
                         )
                         total_tool_calls += extra_calls
                         if completed_extra:
@@ -485,9 +519,12 @@ class ChatAgent:
                             "今回の処理を中断しました。"
                         )
                         aborted = True
+                        final_assistant_msg = None
                         break
 
-            turn_contents.append(ChatMessage.assistant(response_text))
+            turn_contents.append(
+                final_assistant_msg or ChatMessage.assistant(response_text)
+            )
             turn = ChatTurn(
                 turn_id=self.session.history.next_turn_id(),
                 user_prompt=prompt,

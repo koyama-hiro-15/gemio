@@ -386,3 +386,115 @@ def test_openai_client_retry_classification_and_retry_execution():
         with pytest.raises(openai.AuthenticationError):
             client.generate([ChatMessage.user("hello")])
         assert mock_sdk.chat.completions.create.call_count == 1
+
+
+def test_openai_client_preserves_provider_extra_fields_roundtrip_without_side_effects():
+    """
+    1. OpenAI SDK 実モデル (ChatCompletionMessage.model_validate) の model_extra に含まれる
+       extra_content (Gemini thought_signature 等)・reasoning_details・reasoning_content が
+       provider_payload に保存され、次ターンの Chat Completions リクエストへそのまま往復復元されること
+    2. 並列 tool_calls の一部のみに extra_content がある場合でもインデックス対応が保たれること
+    3. tool_calls を伴わない通常応答の message_extra も保持・復元されること
+    4. 拡張フィールドを含まない通常の OpenAI 応答では provider_name / provider_payload が None のままであること
+    """
+    from openai.types.chat.chat_completion_message import ChatCompletionMessage
+
+    def get_current_date() -> str:
+        """現在の日付を取得します。"""
+        return "2026-12-09"
+
+    def get_current_time() -> str:
+        """現在の時刻を取得します。"""
+        return "12:00:00"
+
+    sdk_tool_msg = ChatCompletionMessage.model_validate(
+        {
+            "role": "assistant",
+            "content": None,
+            "reasoning_content": "日付と時刻を確認する。",
+            "reasoning_details": [{"type": "reasoning.encrypted", "data": "ENC_1"}],
+            "tool_calls": [
+                {
+                    "id": "function-call-1",
+                    "type": "function",
+                    "function": {"name": "get_current_date", "arguments": "{}"},
+                    "extra_content": {"google": {"thought_signature": "SIG_PARALLEL_0"}},
+                },
+                {
+                    "id": "function-call-2",
+                    "type": "function",
+                    "function": {"name": "get_current_time", "arguments": ""},
+                },
+            ],
+        }
+    )
+    sdk_text_with_extra = ChatCompletionMessage.model_validate(
+        {
+            "role": "assistant",
+            "content": "2026-12-09 12:00:00 です。",
+            "extra_content": {"google": {"thought_signature": "SIG_TEXT_FINAL"}},
+        }
+    )
+    sdk_plain_text = ChatCompletionMessage.model_validate(
+        {
+            "role": "assistant",
+            "content": "了解しました。",
+        }
+    )
+
+    with patch("openai.OpenAI") as mock_sdk_cls:
+        mock_sdk = MagicMock()
+        mock_sdk_cls.return_value = mock_sdk
+        mock_sdk.chat.completions.create.side_effect = [
+            SimpleNamespace(choices=[SimpleNamespace(message=sdk_tool_msg)], usage=None),
+            SimpleNamespace(choices=[SimpleNamespace(message=sdk_text_with_extra)], usage=None),
+            SimpleNamespace(choices=[SimpleNamespace(message=sdk_plain_text)], usage=None),
+        ]
+
+        client = OpenAICompatClient(
+            model_name="gemini-3-flash-preview",
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        )
+        agent = ChatAgent(client=client, tools=[get_current_date, get_current_time])
+
+        # ターン1: ツール呼び出し -> 結果送信 -> テキスト応答 (extra_content付き)
+        res1 = agent.process_prompt("今日の日時を教えて", on_log_append=lambda *_: None)
+        assert res1.aborted is False
+        assert res1.response_text == "2026-12-09 12:00:00 です。"
+
+        # 2回目リクエスト（ツール結果返却ターン）に extra_content / reasoning_details / reasoning_content が復元されていること
+        second_msgs = mock_sdk.chat.completions.create.call_args_list[1].kwargs["messages"]
+        asst_tool_msg = next(m for m in second_msgs if m["role"] == "assistant")
+        assert asst_tool_msg["reasoning_content"] == "日付と時刻を確認する。"
+        assert asst_tool_msg["reasoning_details"] == [
+            {"type": "reasoning.encrypted", "data": "ENC_1"}
+        ]
+        assert asst_tool_msg["tool_calls"][0]["extra_content"] == {
+            "google": {"thought_signature": "SIG_PARALLEL_0"}
+        }
+        assert "extra_content" not in asst_tool_msg["tool_calls"][1]
+        assert asst_tool_msg["tool_calls"][1]["function"]["arguments"] == "{}"
+
+        # ターン2: 前ターンの通常応答 (extra_content付き) も保持されて送信されること
+        # （作業前提資料が存在し user メッセージに with_text() が走っても assistant 側は破壊されない）
+        agent.session.materials.add_user_document("メモ", "これは作業前提資料です。")
+        res2 = agent.process_prompt("ありがとう", on_log_append=lambda *_: None)
+        assert res2.response_text == "了解しました。"
+
+        third_msgs = mock_sdk.chat.completions.create.call_args_list[2].kwargs["messages"]
+        prev_final_asst = [m for m in third_msgs if m["role"] == "assistant"][-1]
+        assert prev_final_asst["content"] == "2026-12-09 12:00:00 です。"
+        assert prev_final_asst["extra_content"] == {
+            "google": {"thought_signature": "SIG_TEXT_FINAL"}
+        }
+
+        # 拡張フィールドを含まない通常応答では provider_name / provider_payload が None のまま
+        plain_stored_msg = res2.turn.contents[-1]
+        assert plain_stored_msg.role == "assistant"
+        # process_prompt 末尾は ChatMessage.assistant(response_text) だが _from_openai_response 直接確認も実施
+        direct_plain = OpenAICompatClient._from_openai_response(
+            SimpleNamespace(choices=[SimpleNamespace(message=sdk_plain_text)], usage=None)
+        )
+        assert direct_plain.assistant_message is not None
+        assert direct_plain.assistant_message.provider_name is None
+        assert direct_plain.assistant_message.provider_payload is None
