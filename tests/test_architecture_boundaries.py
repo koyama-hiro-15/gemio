@@ -12,11 +12,13 @@ TESTS_DIR = REPO_ROOT / "tests"
 EXTERNAL_LLM_SDK_ROOTS = {"google", "openai", "anthropic"}
 UI_FRAMEWORK_ROOTS = {"textual", "rich", "prompt_toolkit"}
 
-ALLOWED_PROD_GOOGLE_IMPORT_FILES = {
-    "src/gemio/core/client.py",
+ALLOWED_PROD_SDK_IMPORTS: dict[str, set[str]] = {
+    "google": {"src/gemio/core/client.py"},
+    "openai": {"src/gemio/core/openai_client.py"},
 }
-ALLOWED_TEST_GOOGLE_IMPORT_FILES = {
-    "tests/test_core_client_and_models.py",
+ALLOWED_TEST_SDK_IMPORTS: dict[str, set[str]] = {
+    "google": {"tests/test_core_client_and_models.py"},
+    "openai": {"tests/test_core_openai_client.py"},
 }
 
 
@@ -110,28 +112,32 @@ def _collect_patch_targets(file_path: Path) -> list[str]:
     return targets
 
 
-def test_production_google_sdk_dependency_is_isolated_to_core_client():
+def test_production_sdk_dependencies_are_isolated_to_boundary_clients():
     """
-    プロダクションコード（src/gemio/）内で google パッケージを import しているファイルが
-    src/gemio/core/client.py の 1 ファイルのみであり、他プロバイダ SDK も混入していないこと
+    プロダクションコード（src/gemio/）内で外部 LLM SDK を import しているファイルが
+    プロバイダごとの許可境界モジュール（google -> core/client.py, openai -> core/openai_client.py）のみであり、
+    未許可 SDK も混入していないこと
     """
-    google_importing_files: set[str] = set()
-    other_sdk_violations: dict[str, set[str]] = {}
+    sdk_importing_files: dict[str, set[str]] = {sdk: set() for sdk in ALLOWED_PROD_SDK_IMPORTS}
+    unallowed_sdk_violations: dict[str, set[str]] = {}
+    unregistered_sdks = EXTERNAL_LLM_SDK_ROOTS - set(ALLOWED_PROD_SDK_IMPORTS.keys())
 
     for py_file in sorted(SRC_GEMIO_DIR.rglob("*.py")):
         rel = _rel_posix(py_file)
         roots = _collect_imported_roots(py_file)
-        if "google" in roots:
-            google_importing_files.add(rel)
-        other_sdks = roots & (EXTERNAL_LLM_SDK_ROOTS - {"google"})
+        for sdk in ALLOWED_PROD_SDK_IMPORTS:
+            if sdk in roots:
+                sdk_importing_files[sdk].add(rel)
+        other_sdks = roots & unregistered_sdks
         if other_sdks:
-            other_sdk_violations[rel] = other_sdks
+            unallowed_sdk_violations[rel] = other_sdks
 
-    assert google_importing_files == ALLOWED_PROD_GOOGLE_IMPORT_FILES, (
-        f"google SDK の import が許可境界外に存在または不足しています: {google_importing_files}"
-    )
-    assert other_sdk_violations == {}, (
-        f"未許可の外部 LLM SDK が import されています: {other_sdk_violations}"
+    for sdk, allowed_files in ALLOWED_PROD_SDK_IMPORTS.items():
+        assert sdk_importing_files[sdk] == allowed_files, (
+            f"{sdk} SDK の import が許可境界外に存在または不足しています: {sdk_importing_files[sdk]}"
+        )
+    assert unallowed_sdk_violations == {}, (
+        f"未許可の外部 LLM SDK が import されています: {unallowed_sdk_violations}"
     )
 
 
@@ -185,29 +191,38 @@ def test_layered_unidirectional_dependencies_and_ui_isolation():
     assert not (_collect_imported_roots(top_init) & UI_FRAMEWORK_ROOTS)
 
 
-def test_tests_google_sdk_imports_and_mocks_are_restricted_to_boundary_test():
+def test_tests_sdk_imports_and_mocks_are_restricted_to_boundary_tests():
     """
-    tests/ 配下で google パッケージを import または genai.Client モックを行っているファイルが
-    SDK 境界テスト（tests/test_core_client_and_models.py）の 1 ファイルのみであること
+    tests/ 配下で google / openai パッケージを import またはモックを行っているファイルが
+    各プロバイダの SDK 境界テストのみであること
     """
-    google_importing_tests: set[str] = set()
+    sdk_importing_tests: dict[str, set[str]] = {sdk: set() for sdk in ALLOWED_TEST_SDK_IMPORTS}
+    all_allowed_boundary_tests = set().union(*ALLOWED_TEST_SDK_IMPORTS.values())
     forbidden_patch_violations: dict[str, list[str]] = {}
-    forbidden_client_genai_literals: set[str] = set()
+    forbidden_sdk_literals: set[str] = set()
 
     self_rel = _rel_posix(Path(__file__).resolve())
     for py_file in sorted(TESTS_DIR.rglob("*.py")):
         rel = _rel_posix(py_file)
         roots = _collect_imported_roots(py_file)
-        if "google" in roots:
-            google_importing_tests.add(rel)
+        for sdk in ALLOWED_TEST_SDK_IMPORTS:
+            if sdk in roots:
+                sdk_importing_tests[sdk].add(rel)
 
-        if rel in ALLOWED_TEST_GOOGLE_IMPORT_FILES or rel == self_rel:
+        if rel in all_allowed_boundary_tests or rel == self_rel:
             continue
 
         bad_targets = [
             tgt
             for tgt in _collect_patch_targets(py_file)
-            if tgt.startswith(("google.", "gemio.core.client.genai"))
+            if tgt.startswith(
+                (
+                    "google.",
+                    "gemio.core.client.genai",
+                    "openai.",
+                    "gemio.core.openai_client.openai",
+                )
+            )
             or ".genai." in tgt
         ]
         if bad_targets:
@@ -215,21 +230,22 @@ def test_tests_google_sdk_imports_and_mocks_are_restricted_to_boundary_test():
 
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Constant)
-                and isinstance(node.value, str)
-                and "gemio.core.client.genai" in node.value
-            ):
-                forbidden_client_genai_literals.add(rel)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if (
+                    "gemio.core.client.genai" in node.value
+                    or "gemio.core.openai_client.openai" in node.value
+                ):
+                    forbidden_sdk_literals.add(rel)
 
-    assert google_importing_tests == ALLOWED_TEST_GOOGLE_IMPORT_FILES, (
-        f"テスト内の google SDK import が許可境界外に存在または不足しています: {google_importing_tests}"
-    )
+    for sdk, allowed_files in ALLOWED_TEST_SDK_IMPORTS.items():
+        assert sdk_importing_tests[sdk] == allowed_files, (
+            f"テスト内の {sdk} SDK import が許可境界外に存在または不足しています: {sdk_importing_tests[sdk]}"
+        )
     assert forbidden_patch_violations == {}, (
-        f"非境界テストに google/genai の patch モックが残存しています: {forbidden_patch_violations}"
+        f"非境界テストに google/openai の patch モックが残存しています: {forbidden_patch_violations}"
     )
-    assert forbidden_client_genai_literals == set(), (
-        f"非境界テストに gemio.core.client.genai 参照文字列が残存しています: {forbidden_client_genai_literals}"
+    assert forbidden_sdk_literals == set(), (
+        f"非境界テストに SDK 参照文字列が残存しています: {forbidden_sdk_literals}"
     )
 
     fake_client_roots = _collect_imported_roots(TESTS_DIR / "helpers" / "fake_client.py")

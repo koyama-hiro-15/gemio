@@ -4,6 +4,7 @@ from gemio.core.agent import (
     emit_agent_log,
 )
 from gemio.core.client import GenAIClient
+from gemio.core.openai_client import OpenAICompatClient
 from gemio.core.llm_client import (
     LLMClient,
     TokenUsageTracker,
@@ -116,6 +117,7 @@ __all__ = [
     "diagnose_user_pasted_text",
     "sanitize_pasted_text",
     "GenAIClient",
+    "OpenAICompatClient",
     "LLMClient",
     "TokenUsageTracker",
     "MessageRole",

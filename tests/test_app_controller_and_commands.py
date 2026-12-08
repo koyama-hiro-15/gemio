@@ -669,3 +669,5 @@ def test_public_api_exports_llm_abstractions():
 
     assert "GenAIClient" in gemio.core.__all__
     assert "GenAIClient" in gemio.__all__
+    assert "OpenAICompatClient" in gemio.core.__all__
+    assert "OpenAICompatClient" in gemio.__all__
