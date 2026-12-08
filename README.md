@@ -4,10 +4,10 @@
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-green.svg)](./LICENSE)
-[![Status: Prototype](https://img.shields.io/badge/status-Prototype_(v0.4.1)-orange.svg)](#)
+[![Status: Prototype](https://img.shields.io/badge/status-Prototype_(v0.5.0)-orange.svg)](#)
 
 > ⚠️ **【現在のステータス：プロトタイプ版（Prototype）】**  
-> 本プロジェクトは現在開発途上の**プロトタイプ版**（v0.4.1）です。\
+> 本プロジェクトは現在開発途上の**プロトタイプ版**（v0.5.0）です。\
 > 未発覚のバグや動作未検証の機能が含まれている場合があります。\
 > 予告なくアーキテクチャやインターフェース、コマンド仕様が変更される場合があります。
 
@@ -15,7 +15,7 @@
 
 ## 1. Gemioとは（Why Gemio?）
 
-**Gemio** は、Google Gemini API（`google-genai`）を活用した対話型AIアシスタントおよび自律型開発エージェントです。
+**Gemio** は、Google Gemini API（`google-genai`）および OpenAI 互換 Chat Completions API（公式 OpenAI API / Ollama / LM Studio / vLLM 等、`openai` SDK）に対応した対話型AIアシスタントおよび自律型開発エージェントです。
 
 AIエージェントにファイル操作やプログラムのビルド・テストを任せる際、「**ホストOSの環境を壊されたくない**」「**APIキーや `.env` などの機密情報が漏洩しないか不安**」「**AIが意図しない変更や無限ループで暴走したらどうしよう**」という課題がつきまといます。
 
@@ -78,7 +78,9 @@ Gemioは、「**日常作業は安全性重視の基本モード**」「**コー
 * **ターミナル**: モダンな ANSI / 仮想ターミナル対応エミュレータ（推奨画面サイズ: `80列 × 24行` 以上）
   * Windows: Windows Terminal（推奨）、VS Code / Cursor 統合ターミナル等（※旧 `conhost.exe` 単体は非サポート）
   * macOS / Linux: Terminal.app、iTerm2、Ghostty、WezTerm、VS Code Remote / Dev Containers、対話型 SSH (`docker exec -it` 含む)
-* **APIキー**: Google AI Studio 等で取得した Gemini API キー（OSのシステム環境変数 `GEMINI_API_KEY` に設定）
+* **APIキー / LLM接続先**:
+  * **Gemini（既定）**: Google AI Studio 等で取得した Gemini API キー（環境変数 `GEMINI_API_KEY`）
+  * **OpenAI / OpenAI 互換サーバー（`--provider openai` / `--base-url`）**: 環境変数 `OPENAI_API_KEY`（ローカル互換サーバー利用時は未設定でも起動可）および `--model` 指定
 * **Docker**: Docker Desktop または Docker Engine（※ `--dev` 開発者モードを使用する場合のみ）
 
 ### 3.2 インストール
@@ -112,6 +114,8 @@ $env:GEMINI_API_KEY="あなたのAPIキー"
 **macOS / Linux / WSL2 (bash / zsh):**
 ```bash
 export GEMINI_API_KEY="あなたのAPIキー"
+# OpenAI API を使う場合:
+# export OPENAI_API_KEY="あなたのAPIキー"
 ```
 
 ### 3.4 起動方法
@@ -119,12 +123,19 @@ export GEMINI_API_KEY="あなたのAPIキー"
 #### パターン1：基本モードで起動する（Docker不要・一般作業向け）
 事前に仮想環境を有効化した上で、以下のコマンドで起動します。
 ```bash
-# カレントディレクトリを作業対象として起動
+# カレントディレクトリを作業対象として起動（既定: Gemini）
 python -m gemio
 # （または `gemio` コマンド）
 
 # 対象のプロジェクトフォルダを指定して起動
 python -m gemio /path/to/your_project
+
+# 公式 OpenAI API を使用して起動（--model 指定必須）
+python -m gemio --provider openai -m gpt-4o
+
+# ローカルの OpenAI 互換サーバー（Ollama / LM Studio / vLLM 等）へ接続
+# ※ --base-url 指定時は --provider openai が自動選択され、OPENAI_API_KEY 未設定でも動作します
+python -m gemio --base-url http://localhost:11434/v1 -m qwen2.5-coder:14b
 ```
 
 #### パターン2：開発者モードで起動する（Dockerサンドボックス連携）
@@ -203,7 +214,7 @@ docker compose down
 
 ### 内部設計書・アーキテクチャ資料（[`docs/`](./docs/)）
 * 🗂️ **[`docs/README.md`](./docs/README.md)**: 設計書・技術ドキュメント一覧インデックス（ステータス・レイヤー別逆引き）
-* **[`docs/design/`](./docs/design/)**: 各機能・リファクタリングの設計書（`001_`〜`021_` 連番管理）
+* **[`docs/design/`](./docs/design/)**: 各機能・リファクタリングの設計書（`001_`〜`023_` 連番管理）
 * **[`docs/tech_docs/`](./docs/tech_docs/)**: 技術調査資料・セキュリティ責任分界点マトリクス
 * **[`docs/PROJECT_SUMMARY.md`](./docs/PROJECT_SUMMARY.md)**: プロジェクト改修作業の要約・開発履歴サマリー
 
@@ -221,7 +232,7 @@ pytest
 ## 7. 🤝 開発状況・コントリビューション・運営方針
 
 ### プロトタイプ版の公開とフィードバックの歓迎
-Gemioは2026年11月16日に**プロトタイプ版**（初版 `v0.1.0`、現在 `v0.4.1`）としてオープンソース公開しました。より堅牢で実用的なエージェントへと育てていくため、セキュリティやAIエージェント設計に関心のあるエンジニアの方からの**コードレビュー、ご自身のAPIキー（BYOK）を用いたテスト・動作確認、バグ報告**を歓迎いたします。
+Gemioは2026年11月16日に**プロトタイプ版**（初版 `v0.1.0`、現在 `v0.5.0`）としてオープンソース公開しました。より堅牢で実用的なエージェントへと育てていくため、セキュリティやAIエージェント設計に関心のあるエンジニアの方からの**コードレビュー、ご自身のAPIキー（BYOK）を用いたテスト・動作確認、バグ報告**を歓迎いたします。
 
 ### 運営スタンスに関するお願い（免責事項）
 * 本プロジェクトは個人主導で開発しており、**個人のペースで無理なく開発・メンテナンスを行う方針**をとっています。
@@ -248,6 +259,7 @@ Gemio の開発および実行にあたって、以下の優れたオープン�
 | ライブラリ | 用途 | 開発元 / 著作権者 | ライセンス | リンク |
 | :--- | :--- | :--- | :--- | :--- |
 | **`google-genai`** | Google Gemini API Python SDK | Google LLC | Apache License 2.0 | [googleapis/python-genai](https://github.com/googleapis/python-genai) |
+| **`openai`** | OpenAI / OpenAI 互換 API Python SDK | OpenAI | Apache License 2.0 | [openai/openai-python](https://github.com/openai/openai-python) |
 | **`textual`** | フルスクリーン TUI フレームワーク | Will McGugan (Textualize) | MIT License | [Textualize/textual](https://github.com/Textualize/textual) |
 | **`rich`** | ターミナル整形・Markdown 描画 | Will McGugan (Textualize) | MIT License | [Textualize/rich](https://github.com/Textualize/rich) |
 

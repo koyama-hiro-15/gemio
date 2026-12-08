@@ -1,7 +1,7 @@
 # 📘 Gemio ユーザーズマニュアル
 
 **作成日:** 2026年11月02日  
-**最終更新日:** 2026年12月07日  
+**最終更新日:** 2026年12月09日  
 **ステータス:** 運用中  
 **対象システム:** Gemio パッケージ & TUI (`src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/core/`, `src/gemio/project/`)  
 
@@ -67,19 +67,24 @@
    * **ターミナル**: モダンな ANSI / 仮想ターミナル対応エミュレータ（推奨サイズ: **80列 × 24行 以上**）
      * **Windows**: Windows Terminal（推奨）、VS Code / Cursor 統合ターミナル、WezTerm 等（※旧来のレガシー `conhost.exe` 単体は非サポート）
      * **macOS / Linux / リモート**: Terminal.app、iTerm2、Ghostty、WezTerm、VS Code Remote / Dev Containers、対話型 SSH (`docker exec -it` 含む)
-3. **Gemini APIキーの設定**:
-   **ホストOS**（手元のPC）の環境変数 `GEMINI_API_KEY` にGoogle AI Studio等で取得したAPIキーを設定してください。
+3. **LLMプロバイダ・APIキーの設定**:
+   * **Gemini（既定）**: **ホストOS**（手元のPC）の環境変数 `GEMINI_API_KEY` に Google AI Studio 等で取得した API キーを設定してください。
+   * **OpenAI / OpenAI 互換サーバー（`--provider openai` / `--base-url`）**: 公式 OpenAI API 等を利用する場合は環境変数 `OPENAI_API_KEY`（および任意で `OPENAI_BASE_URL`）を設定してください。Ollama / LM Studio / vLLM 等のローカル互換サーバーを使用する場合は、`OPENAI_API_KEY` が未設定のままでも起動可能です（OpenAI 互換モードでは `--model` 指定が必須です）。
 
    ※セキュリティ保護のため、DockerコンテナやDev Containerの内部には環境変数としてAPIキーを設定しないことを推奨します（設定されている場合は、起動時や `/sandbox` 診断パネルで `🔴 危険` の強い警告が表示されます）。
 
    **Windows (PowerShell の場合):**
    ```powershell
    $env:GEMINI_API_KEY="あなたのAPIキー"
+   # OpenAI API を使う場合:
+   # $env:OPENAI_API_KEY="あなたのAPIキー"
    ```
 
    **macOS / Linux / WSL2 (bash/zsh の場合):**
    ```bash
    export GEMINI_API_KEY="あなたのAPIキー"
+   # OpenAI API を使う場合:
+   # export OPENAI_API_KEY="あなたのAPIキー"
    ```
 
 ### 2.2 開発者モード（`--dev`）を使う場合の追加環境
@@ -247,13 +252,14 @@ Gemioは推測で無理な作業を強行せず、必要に応じて人間に判
 ```
 
 ### 6.3 AIモデルの切り替え (`/model`)
-`/model`（または `F2` キー）で開く選択モーダルでは、APIから利用可能なテキスト生成モデル一覧・Thinking対応可否（`[Think]`）・最大入力コンテキスト（`[1M]` 等）を動的に取得して表示します（`R` キーで最新一覧を再取得可能）。
+`/model`（または `F2` キー）で開く選択モーダルでは、プロバイダに応じてモデルを選択・直接入力できます。
+* **Gemini プロバイダ（既定）**: APIから利用可能なテキスト生成モデル一覧・Thinking対応可否（`[Think]`）・最大入力コンテキスト（`[1M]` 等）を動的に取得して表示します（`R` キーで最新一覧を再取得可能）。
+* **OpenAI 互換プロバイダ**: 動的モデル一覧取得は行わず、現在使用中のモデル名表示に加え、直接入力欄または `/model <モデル名>` から任意のモデル ID をそのまま指定できます（Gemini 用エイリアスは適用されません）。
 ```text
-/model          # 選択モーダルから番号またはEnterで選択（APIカタログ自動取得）
-/model neon     # 標準バランス型モデル (gemini-4-neon) へ即時切り替え
-/model carbon   # 現最上位モデル (gemini-4-carbon) へ即時切り替え
-/model hydrogen # 高速・軽量モデル (gemini-4-hydrogen) へ即時切り替え
-/model 3.8      # Flash 3.8 (gemini-3.8-flash) へ即時切り替え
+/model                  # 選択モーダルを開く
+/model neon             # Gemini時: 標準バランス型モデル (gemini-4-neon) へ即時切り替え
+/model carbon           # Gemini時: 現最上位モデル (gemini-4-carbon) へ即時切り替え
+/model gpt-4o           # OpenAI互換時: 指定モデルIDへそのまま即時切り替え
 ```
 
 ### 6.4 作業前提資料の登録・管理 (`/materials`)
@@ -324,7 +330,9 @@ python -m gemio [project_dir] [オプション]
 | 引数 / オプション | 短縮形 | デフォルト値 | 説明 |
 | :--- | :---: | :--- | :--- |
 | **`project_dir`** | なし | `.` (カレント) | 作業対象とするプロジェクトフォルダのパス。 |
-| **`--model <名前>`** | **`-m`** | `gemini-4-neon` | 起動時に使用するAIモデル名またはエイリアスを指定します。 |
+| **`--provider <名前>`** | なし | `gemini` (`--base-url` 指定時は `openai`) | 使用するLLMプロバイダ（`gemini` / `openai`）を指定します。 |
+| **`--base-url <URL>`** | なし | なし (`OPENAI_BASE_URL` 参照) | OpenAI 互換 API のベース URL を指定します（単独指定時は自動で `openai` 扱い）。 |
+| **`--model <名前>`** | **`-m`** | `gemini`: `gemini-4-neon` / `openai`: 必須 | 起動時に使用するAIモデル名を指定します（`openai` 時は指定必須・エイリアス非適用）。 |
 | **`--dev`** | なし | 無効 (基本モード) | **開発者モード**を有効化し、Dockerサンドボックス内でのシェルコマンド実行を許可します。 |
 | **`--container <名前>`** | なし | 自動検出 | ホストOSから `--dev` で起動する際、接続先のDockerコンテナ名またはIDを明示指定します。 |
 | **`--edit`** | なし | 無効 (通常承認) | **エディットモード（ファイル作成・編集は自動承認、削除とコマンド実行は都度確認）**で起動します。 |
@@ -389,3 +397,4 @@ python -m gemio [project_dir] [オプション]
 | 2026-11-25 | AI Agent | 運用中 | Tools ガバナンス基盤強化（`#019`）に伴い、`/tools` コマンド、`~/.gemio/{tools,skills}/` グローバル配置、`.gemio/tools/` の TOFU 信頼確認、および外部送信ツール（`EXTERNAL_EGRESS`）の `TRUST` 時常時確認仕様を追記。 |
 | 2026-11-30 | AI Agent | 運用中 | Markdown リンククリック時の操作モーダル（コピー・ブラウザ起動・ローカルファイルプレビュー・外部アプリ/エディタ起動）および画面復旧コマンド/ショートカット（`Ctrl+L` / `F8` / `/redraw`）を追記。 |
 | 2026-11-30 | AI Agent | 運用中 | `/compact` 実行時にタイムライン境界へ初期折りたたみ式の `Context Summary` カードを挿入する仕様を 6.8 節に追記。 |
+| 2026-12-09 | AI Agent | 運用中 | `#023`（OpenAI 互換クライアント MVP / `v0.5.0`）に伴い、`--provider` / `--base-url` / `--model` オプション、`OPENAI_API_KEY` 省略可、および `/model` の OpenAI 直接入力仕様を追記。 |

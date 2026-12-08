@@ -12,6 +12,31 @@
 
 ---
 
+## [0.5.0] - 2026-12-09
+
+OpenAI Chat Completions API および OpenAI 互換サーバー（Ollama / LM Studio / vLLM / OpenRouter 等）対応の MVP を実装し（`#023`）、あわせて開発者モード（`--dev`）の `host_docker` 一本化（`#022`）を完了しました。
+
+### Added（追加）
+- **OpenAI 互換クライアント (`OpenAICompatClient`) および CLI/TUI 結線 (`#023`)**:
+  - 標準依存に公式 `openai` Python SDK を追加し、`src/gemio/core/openai_client.py` の 1 ファイルへ依存を局所化した `OpenAICompatClient(LLMClient)` を実装しました（`gemio` / `gemio.core` から公開エクスポート）。
+  - Python 関数（Docstring・型アノテーション）を外部 SDK 非依存で OpenAI `tools` JSON Schema へ変換する `src/gemio/core/tools/schema.py` を新設しました。
+  - CLI オプション `--provider {gemini,openai}`（省略時 `gemini`）および `--base-url URL` を追加しました。`--base-url` のみ指定時は自動で `openai` 扱いとし、OpenAI 時は `--model` 指定必須・`OPENAI_API_KEY` 未設定時のダミーキー補完（ローカル互換サーバーの無設定起動）に対応しました。
+  - `ToolCall.parse_error` と `ChatAgent` のエラー応答返却により、モデルが壊れたツール引数 JSON を返した場合でもターンを中断せず AI に自己修正・再試行させるリカバリ基盤を実装しました。
+  - `WelcomeBanner` にて、OpenAI 互換プロバイダ利用時にプロバイダ名とベース URL を表示するようにしました。
+
+### Changed（変更）
+- **モデル名解決のプロバイダ分離 (`#023`)**:
+  - `resolve_model_name(..., provider=...)` により、OpenAI 時は Gemini 用エイリアス（`default`, `latest`, `4` 等）や `models/` 除去を適用せず指定モデル ID をそのまま使用するようにしました。
+  - `ModelSelectModal` の直接入力欄から生入力を返し、コントローラ側でプロバイダに応じたモデル解決を行うようにしました。
+- **開発者モード（`--dev`）の Docker 委譲方式への一本化 (`#022`)**:
+  - `DeveloperProject` をホスト OS からの `docker inspect` / `docker exec` 委譲実行に一本化し、起動時からクライアントを即時初期化する構成へ簡素化しました。
+
+### Removed（削除）
+- **`in_container` 起動モードおよび遅延オンボーディングの撤去 (`#022`)**:
+  - コンテナ内直接起動（`in_container`）、`execution_mode`、`_is_running_in_container()`、`_disable_process_dumpable()`、および起動時 API キー入力モーダル（`ApiKeyModal`）を削除しました。
+
+---
+
 ## [0.4.1] - 2026-12-05
 
 ユーザー向けの機能・CLI/TUI仕様の振る舞いは維持したまま、将来のマルチプロバイダ拡張（`#022` 予定）に向けた前段階リファクタリング（`#021`）を完了しました。
@@ -167,6 +192,7 @@ Gemio の初回プロトタイプ版（Apache License 2.0）をオープンソ�
 - **ドキュメント & テストスイート**:
   - エンドユーザー向けおよびコントリビューター向けマニュアル一式（[`manuals/01`〜`09`](./manuals/README.md)）、標準サンドボックス構成（`Dockerfile`, `compose.yaml`）、およびオフライン実行可能な単体テストスイートを同梱。
 
+[0.5.0]: https://github.com/koyama-hiro-15/gemio/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/koyama-hiro-15/gemio/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/koyama-hiro-15/gemio/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/koyama-hiro-15/gemio/compare/v0.2.0...v0.3.0

@@ -1,7 +1,7 @@
 # 📝 手動テスト（マニュアルテスト）ガイドライン
 
 **作成日:** 2026年10月28日  
-**最終更新日:** 2026年11月25日  
+**最終更新日:** 2026年12月09日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 全般 (`src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/core/`, `src/gemio/project/`)  
 
@@ -14,7 +14,8 @@
 手動テストを行う前に、必ず環境とテスト用プロジェクトの状態を確認してください。
 - **環境確認**:
   - 仮想環境が有効化されていること。
-  - ホストOSの環境変数 `GEMINI_API_KEY` にAPIキーが正しく設定されていること。
+  - Gemini 検証時はホストOSの環境変数 `GEMINI_API_KEY` にAPIキーが正しく設定されていること。
+  - OpenAI / OpenAI 互換サーバー検証時は公式 API 用に `OPENAI_API_KEY`（ローカル互換サーバーの場合は任意・`--base-url` 指定可）および `--model` を準備すること。
   - （開発者モード `--dev` を検証する場合）Docker Desktop / Engine が起動していること。
 - **テスト用サンドボックスの用意**:
   - 実作業用のプロジェクトや本番環境を汚さないよう、適当な空のディレクトリ（例: `test_sandbox/`）を用意するか、一時的なテスト用プロジェクトを作成してください。
@@ -154,6 +155,18 @@ git worktree prune
 
 ---
 
+### 🟢 テストグループ F: OpenAI 互換クライアント（`--provider openai` / `--base-url`）手動疎通チェックリスト
+**目的**: 公式 OpenAI API およびローカル OpenAI 互換サーバー（Ollama / LM Studio / vLLM 等）で、モデル起動検証・ツール呼び出し・マルチターン対話・モデル切替・`/compact` が破綻なく動作するか確認する。
+
+| No. | テスト項目 | 操作手順 | 期待される結果 |
+| :--- | :--- | :--- | :--- |
+| F-1 | **起動プリフライト・自動判定** | ① `python -m gemio --base-url http://localhost:11434/v1`（`-m` なし）で起動する。<br>② `OPENAI_API_KEY` を未設定のまま `python -m gemio --base-url http://localhost:11434/v1 -m <モデル名>` で起動する。 | ① `--model` 必須のエラーメッセージで終了コード `1` 終了すること。<br>② `OPENAI_API_KEY` 未設定でも起動し、`WelcomeBanner` に `<モデル名> (openai)` と `BaseURL` が表示されること。 |
+| F-2 | **Gemini エイリアス非適用と `/model`** | `--provider openai -m default` または対話中に `F2` / `/model latest` を実行する。 | `gemini-4-neon` や `gemini-flash-latest` へ誤変換されず、`default` / `latest` のままモデル名が適用されること。 |
+| F-3 | **ツール呼び出し往復（公式 OpenAI / ローカル互換サーバー）** | 「`今日の日付とプロジェクト構成を確認して`」等、ツール実行を伴う指示を送信する。 | `get_current_date` / `get_structure` の JSON Schema が受け付けられ、ツール実行結果（`role="tool"`, `tool_call_id`）を踏まえた最終回答が返ること（壊れた引数 JSON が出た場合も中断せず再試行で回復すること）。 |
+| F-4 | **`/compact`・`/tokens`・`/materials` 連携** | 数ターン対話後、`/materials` 資料追加、`/tokens` 表示、および `/compact` 要約圧縮を実行する。 | `/tokens` に `usage` の集計値が反映され、`/compact` 完了後に `SummaryCard` が挿入され次ターン応答でコンテキスト長が更新されること（`count_tokens()` 未計測により一時的に前回値が維持されてもクラッシュしないこと）。 |
+
+---
+
 ## 4. テスト実施後の確認事項
 - 手動テスト完了後は、テスト用に作成された不要なファイル・ディレクトリや稼働中の検証用Dockerコンテナ（`docker compose down`）が残っていないか確認し、クリーンアップを行ってください。
 
@@ -177,3 +190,4 @@ git worktree prune
 | 2026-11-24 | AI Agent | 運用中 | テストグループDを人間介在型 Web 検索支援（`#017`：`UserSearchModal`・入力テキスト診断・`/web`・`/materials`）の検証手順に更新。 |
 | 2026-11-24 | AI Agent | 運用中 | Web検索支援機能の全面廃止（`#018`）に伴い、テストグループDを `/materials` 手動登録・入力診断・外部情報未取得時案内の検証手順に更新。 |
 | 2026-11-25 | AI Agent | 運用中 | Tools ガバナンス基盤強化（`#019`）に伴い、テストグループEに TOFU 信頼検証・`/tools` 管理・拡張ツールガバナンス確認ケース（E-4）を追加。 |
+| 2026-12-09 | AI Agent | 運用中 | `#023`（OpenAI 互換クライアント MVP / `v0.5.0`）に伴い、テストグループ F（公式 OpenAI / ローカル互換サーバー手動疎通チェックリスト）を追加。 |

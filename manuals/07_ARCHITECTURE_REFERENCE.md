@@ -1,7 +1,7 @@
 # 🏗️ Gemio アーキテクチャ & 内部仕様リファレンスマニュアル
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年12月07日  
+**最終更新日:** 2026年12月09日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 全パッケージ (`src/gemio/core/`, `src/gemio/project/`, `src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/__init__.py`)  
 
@@ -20,7 +20,7 @@
    - [2.1 ディレクトリツリー](#21-ディレクトリツリー)
    - [2.2 パッケージ・モジュール責務一覧表](#22-パッケージモジュール責務一覧表)
 3. [`gemio.core` パッケージ詳細仕様](#3-gemiocore-パッケージ詳細仕様)
-   - [3.1 基盤・中立型・抽象通信・SDK境界 (`exceptions.py`, `models.py`, `llm_types.py`, `llm_client.py`, `client.py`)](#31-基盤中立型抽象通信sdk境界-exceptionspy-modelspy-llm_typespy-llm_clientpy-clientpy)
+   - [3.1 基盤・中立型・抽象通信・SDK境界 (`exceptions.py`, `models.py`, `llm_types.py`, `llm_client.py`, `client.py`, `openai_client.py`)](#31-基盤中立型抽象通信sdk境界-exceptionspy-modelspy-llm_typespy-llm_clientpy-clientpy-openai_clientpy)
    - [3.2 コンテキスト・セッション管理 (`core/context/`)](#32-コンテキストセッション管理-corecontext)
    - [3.3 実行エンジン (`agent.py`) と入力テキスト診断 (`materials.py`)](#33-実行エンジン-agentpy-と入力テキスト診断-materialspy)
    - [3.4 プロンプト合成・Skills・ツール管理 (`prompts.py`, `skills/`, `tools/`)](#34-プロンプト合成skillsツール管理-promptspy-skills-tools)
@@ -75,7 +75,7 @@ Gemioは標準の `src` レイアウト（`src/gemio/`）を採用し、責務�
                    ▼                                   ▼
 ┌──────────────────────────────────────────────────────────────────────┐
 │ 1. コアエンジン・コンテキスト層 (gemio.core)                         │
-│    ・API通信/リトライ/トークン集計 (GenAIClient, TokenUsageTracker)  │
+│    ・API通信/リトライ/トークン集計 (GenAIClient, OpenAICompatClient) │
 │    ・ターン履歴/作業前提資料/要約圧縮 (context/)                     │
 │    ・通常対話エンジン (ChatAgent)                                      │
 │    ・動的プロンプト合成、Skills、ツールレジストリ (prompts, skills,  │
@@ -88,8 +88,8 @@ Gemioは標準の `src` レイアウト（`src/gemio/`）を採用し、責務�
    `gemio.core`、`gemio.project`、および `gemio.app` は、`textual` や `rich` を一切インポートしません（`test_architecture_boundaries.py` および `test_app_controller_and_commands.py` でAST静的に検証されています）。承認確認・ユーザー質問・上限継続確認はすべて `InteractionHandler` プロトコル / コールバック注入によって疎結合に連携します。
 2. **トップレベル `gemio` の軽量公開維持**:
    `src/gemio/__init__.py` は `core`・`project`・`app` のみを公開し、`tui` や `cli` をインポートしません（`test_architecture_boundaries.py`・`test_cli_main.py` でAST検証）。
-3. **外部SDK依存の1ファイル局所化と中立モジュールの非依存維持**:
-   プロダクションコード（`src/gemio/`）内で `google.genai` をインポートできるのは **`src/gemio/core/client.py` の1ファイルのみ** であり、`core/exceptions.py`、`core/models.py`、`core/llm_types.py`、`core/llm_client.py`、および `core/agent.py`・`core/context/` 等は外部LLM SDKに一切依存しません（`tests/test_architecture_boundaries.py` でAST検証）。また、テスト側の `google.genai` 依存も SDK 境界テスト（`tests/test_core_client_and_models.py`）の1ファイルのみに限定しています。
+3. **外部SDK依存のプロバイダ別1ファイル局所化と中立モジュールの非依存維持**:
+   プロダクションコード（`src/gemio/`）内で外部LLM SDKをインポートできるのは、プロバイダごとの境界モジュールのみです：`google` ➔ **`src/gemio/core/client.py`**、`openai` ➔ **`src/gemio/core/openai_client.py`**。`core/exceptions.py`、`core/models.py`、`core/llm_types.py`、`core/llm_client.py`、`core/tools/schema.py`、および `core/agent.py`・`core/context/` 等は外部LLM SDKに一切依存しません（`tests/test_architecture_boundaries.py` でAST検証）。また、テスト側の外部SDK依存も各境界テスト（`tests/test_core_client_and_models.py`, `tests/test_core_openai_client.py`）のみに限定しています。
 
 ---
 
@@ -126,9 +126,10 @@ Gemioは標準の `src` レイアウト（`src/gemio/`）を採用し、責務�
                   │毎ループ動的評価            │
                   ▼                            ▼
          ┌────────────────────────────────────────────────────────────────┐
-         │   LLMClient 契約 (既定: GenAIClient / テスト時: FakeLLMClient) │
-         │     ├── 中立型 ⇄ google.genai.types 変換境界 (core/client.py) │
-         │     └── TokenUsageTracker (chat / compaction 集計: llm_client) │
+         │   LLMClient 契約 (GenAIClient / OpenAICompatClient / FakeLLMClient)│
+         │     ├── google.genai 境界 (core/client.py)                       │
+         │     ├── openai 境界 (core/openai_client.py + tools/schema.py)    │
+         │     └── TokenUsageTracker (chat / compaction 集計: llm_client)   │
          └────────────────────────────────────────────────────────────────┘
 ```
 
@@ -169,6 +170,7 @@ gemio/
 │   │   ├── llm_types.py                 # 中立ドメイン型 (ChatMessage, GenerationConfig, LLMResponse 等) ※SDK非依存
 │   │   ├── llm_client.py                # LLMClient(ABC), 共通リトライ基盤 & TokenUsageTracker ※SDK非依存
 │   │   ├── client.py                    # GenAIClient(LLMClient) ※唯一の google.genai 境界モジュール
+│   │   ├── openai_client.py             # OpenAICompatClient(LLMClient) ※唯一の openai 境界モジュール
 │   │   ├── prompts.py                   # システムプロンプト定数 & SystemPromptComposer
 │   │   ├── agent.py                     # ChatAgent (LLMClient契約ベース対話 & Function Calling ループ)
 │   │   ├── context/                     # コンテキスト・前提資料管理サブパッケージ
@@ -190,7 +192,8 @@ gemio/
 │   │       ├── builtin.py               # 標準日時取得ツール (get_current_date, get_current_time)
 │   │       ├── registry.py              # ToolSpec, Toolset, ToolRegistry, StaticToolProvider
 │   │       ├── dynamic.py               # [Experimental] DynamicToolsetProvider (request_tools)
-│   │       └── loader.py                # load_user_toolsets, scan_project_tool_candidates, load_project_toolsets
+│   │       ├── loader.py                # load_user_toolsets, scan_project_tool_candidates, load_project_toolsets
+│   │       └── schema.py                # Python Callable ➔ OpenAI tools JSON Schema 変換器 (SDK非依存)
 │   ├── project/                         # 【プロジェクト・サンドボックス層】
 │   │   ├── __init__.py
 │   │   ├── prompts.py                   # Project / DeveloperProject 固有のシステムインストラクション定数
@@ -217,7 +220,7 @@ gemio/
 │       ├── __init__.py
 │       └── main.py                      # parse_args, check_tty_available, run_cli, main
 ├── examples/tools/                      # コア非依存の外部拡張ツールリファレンス (tavily_search.py 等)
-└── tests/                               # 単体・ヘッドレスTUI・AST境界テストスイート（全15モジュール＋helpers）
+└── tests/                               # 単体・ヘッドレスTUI・AST境界テストスイート（全17モジュール＋helpers）
 ```
 
 ---
@@ -231,6 +234,7 @@ gemio/
 | **Core** | `core/llm_types.py` | `MessageRole`, `ToolCall`, `ToolResult`, `ChatMessage`, `GenerationConfig`, `TokenUsage`, `LLMResponse` | 外部SDK完全非依存の中立対話メッセージ・生成設定・応答・使用量ドメイン型群（`provider_payload` 往復対応含む） |
 | **Core** | `core/llm_client.py` | `LLMClient`, `TokenUsageTracker`, リトライ定数 | 外部SDK完全非依存の抽象クライアント契約、`LLMClient._execute_with_retry()` 共通リトライ基盤、ソース別トークン集計 |
 | **Core** | `core/client.py` | `GenAIClient` *(+ `LLMClient` / `TokenUsageTracker` 再エクスポート)* | プロジェクト唯一の `google.genai` 境界モジュール。中立型⇄`types.*` 変換、動的モデルカタログ、Thinking 400フォールバック |
+| **Core** | `core/openai_client.py` | `OpenAICompatClient` | プロジェクト唯一の `openai` 境界モジュール。Chat Completions API 変換、壊れた JSON 検知、`usage` 正規化 |
 | **Core** | `core/prompts.py` | `SystemPromptComposer`, `DEFAULT_SYSTEM_INSTRUCTION` | 汎用基本ルール・追加ルールセクション・動的ツールカタログ・Skills手順の動的合成 |
 | **Core** | `core/agent.py` | `ChatAgent`, `ChatTurnResult`, `emit_agent_log` | 通常対話・Function Callingループ、エラー回復、上限継続確認、`cancel_event` 安全中断、ターン記録 |
 | **Core** | `core/context/history.py` | `ChatTurn`, `ChatHistory` | ターン単位の対話履歴保持、安全な `rewind()`、Markdown抽出、要約展開 |
@@ -246,6 +250,7 @@ gemio/
 | **Core** | `core/tools/registry.py` | `ToolRegistry`, `Toolset`, `ToolSpec`, `StaticToolProvider` | ツール定義一元管理、`ToolExecutionGuard` 連携実行、固有指示収集、名前解決 |
 | **Core** | `core/tools/dynamic.py` | `DynamicToolsetProvider` | `[Experimental]` `request_tools` によるツールセット/個別ツールのオンデマンド有効化 |
 | **Core** | `core/tools/loader.py` | `load_user_toolsets`, `scan_project_tool_candidates`, `load_project_toolsets` | `~/.gemio/tools/` ロード、`.gemio/tools/` の未実行スキャン（TOFU支援）・パス秘匿ロード |
+| **Core** | `core/tools/schema.py` | `callable_to_openai_tool_schema`, `callables_to_openai_tools` | 外部SDK非依存の Python 関数 ➔ OpenAI `tools` JSON Schema 変換器 |
 | **Project** | `project/prompts.py` | `PROJECT_SYSTEM_INSTRUCTION`, `DEVELOPER_PROJECT_INSTRUCTION` | `Project` および `DeveloperProject` 固有のツール・承認・探索・サンドボックス規約定数 |
 | **Project** | `project/base.py` | `Project`, `summarize_text_for_display` | パス境界・機密保護、ファイル操作・BFS探索ツール、3段階承認、共有サーキットブレーカー、`ask_user` |
 | **Project** | `project/developer.py` | `DeveloperProject`, `SandboxSecurityError`, `scrub_environment` | コンテナ判定、脱獄構成ブロック、環境変数スクラブ、`/sandbox` 診断、`run_sandbox_command` |
@@ -261,10 +266,10 @@ gemio/
 
 ## 3. `gemio.core` パッケージ詳細仕様
 
-### 3.1 基盤・中立型・抽象通信・SDK境界 (`exceptions.py`, `models.py`, `llm_types.py`, `llm_client.py`, `client.py`)
+### 3.1 基盤・中立型・抽象通信・SDK境界 (`exceptions.py`, `models.py`, `llm_types.py`, `llm_client.py`, `client.py`, `openai_client.py`)
 
 #### 中立ドメイン型 (`src/gemio/core/llm_types.py`)
-* 外部SDKに依存しない不変データ構造群として `MessageRole` (`"user" | "assistant" | "tool"`), `ToolCall(name, arguments, id)`, `ToolResult(name, result, call_id)`, `ChatMessage`, `GenerationConfig`, `TokenUsage`, `LLMResponse` を提供します。
+* 外部SDKに依存しない不変データ構造群として `MessageRole` (`"user" | "assistant" | "tool"`), `ToolCall(name, arguments, id, parse_error)`, `ToolResult(name, result, call_id)`, `ChatMessage`, `GenerationConfig`, `TokenUsage`, `LLMResponse` を提供します。
 * `ChatMessage` は `user()` / `assistant()` / `tool_result()` / `from_tool_results()` ファクトリを持ち、Gemini Thinking モデルの `thought_signature` 等のプロバイダ固有パート情報を無損失で次ターンへ往復させる `provider_name` / `provider_payload` 領域を備えます（`with_text()` で本文差し替え時は安全のため自動クリアされます）。
 
 #### 抽象クライアント & トークン計測 (`src/gemio/core/llm_client.py`)
@@ -284,6 +289,12 @@ gemio/
   * リトライ対象: HTTP `429`, `500`, `502`, `503`, `504`、`ConnectionError`、`TimeoutError`、`OSError`、およびレート制限・過負荷系エラー文字列（`400`〜`499` のクライアントエラーは即時送出）。
   * Thinking 設定フォールバック: 万一 `ThinkingConfig` 指定時に非対応モデル起因の `400` 系エラーが返った場合、自動で該当モデルの Thinking を無効化して設定を除去し再試行します。
   * バックオフ仕様: デフォルト最大 `3` 回、`2.0秒 ➔ 4.0秒 ➔ 8.0秒` ＋ ランダムジッター（最低待機 `1.0秒`）。待機時は `on_retry_warning` コールバックへ通知します。
+
+#### `OpenAICompatClient(LLMClient)` (`src/gemio/core/openai_client.py`)
+* プロジェクト内で唯一 `openai` SDK へ直接依存する境界モジュールです（Chat Completions API 対応、MVP）。
+* **認証・URL・リトライ方針**: `api_key` および `OPENAI_API_KEY` が未設定の場合は `"not-needed"` を補完してローカル互換サーバーの無設定起動を許容し、`base_url` は引数未指定時に `OPENAI_BASE_URL` を参照します。SDK の自動リトライは `max_retries=0` で無効化し、`LLMClient._execute_with_retry()` へ一本化しています。
+* **変換とエラー耐性**: `callables_to_openai_tools()` で `tools` を構築し、`response_mime_type == "application/json"` 時のみ `response_format` を送信します。壊れたツール引数 JSON や非 `dict` JSON 受信時は例外で中断せず `ToolCall.parse_error` を設定し、`ChatAgent` 経由で AI に再試行させます。
+* **MVP 非サポート範囲**: `list_available_models()` / `get_cached_models()` は現在モデルの 1 件のみ返却、`supports_thinking()` は `False` 固定、`count_tokens()` は `None` 固定としています。
 
 ---
 
@@ -320,6 +331,7 @@ gemio/
   2. **`AgentExecutionAborted` 発生時（Abort選択 / サーキットブレーカー発動）**: モデルが1ターンに複数の `ToolCall`（例: `[call_1, call_2, call_3]`）を返し、`call_1` で Abort が発生した場合、`call_1` に `[ABORTED]` 応答を付与するだけでなく、**未実行の後続 `call_2`, `call_3` に対してもスキップ通知の `ChatMessage.tool_result(..., call_id=tc.id)` を自動付与**してからループを抜けます（プロバイダのツール呼び出し・応答ペア数一致制約を守るため）。
   3. **連続実行上限（`max_iterations`、標準20回）到達時**: `on_iteration_limit` でユーザーが「中断」を選んだ場合は、途中の未完ツール往復を破棄して `[user_content]` のみにロールバックし、中断応答の `ChatMessage.assistant(...)` メッセージを添えてクリーンにターンを閉じます。
   4. **`cancel_event` による安全なターン中断（TUI `Esc` 連動）**: ループ先頭・API応答直後・各ツール実行前後に `cancel_event.is_set()` を検査し、キャンセル検知時は未実行ツールのスキップ応答補完を行った上で `ChatTurn(aborted=True)` として安全にターンを終了します。
+  5. **壊れたツール引数 JSON の再試行 (`ToolCall.parse_error`)**: `tool_call.parse_error` が設定されている場合はツール実行・承認確認・クォータ/実行回数加算を行わず、警告ログ出力と `[ERROR]` ツール結果（`call_id` 保持）を履歴へ追加して同ターンの他ツール処理および次ループでの AI 再試行へ進みます。
 
 #### 入力テキスト診断 & 無害化 (`src/gemio/core/context/materials.py`)
 * Web検索・Web検索支援機能の全面廃止（`#018`）に伴い `core/search.py` は削除され、作業前提資料の手動追加時に利用する診断・無害化関数群を `core/context/materials.py` に統合しています：
@@ -345,6 +357,7 @@ gemio/
   * `ToolRuntimeContext`（`ContextVar`）により API スキーマを汚さず `check_cancelled()`, `emit_log()`, スコープ限定 `get_secret()` を提供し、`ChatAgent` の `cancel_event` も既存 `execute(name, args, executor)` シグネチャ互換のまま継承されます。
   * `load_user_toolsets()` が `~/.gemio/tools/*.py` をロードし、`scan_project_tool_candidates()` が `<project_root>/.gemio/tools/*.py` を `exec_module()` なしで SHA-256 事前スキャンします。
   * `Toolset.enabled = False` のツールセットは `StaticToolProvider`・`DynamicToolsetProvider` 双方で有効ツール・固有プロンプト・カタログから除外され、呼び出し時は `[ERROR]` 案内を返します。
+  * `core/tools/schema.py` は外部 SDK 非依存で Python 関数（型注釈および Google スタイル Docstring）を OpenAI `tools` JSON Schema 形式（`callable_to_openai_tool_schema` / `callables_to_openai_tools`）へ変換します。
 
 ---
 
@@ -416,14 +429,14 @@ gemio/
 
 ### 5.1 `gemio.app`（UI非依存のアプリケーション制御・コマンド解析層）
 `src/gemio/app/` は Textual を一切インポートせず、スラッシュコマンド実行と TUI メニュー・ショートカット操作の双方が共通利用するビジネスロジック層です。
-* **`AppConfig` (`config.py`)**: 起動オプションの正規化、パス検証（`AppStartupError`）、`--trust`/`--edit` の初期承認モード解決を行います。
-* **`SessionSnapshot` (`state.py`)**: UI ヘッダーやモーダルが参照する不変スナップショットを定義します。
+* **`AppConfig` (`config.py`)**: 起動オプションの正規化、パス検証（`AppStartupError`）、プロバイダ判定（`--base-url` 単独指定時は自動 `openai`、OpenAI 時は `--model` 必須）、`--trust`/`--edit` の初期承認モード解決を行います。
+* **`SessionSnapshot` (`state.py`)**: UI ヘッダー・WelcomeBanner・モーダルが参照する不変スナップショット（`provider_name`, `base_url` 含む）を定義します。
 * **`parse_slash_command` (`commands.py`)**: 入力文字列を型付きコマンド構造体（`ClearCommand`, `ModelCommand`, `MaterialsCommand`, `RewindCommand`, `CompactCommand`, `CopyCommand` 等）または `ChatPromptInput` へ変換します。
 * **`SecretStore` & `TrustedProjectToolsStore` (`app/secrets.py`)**:
   * `SecretStore` は環境変数またはオンデマンド・マスク入力で得た拡張ツール用シークレットをメモリ内のみに保持します。
   * `TrustedProjectToolsStore` はプロジェクト固有 `.gemio/tools/*.py` の SHA-256 を `~/.gemio/trusted_project_tools.json` に記録し、`trusted` / `new` / `modified` を判定します。
 * **`GemioController` (`controller.py`)**:
-  * `self.ai_client: LLMClient` を保持し、キーワード専用 DI 引数 `client_factory`（省略時は `GenAIClient`）経由で初期化時に単一の `LLMClient` を生成して `ChatAgent`・`ContextCompactor` で共有します。また、単一の `CircuitBreaker`・`ToolQuotaManager`・`SecretStore`・`ToolExecutionGuard` で `Project` と拡張ツールを統合制御します。
+  * `self.ai_client: LLMClient` を保持し、キーワード専用 DI 引数 `client_factory`（省略時は `config.provider` に応じて `GenAIClient` または `OpenAICompatClient`）経由で初期化時に単一の `LLMClient` を生成して `ChatAgent`・`ContextCompactor` で共有します。`set_model()` では `resolve_model_name(..., provider=self.config.provider)` によりプロバイダ別解決を行います。また、単一の `CircuitBreaker`・`ToolQuotaManager`・`SecretStore`・`ToolExecutionGuard` で `Project` と拡張ツールを統合制御します。
   * `resolve_pending_project_tool()`, `load_skipped_project_tool()`, `list_toolsets_status()`, `set_toolset_enabled()`, `set_tool_secret()`, `clear_tool_secret()`, `set_tool_quota_override()`, `clear_tool_quota_override()` のツール管理 API を提供します。
   * `list_materials()` / `add_user_material()` / `remove_material()` / `clear_materials()` の作業前提資料管理 API（機密診断付き）を提供します。
   * `cancel_active_execution()` により `cancel_event.set()` と `project.terminate_active_process()` を同時実行し、**アプリ自体を落とさず進行中ターンと子プロセスのみを安全に停止**します。
@@ -433,7 +446,7 @@ gemio/
 ### 5.2 `gemio.tui`（Textual TUI 4ゾーン画面・モーダル・同期ブリッジ層）
 `src/gemio/tui/` は最小 `80×24` 端末・256色環境・特殊フォント非依存を満たす Textual フルスクリーンTUI実装です。
 * **4ゾーン構成 (`app.py`, `widgets/`)**:
-  1. `StatusHeader`: プロジェクト名、動作モード、承認モード、モデル名、コンテキスト健全性（`Ctx`）＋保持資料数（`M`）をリアルタイム表示。
+  1. `StatusHeader`: プロジェクト名、動作モード、承認モード、モデル名、コンテキスト健全性（`Ctx`）＋保持資料数（`M`）をリアルタイム表示（`WelcomeBanner` は `provider_name != "gemini"` 時にプロバイダ名と `BaseURL` も表示）。
   2. `ChatTimeline` & `TurnWidget`:
      * **`UserMessageCard`**: `Static(..., markup=False)` により Markdown・Richマークアップを一切解釈せず、**入力されたプロンプト・記号・インデントを生テキストのまま正確に表示**します。
      * **`ActivityGroup`**: ツール呼び出し・リトライ警告・思考テキストを `Collapsible` で折りたたみ集約します。
@@ -503,11 +516,11 @@ PromptSubmitted ➔ GemioApp._start_chat_worker()
 ### 7.1 `gemio` トップレベル公開シンボル一覧
 `src/gemio/__init__.py` は、`tui` や `cli` をインポートせず、外部のPythonアプリケーションや自動化スクリプトから軽量にインポートできるよう設計されています。
 
-* **パッケージメタ情報**: `__version__` (`"0.4.1"`)
+* **パッケージメタ情報**: `__version__` (`"0.5.0"`)
 * **アプリケーション制御 (`app`)**: `AppConfig`, `AppStartupError`, `GemioController`, `InteractionHandler`, `SessionSnapshot`, `SecretStore`, `TrustedProjectToolsStore`, `TrustStatus`, `ToolsCommand`, `get_default_trust_store_path`, `parse_slash_command`, `validate_project_dir`, `APP_DEFAULT_MAX_ITERATIONS`
-* **エージェント・中立型・通信**: `LLMClient`, `GenAIClient`, `TokenUsageTracker`, `MessageRole`, `ToolCall`, `ToolResult`, `ChatMessage`, `GenerationConfig`, `TokenUsage`, `LLMResponse`, `ChatAgent`, `ChatTurnResult`
+* **エージェント・中立型・通信**: `LLMClient`, `GenAIClient`, `OpenAICompatClient`, `TokenUsageTracker`, `MessageRole`, `ToolCall`, `ToolResult`, `ChatMessage`, `GenerationConfig`, `TokenUsage`, `LLMResponse`, `ChatAgent`, `ChatTurnResult`
 * **コンテキスト & セッション・入力診断**: `ChatSession`, `ChatHistory`, `ChatTurn`, `MaterialStore`, `ReferenceMaterial`, `MaterialKind`, `ContextCompactor`, `CompactionResult`, `compute_sha256`, `DIAGNOSIS_CAUTION_CHARS`, `DIAGNOSIS_WARNING_CHARS`, `SizeLevel`, `InputTextDiagnosis`, `diagnose_user_pasted_text`, `sanitize_pasted_text`
-* **プロンプト & モデル設定**: `SystemPromptComposer`, `DEFAULT_SYSTEM_INSTRUCTION`, `DEFAULT_COMPACTION_INSTRUCTION`, `PROJECT_SYSTEM_INSTRUCTION`, `DEVELOPER_PROJECT_INSTRUCTION`, `DEFAULT_AI_MODEL_NAME`, `MIN_SUPPORTED_GEMINI_MAJOR`, `EXCLUDED_MODEL_KEYWORDS`, `MODEL_PRESETS`, `MODEL_ALIASES`, `ModelInfo`, `extract_model_version`, `normalize_model_id`, `resolve_model_name`, `is_text_generation_model`, `is_thinking_supported`, `model_info_from_sdk`, `get_fallback_model_catalog`, `sort_model_catalog`, `AgentLogCategory`
+* **プロンプト & モデル設定**: `SystemPromptComposer`, `DEFAULT_SYSTEM_INSTRUCTION`, `DEFAULT_COMPACTION_INSTRUCTION`, `PROJECT_SYSTEM_INSTRUCTION`, `DEVELOPER_PROJECT_INSTRUCTION`, `ProviderName`, `VALID_PROVIDERS`, `DEFAULT_AI_MODEL_NAME`, `MIN_SUPPORTED_GEMINI_MAJOR`, `EXCLUDED_MODEL_KEYWORDS`, `MODEL_PRESETS`, `MODEL_ALIASES`, `ModelInfo`, `extract_model_version`, `normalize_model_id`, `resolve_model_name`, `is_text_generation_model`, `is_thinking_supported`, `model_info_from_sdk`, `get_fallback_model_catalog`, `sort_model_catalog`, `AgentLogCategory`
 * **Skills & ツール基盤・ガバナンス**: `SkillLoader`, `SkillManager`, `SkillSpec`, `get_user_skills_dir`, `parse_skill_markdown`, `ApprovalRequirement`, `ToolPolicy`, `format_tool_approval_description`, `summarize_arg_value`, `ToolRuntimeContext`, `bind_tool_context`, `get_current_tool_context`, `reset_tool_context`, `CircuitBreaker`, `ToolQuotaManager`, `ToolExecutionGuard`, `apply_output_governance`, `truncate_tool_output`, `wrap_untrusted_external_output`, `TrustOrigin`, `ToolRegistry`, `Toolset`, `ToolSpec`, `ToolProvider`, `StaticToolProvider`, `DynamicToolsetProvider`, `get_builtin_toolset`, `ProjectToolCandidate`, `get_user_tools_dir`, `scan_project_tool_candidates`, `load_tool_candidate`, `load_user_toolsets`, `load_project_toolsets`, `agent_tools`, `get_current_date`, `get_current_time`
 * **プロジェクト & セキュリティ**: `Project`, `DeveloperProject`, `APPROVAL_MODE_NORMAL`, `APPROVAL_MODE_EDIT`, `APPROVAL_MODE_TRUST`, `AgentExecutionAborted`, `SandboxSecurityError`, `scrub_environment`, `is_sensitive_env_key`, `truncate_command_output`, `summarize_text_for_display`
 
@@ -594,3 +607,4 @@ finally:
 | 2026-11-30 | AI Agent | 運用中 | `/compact` 実行時の `SummaryCard`（初期折りたたみ・展開時遅延Markdown描画・要約/保持ターン境界挿入・スクロール維持）仕様を反映。 |
 | 2026-12-05 | AI Agent | 運用中 | `#021` 完了（`v0.4.1`）に伴い、中立型 `core/llm_types.py`・`core/llm_client.py`（`LLMClient`, `TokenUsageTracker`）、`core/client.py` への `google.genai` 1ファイル局所化・`generate()` 一本化、`GemioController` の `client_factory` DI、AST境界ガードテスト（全15テストモジュール）、および公開API・`__version__` を同期。 |
 | 2026-12-07 | AI Agent | 運用中 | `#022`（`in_container` モード廃止・`docker exec` 委譲一本化）に伴い、`DeveloperProject`・`GemioController`（即初期化化）・`ApiKeyModal` 撤去・全16種 `ModalScreen`・起動オンボーディングフローを同期更新。 |
+| 2026-12-09 | AI Agent | 運用中 | `#023` 完了（`v0.5.0`）に伴い、`OpenAICompatClient` (`core/openai_client.py`)、`core/tools/schema.py`、`ToolCall.parse_error` 再試行、プロバイダ別 `resolve_model_name()`、CLI/App/TUI 結線、公開API・`__version__ = "0.5.0"`、および全17テストモジュール構成を同期。 |

@@ -520,3 +520,16 @@
   - **テスト移行・検証・ドキュメント同期**:
     - 関連テスト（`test_project_developer.py`, `test_app_controller_and_commands.py`, `test_cli_main.py`, `test_core_tools_and_prompts.py`, `test_tui_links_and_redraw.py`, `test_tui_modals.py`）を整理・移行し、全153件の自動テスト合格を確認。
     - 設計書（`#005` 注記, `#022` 完了）、`docs/README.md`、`manuals/` 各文書、`examples/tools/README.md` を同期更新。
+- **2026年12月09日**: OpenAI 互換クライアント（MVP）導入完了およびマイナーバージョン更新（設計書 `#023` / **`v0.5.0`**）
+  - **ツール JSON Schema 変換器・壊れた引数 JSON 再試行基盤 (`src/gemio/core/tools/schema.py`, `core/llm_types.py`, `core/agent.py`)**:
+    - 標準ライブラリのみで Python 関数・型注釈・Google スタイル Docstring から OpenAI `tools` 形式へ変換する `callable_to_openai_tool_schema()` / `callables_to_openai_tools()` を新設。
+    - `ToolCall.parse_error` および `ChatAgent._execute_agent_loop()` のエラー応答返却により、壊れたツール引数 JSON でもターン中断せず AI に自己修正・再試行させるリカバリ基盤を実装。
+  - **`OpenAICompatClient` 実装・SDK 境界局所化 (`src/gemio/core/openai_client.py`, `pyproject.toml`, `tests/test_architecture_boundaries.py`)**:
+    - `openai` SDK を標準依存に追加し、`src/gemio/core/openai_client.py` の 1 ファイルへ依存を局所化（AST 境界ガードにも `openai` 許可境界を追加）。
+    - Chat Completions API 通信、未設定時 `"not-needed"` ダミーキー補完、`OPENAI_BASE_URL` フォールバック、`max_retries=0` による共通リトライ統一、壊れた JSON の `ToolCall.parse_error` 変換、`TokenUsage` 正規化を実装。
+  - **プロバイダ別モデル名解決 ＆ CLI / App / TUI 結線 (`core/models.py`, `app/`, `cli/main.py`, `tui/`)**:
+    - `resolve_model_name(..., provider=...)` で OpenAI 時の Gemini エイリアス・`models/` 除去を無効化。
+    - `--provider {gemini,openai}` / `--base-url` を追加（`--base-url` 単独指定で `openai` 自動判定、OpenAI 時 `--model` 必須）、`GemioController` / `SessionSnapshot` / `ModelSelectModal`（生入力返却化）/ `WelcomeBanner` を更新。
+  - **バージョン更新（`v0.4.1` ➔ `v0.5.0`）・検証・ドキュメント同期**:
+    - `pyproject.toml`, `src/gemio/__init__.py`, `tests/test_core_tools_and_prompts.py` を `0.5.0` に更新し、AST 境界ガード含む全 164 件の単体・統合・TUI テスト合格を確認。
+    - `README.md`, `CHANGELOG.md`, `docs/README.md`, `docs/design/023_openai_compat_mvp/README.md`, `manuals/{01,07,08,09}_*.md` を最新仕様へ同期。

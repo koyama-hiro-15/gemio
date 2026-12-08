@@ -1,8 +1,8 @@
 # #023 OpenAI 互換クライアント実装（MVP）全体設計 ＆ 作業計画書
 
 **作成日:** 2026年12月07日  
-**最終更新日:** 2026年12月07日  
-**ステータス:** 設計完了（実装準備中）  
+**最終更新日:** 2026年12月09日  
+**ステータス:** 実装完了（現行）  
 **対象システム:** `src/gemio/core/tools/schema.py` *(新)*, `src/gemio/core/openai_client.py` *(新)*, `src/gemio/core/{llm_types,agent,models,__init__}.py`, `src/gemio/app/{config,controller,state}.py`, `src/gemio/cli/main.py`, `src/gemio/tui/{app.py,screens/model.py,widgets/welcome.py}`, `src/gemio/__init__.py`, `pyproject.toml`, `requirements.txt`, `tests/`  
 
 ### 【要約】
@@ -188,12 +188,12 @@
 
 前提: **[`#022`（`in_container` モード廃止）](../022_remove_in_container_mode.md) 完了後に着手する。**
 
-| Stage | 段階名 | 主な作業内容 | 主な対象ファイル | 完了基準（Exit Criteria） |
-| :---: | :--- | :--- | :--- | :--- |
-| **Stage 1** | **ツール JSON Schema 変換器 ＆ 壊れた引数再試行基盤** *(無破壊)* | ・`core/tools/schema.py` 新設（Python 関数 ➔ OpenAI JSON Schema 変換）<br>・`ToolCall.parse_error` 追加および `ChatAgent._execute_agent_loop()` のパースエラー再試行処理実装<br>・単体テスト追加（Gemio 実ツール全関数の変換検証含む） | `src/gemio/core/tools/schema.py` *(新)*<br>`src/gemio/core/tools/__init__.py`<br>`src/gemio/core/llm_types.py`<br>`src/gemio/core/agent.py`<br>`tests/test_core_tool_schema.py` *(新)*<br>`tests/test_core_agent_chat.py` | ・Gemio の全組み込み/Project/Developer/Tavily ツールのスキーマ変換が 100% 成功<br>・`parse_error` 時にツール未実行・`[ERROR]` 返却・次ループ回復を `FakeLLMClient` で検証済み<br>・既存テスト含む全テスト PASS |
-| **Stage 2** | **`OpenAICompatClient` 実装 ＆ SDK 境界テスト・AST ガード更新** | ・`pyproject.toml` / `requirements.txt` に `openai` 追加<br>・`src/gemio/core/openai_client.py` 新設（`OpenAICompatClient(LLMClient)`）<br>・`core/__init__.py`, `gemio/__init__.py` へ公開エクスポート追加<br>・境界テスト `tests/test_core_openai_client.py` 新設<br>・`tests/test_architecture_boundaries.py` の許可境界マップ拡張 | `pyproject.toml`, `requirements.txt`<br>`src/gemio/core/openai_client.py` *(新)*<br>`src/gemio/core/__init__.py`, `src/gemio/__init__.py`<br>`tests/test_core_openai_client.py` *(新)*<br>`tests/test_architecture_boundaries.py` | ・`openai` import が `core/openai_client.py` と `test_core_openai_client.py` のみであることを AST テストで検証<br>・メッセージ/ツール/結果文字列化/壊れた JSON/キー未設定初期化/リトライ/`usage` 正規化を境界テストで網羅<br>・全テスト PASS |
-| **Stage 3** | **モデル名解決分離 ＆ CLI / App / TUI 結線** | ・`resolve_model_name(..., provider=...)` 対応と `ModelInfo.summary_label()` 中立化<br>・`cli/main.py` の `--provider`, `--base-url` 追加および `--model` 解決整理<br>・`AppConfig`・`GemioController`・`SessionSnapshot` のプロバイダ結線<br>・`ModelSelectModal` の生入力返却化・`WelcomeBanner` 表示調整<br>・CLI / Controller / TUI テスト追加 | `src/gemio/core/models.py`<br>`src/gemio/app/{config,controller,state}.py`<br>`src/gemio/cli/main.py`<br>`src/gemio/tui/{screens/model.py,widgets/welcome.py}`<br>`tests/test_{cli_main,app_controller_and_commands,tui_modals,core_client_and_models}.py` | ・`--base-url` 単独指定 ➔ `openai` 自動判定、OpenAI 時 `--model` 必須、キー未設定許容、Gemini エイリアス非適用がすべてテスト PASS<br>・既存の Gemini 動作・テストへの回帰ゼロ |
-| **Stage 4** | **仕上げ・バージョン更新・ドキュメント同期（`#023` 完了）** | ・バージョン更新（`v0.5.0`：`pyproject.toml`, `src/gemio/__init__.py`, `tests/test_core_tools_and_prompts.py`）<br>・設計書・マニュアル・README・CHANGELOG・PROJECT_SUMMARY の同期更新<br>・手動疎通テストチェックリスト（公式 OpenAI / ローカル互換サーバー）の整理 | `pyproject.toml`, `src/gemio/__init__.py`<br>`README.md`, `CHANGELOG.md`<br>`docs/README.md`, `docs/PROJECT_SUMMARY.md`<br>`manuals/{01,07,08,09}_*.md` | ・全テスト（AST ガード含む）100% PASS<br>・ドキュメントと実装の完全一致を確認 |
+| Stage | 段階名 | 主な作業内容 | 主な対象ファイル | 完了基準（Exit Criteria） | 状態 |
+| :---: | :--- | :--- | :--- | :--- | :---: |
+| **Stage 1** | **ツール JSON Schema 変換器 ＆ 壊れた引数再試行基盤** *(無破壊)* | ・`core/tools/schema.py` 新設（Python 関数 ➔ OpenAI JSON Schema 変換）<br>・`ToolCall.parse_error` 追加および `ChatAgent._execute_agent_loop()` のパースエラー再試行処理実装<br>・単体テスト追加（Gemio 実ツール全関数の変換検証含む） | `src/gemio/core/tools/schema.py` *(新)*<br>`src/gemio/core/tools/__init__.py`<br>`src/gemio/core/llm_types.py`<br>`src/gemio/core/agent.py`<br>`tests/test_core_tool_schema.py` *(新)*<br>`tests/test_core_agent_chat.py` | ・Gemio の全組み込み/Project/Developer/Tavily ツールのスキーマ変換が 100% 成功<br>・`parse_error` 時にツール未実行・`[ERROR]` 返却・次ループ回復を `FakeLLMClient` で検証済み<br>・既存テスト含む全テスト PASS | ✅ 完了 |
+| **Stage 2** | **`OpenAICompatClient` 実装 ＆ SDK 境界テスト・AST ガード更新** | ・`pyproject.toml` / `requirements.txt` に `openai` 追加<br>・`src/gemio/core/openai_client.py` 新設（`OpenAICompatClient(LLMClient)`）<br>・`core/__init__.py`, `gemio/__init__.py` へ公開エクスポート追加<br>・境界テスト `tests/test_core_openai_client.py` 新設<br>・`tests/test_architecture_boundaries.py` の許可境界マップ拡張 | `pyproject.toml`, `requirements.txt`<br>`src/gemio/core/openai_client.py` *(新)*<br>`src/gemio/core/__init__.py`, `src/gemio/__init__.py`<br>`tests/test_core_openai_client.py` *(新)*<br>`tests/test_architecture_boundaries.py` | ・`openai` import が `core/openai_client.py` と `test_core_openai_client.py` のみであることを AST テストで検証<br>・メッセージ/ツール/結果文字列化/壊れた JSON/キー未設定初期化/リトライ/`usage` 正規化を境界テストで網羅<br>・全テスト PASS | ✅ 完了 |
+| **Stage 3** | **モデル名解決分離 ＆ CLI / App / TUI 結線** | ・`resolve_model_name(..., provider=...)` 対応と `ModelInfo.summary_label()` 中立化<br>・`cli/main.py` の `--provider`, `--base-url` 追加および `--model` 解決整理<br>・`AppConfig`・`GemioController`・`SessionSnapshot` のプロバイダ結線<br>・`ModelSelectModal` の生入力返却化・`WelcomeBanner` 表示調整<br>・CLI / Controller / TUI テスト追加 | `src/gemio/core/models.py`<br>`src/gemio/app/{config,controller,state}.py`<br>`src/gemio/cli/main.py`<br>`src/gemio/tui/{screens/model.py,widgets/welcome.py}`<br>`tests/test_{cli_main,app_controller_and_commands,tui_modals,core_client_and_models}.py` | ・`--base-url` 単独指定 ➔ `openai` 自動判定、OpenAI 時 `--model` 必須、キー未設定許容、Gemini エイリアス非適用がすべてテスト PASS<br>・既存の Gemini 動作・テストへの回帰ゼロ | ✅ 完了 |
+| **Stage 4** | **仕上げ・バージョン更新・ドキュメント同期（`#023` 完了）** | ・バージョン更新（`v0.5.0`：`pyproject.toml`, `src/gemio/__init__.py`, `tests/test_core_tools_and_prompts.py`）<br>・設計書・マニュアル・README・CHANGELOG・PROJECT_SUMMARY の同期更新<br>・手動疎通テストチェックリスト（公式 OpenAI / ローカル互換サーバー）の整理 | `pyproject.toml`, `src/gemio/__init__.py`<br>`README.md`, `CHANGELOG.md`<br>`docs/README.md`, `docs/PROJECT_SUMMARY.md`<br>`manuals/{01,07,08,09}_*.md` | ・全テスト（AST ガード含む）100% PASS<br>・ドキュメントと実装の完全一致を確認 | ✅ 完了 |
 
 ---
 
@@ -219,3 +219,4 @@
 | 日付 | 更新者 | ステータス | 変更内容の要約 |
 | :--- | :--- | :--- | :--- |
 | 2026-12-07 | AI Agent | 設計完了（実装準備中） | 初版作成。確定仕様 5 項目、MVP 機能仕分け（Must vs Skip）、コンポーネント詳細設計、および `#022` 完了後の 4 ステージ作業計画を策定。 |
+| 2026-12-09 | AI Agent | 実装完了（現行） | Stage 1〜4 実装・全テスト PASS・`v0.5.0` 更新およびドキュメント同期完了に伴いステータスを `実装完了（現行）` へ更新。 |
