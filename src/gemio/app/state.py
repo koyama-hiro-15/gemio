@@ -40,6 +40,8 @@ class SessionSnapshot:
     active_skills: tuple[str, ...] = ()
     dynamic_tools_enabled: bool = False
     pending_project_tools_count: int = 0
+    provider_name: str = "gemini"
+    base_url: str | None = None
 
     @property
     def context_health(self) -> ContextHealth:

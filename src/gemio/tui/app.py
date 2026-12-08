@@ -892,14 +892,21 @@ class GemioApp(App[int]):
 
     def action_select_model(self) -> None:
         """モデル選択モーダルを開きます。"""
+        provider_name = self.controller.config.provider
+        fetch_cb = (
+            (lambda force: self.controller.fetch_available_models(force_refresh=force))
+            if provider_name == "gemini"
+            else None
+        )
         self.push_screen(
             ModelSelectModal(
                 self.controller.current_model,
                 models=self.controller.get_cached_models(),
-                fetch_callback=lambda force: self.controller.fetch_available_models(
-                    force_refresh=force
+                provider_name=provider_name,
+                fetch_callback=fetch_cb,
+                auto_fetch=(
+                    provider_name == "gemini" and not self.controller.has_cached_models
                 ),
-                auto_fetch=(not self.controller.has_cached_models),
             ),
             callback=self._on_model_selected,
         )

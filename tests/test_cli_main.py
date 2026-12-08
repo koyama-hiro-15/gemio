@@ -88,6 +88,9 @@ def test_parse_args_all_options(tmp_path):
     """コマンドライン引数の解析（デフォルト値、--model、--dev、--container、--edit、--trust/--auto、--dynamic-tools）が正確であること"""
     default_args = parse_args([])
     assert default_args.project_dir == "."
+    assert default_args.provider is None
+    assert default_args.base_url is None
+    assert default_args.model is None
     assert default_args.dev is False
     assert default_args.edit is False
     assert default_args.trust is False
@@ -96,8 +99,12 @@ def test_parse_args_all_options(tmp_path):
     custom_args = parse_args(
         [
             str(tmp_path),
+            "--provider",
+            "openai",
+            "--base-url",
+            "http://localhost:11434/v1",
             "-m",
-            "argon",
+            "qwen2.5-coder:14b",
             "--dev",
             "--container",
             "my-box",
@@ -107,7 +114,9 @@ def test_parse_args_all_options(tmp_path):
         ]
     )
     assert custom_args.project_dir == str(tmp_path)
-    assert custom_args.model == "argon"
+    assert custom_args.provider == "openai"
+    assert custom_args.base_url == "http://localhost:11434/v1"
+    assert custom_args.model == "qwen2.5-coder:14b"
     assert custom_args.dev is True
     assert custom_args.container == "my-box"
     assert custom_args.edit is True
@@ -152,7 +161,7 @@ def test_cli_preflight_rejects_non_tty_invalid_dir_security_error_and_missing_ap
         err_out = capsys.readouterr().err
         assert "docker.sock detected" in err_out
 
-    # 4. ホスト環境での APIキー未設定エラー
+    # 4. ホスト環境での APIキー未設定エラー（Gemini 時）
     with patch("sys.stdin", _FakeTTYStream(True)), \
          patch("sys.stdout", _FakeTTYStream(True)), \
          patch(
@@ -162,6 +171,13 @@ def test_cli_preflight_rejects_non_tty_invalid_dir_security_error_and_missing_ap
         assert run_cli([str(tmp_path)]) == 1
         err_out = capsys.readouterr().err
         assert "GEMINI_API_KEY" in err_out
+
+    # 5. --base-url のみ指定して --model を省略した場合は AppStartupError で終了コード 1 になること
+    with patch("sys.stdin", _FakeTTYStream(True)), \
+         patch("sys.stdout", _FakeTTYStream(True)):
+        assert run_cli([str(tmp_path), "--base-url", "http://localhost:11434/v1"]) == 1
+        err_out = capsys.readouterr().err
+        assert "--model" in err_out
 
 
 def test_cli_runs_gemio_app_propagates_exit_code_and_closes_controller(tmp_path):

@@ -18,7 +18,6 @@ from textual.widgets.option_list import Option
 from gemio.core.models import (
     ModelInfo,
     get_fallback_model_catalog,
-    resolve_model_name,
 )
 
 # ダイアログ内の固定UI要素（上下枠線2 + タイトル2 + OptionList枠線/余白3 + Input3 + ヒント2 + ボタン2）の合計行数
@@ -35,11 +34,13 @@ class ModelSelectModal(ModalScreen[str | None]):
         current_model: str,
         models: list[ModelInfo] | None = None,
         *,
+        provider_name: str = "gemini",
         fetch_callback: Callable[[bool], list[ModelInfo]] | None = None,
         auto_fetch: bool = False,
     ) -> None:
         super().__init__()
         self.current_model: str = current_model
+        self.provider_name: str = provider_name
         self._models: list[ModelInfo] = (
             list(models) if models is not None else get_fallback_model_catalog()
         )
@@ -107,8 +108,13 @@ class ModelSelectModal(ModalScreen[str | None]):
                 id="model-option-list",
                 classes="model-select-option-list",
             )
+            input_placeholder = (
+                "またはモデル名・エイリアス (neon, carbon, argon, hydrogen, lite 等) を直接入力して Enter..."
+                if self.provider_name == "gemini"
+                else "使用するモデル名 (例: gpt-4o, qwen2.5-coder:14b) を直接入力して Enter..."
+            )
             yield Input(
-                placeholder="またはモデル名・エイリアス (neon, carbon, argon, hydrogen, lite 等) を直接入力して Enter...",
+                placeholder=input_placeholder,
                 id="model-custom-input",
             )
             hint = (
@@ -228,7 +234,7 @@ class ModelSelectModal(ModalScreen[str | None]):
         event.stop()
         raw = event.value.strip()
         if raw:
-            self.dismiss(resolve_model_name(raw))
+            self.dismiss(raw)
 
     def on_key(self, event: events.Key) -> None:
         if event.key == "escape":
@@ -261,7 +267,7 @@ class ModelSelectModal(ModalScreen[str | None]):
         elif event.button.id == "btn-apply-custom":
             raw = self.query_one("#model-custom-input", Input).value.strip()
             if raw:
-                self.dismiss(resolve_model_name(raw))
+                self.dismiss(raw)
             else:
                 self.query_one("#model-custom-input", Input).focus()
 

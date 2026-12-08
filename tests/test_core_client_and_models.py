@@ -74,6 +74,13 @@ def test_resolve_model_name_aliases_case_and_passthrough():
     assert resolve_model_name("Flash-3.8") == "gemini-3.8-flash"
     assert resolve_model_name("  custom-fine-tuned-model  ") == "custom-fine-tuned-model"
 
+    # provider != "gemini" の場合は Gemini エイリアスや models/ プレフィックス除去を適用しないこと
+    assert resolve_model_name("  default  ", provider="openai") == "default"
+    assert resolve_model_name("latest", provider="openai") == "latest"
+    assert resolve_model_name("4", provider="openai") == "4"
+    assert resolve_model_name("models/qwen-2.5", provider="openai") == "models/qwen-2.5"
+    assert ModelInfo(model_id="gpt-4o").summary_label() == "テキスト生成モデル"
+
     preset_ids = [m_id for m_id, _ in MODEL_PRESETS]
     for expected_id in (
         "gemini-4-neon",

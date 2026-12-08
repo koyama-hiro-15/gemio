@@ -6,10 +6,15 @@ Gemio アプリケーション起動設定（AppConfig）および起動前検�
 """
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 from typing import Any
 
-from gemio.core.models import DEFAULT_AI_MODEL_NAME, resolve_model_name
+from gemio.core.models import (
+    DEFAULT_AI_MODEL_NAME,
+    VALID_PROVIDERS,
+    resolve_model_name,
+)
 from gemio.project import (
     APPROVAL_MODE_EDIT,
     APPROVAL_MODE_NORMAL,
@@ -46,6 +51,8 @@ class AppConfig:
 
     project_path: Path
     initial_model: str = DEFAULT_AI_MODEL_NAME
+    provider: str = "gemini"
+    base_url: str | None = None
     dev_mode: bool = False
     container_name: str | None = None
     requested_edit: bool = False
@@ -55,18 +62,62 @@ class AppConfig:
 
     @property
     def resolved_initial_model(self) -> str:
-        """エイリアス解決済みの初期AIモデル名を返します。"""
-        return resolve_model_name(self.initial_model)
+        """プロバイダに応じて解決済みの初期AIモデル名を返します。"""
+        return resolve_model_name(self.initial_model, provider=self.provider)
 
     @classmethod
     def from_namespace(cls, args: Any) -> "AppConfig":
         """argparse.Namespace 等の引数オブジェクトから検証済み AppConfig を構築します。"""
         raw_dir = getattr(args, "project_dir", ".")
         validated_path = validate_project_dir(raw_dir)
-        raw_model = getattr(args, "model", DEFAULT_AI_MODEL_NAME) or DEFAULT_AI_MODEL_NAME
+
+        raw_base_url = getattr(args, "base_url", None)
+        cli_base_url = (
+            raw_base_url.strip()
+            if isinstance(raw_base_url, str) and raw_base_url.strip()
+            else None
+        )
+
+        raw_provider = getattr(args, "provider", None)
+        if isinstance(raw_provider, str) and raw_provider.strip():
+            provider = raw_provider.strip().lower()
+            if provider not in VALID_PROVIDERS:
+                raise AppStartupError(
+                    f"エラー: 未対応のプロバイダが指定されました: {raw_provider} "
+                    f"(指定可能: {', '.join(VALID_PROVIDERS)})"
+                )
+        elif cli_base_url is not None:
+            provider = "openai"
+        else:
+            provider = "gemini"
+
+        if provider == "openai":
+            effective_base_url = cli_base_url or (
+                os.environ.get("OPENAI_BASE_URL", "").strip() or None
+            )
+        else:
+            effective_base_url = None
+
+        raw_model = getattr(args, "model", None)
+        clean_model = raw_model.strip() if isinstance(raw_model, str) else ""
+        if provider == "openai":
+            if not clean_model:
+                raise AppStartupError(
+                    "エラー: OpenAI 互換プロバイダ（--provider openai / --base-url）では "
+                    "--model (-m) の指定が必須です。使用するモデル名を指定して再実行してください。"
+                )
+            resolved_initial = resolve_model_name(clean_model, provider="openai")
+        else:
+            resolved_initial = resolve_model_name(
+                clean_model or DEFAULT_AI_MODEL_NAME,
+                provider="gemini",
+            )
+
         return cls(
             project_path=validated_path,
-            initial_model=resolve_model_name(raw_model),
+            initial_model=resolved_initial,
+            provider=provider,
+            base_url=effective_base_url,
             dev_mode=bool(getattr(args, "dev", False)),
             container_name=getattr(args, "container", None),
             requested_edit=bool(getattr(args, "edit", False)),

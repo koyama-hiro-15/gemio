@@ -769,3 +769,66 @@ async def test_materials_modal_multiline_paste_undo_and_redo_without_crash(tmp_p
 
         mat_modal.dismiss(False)
         await pilot.pause()
+
+
+async def test_openai_provider_model_modal_raw_input_and_welcome_banner(tmp_path):
+    """
+    1. OpenAI プロバイダ起動時、WelcomeBanner にモデル名とプロバイダ・BaseURL が表示されること
+    2. ModelSelectModal の直接入力が生のモデル名を返し、OpenAI 時は Gemini エイリアス（latest 等）へ
+       誤変換されないこと（Gemini 時は従来通り carbon -> gemini-4-carbon へ変換されること）
+    """
+    from gemio.tui.widgets import WelcomeBanner
+
+    # 1. OpenAI プロバイダ起動
+    openai_cfg = AppConfig(
+        project_path=tmp_path,
+        provider="openai",
+        base_url="http://localhost:11434/v1",
+        initial_model="default",
+    )
+    openai_factory = FakeLLMClient.make_factory(
+        provider="openai",
+        initial_cached_models=[
+            ModelInfo(
+                model_id="default",
+                description="OpenAI 互換モデル",
+                is_dynamic=False,
+            )
+        ],
+    )
+    openai_ctrl = GemioController(openai_cfg, client_factory=openai_factory)
+    openai_app = GemioApp(openai_ctrl)
+
+    async with openai_app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        welcome = openai_app.query_one(WelcomeBanner)
+        welcome_text = str(welcome.content)
+        assert "default (openai)" in welcome_text
+        assert "http://localhost:11434/v1" in welcome_text
+
+        await pilot.press("f2")
+        await pilot.pause()
+        assert isinstance(openai_app.screen, ModelSelectModal)
+        custom_in = openai_app.screen.query_one("#model-custom-input", Input)
+        custom_in.focus()
+        custom_in.value = "latest"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert openai_ctrl.current_model == "latest"
+
+    # 2. Gemini プロバイダ起動時は直接入力 'carbon' が Controller 経由で 'gemini-4-carbon' に解決されること
+    gemini_cfg = AppConfig(project_path=tmp_path, provider="gemini")
+    gemini_ctrl = GemioController(gemini_cfg, client_factory=FakeLLMClient.make_factory())
+    gemini_app = GemioApp(gemini_ctrl)
+
+    async with gemini_app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        await pilot.press("f2")
+        await pilot.pause()
+        assert isinstance(gemini_app.screen, ModelSelectModal)
+        custom_in = gemini_app.screen.query_one("#model-custom-input", Input)
+        custom_in.focus()
+        custom_in.value = "carbon"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert gemini_ctrl.current_model == "gemini-4-carbon"

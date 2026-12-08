@@ -18,6 +18,7 @@ from gemio.app.state import SessionSnapshot
 from gemio.core.agent import ChatAgent, ChatTurnResult
 from gemio.core.client import GenAIClient
 from gemio.core.llm_client import LLMClient, TokenUsageTracker
+from gemio.core.openai_client import OpenAICompatClient
 from gemio.core.context import (
     ChatSession,
     ChatTurn,
@@ -257,12 +258,25 @@ class GemioController:
             except Exception:
                 pass
 
-        factory = self._client_factory or GenAIClient
-        self.ai_client = factory(
-            model_name=self.current_model,
-            api_key=api_key,
-            token_tracker=self.token_tracker,
-        )
+        if self._client_factory is not None:
+            self.ai_client = self._client_factory(
+                model_name=self.current_model,
+                api_key=api_key,
+                token_tracker=self.token_tracker,
+            )
+        elif self.config.provider == "openai":
+            self.ai_client = OpenAICompatClient(
+                model_name=self.current_model,
+                api_key=api_key,
+                base_url=self.config.base_url,
+                token_tracker=self.token_tracker,
+            )
+        else:
+            self.ai_client = GenAIClient(
+                model_name=self.current_model,
+                api_key=api_key,
+                token_tracker=self.token_tracker,
+            )
         self.current_model = self.ai_client.model_name
         self.chat_agent = ChatAgent(
             client=self.ai_client,
@@ -574,6 +588,8 @@ class GemioController:
                 self.tool_provider, DynamicToolsetProvider
             ),
             pending_project_tools_count=len(self._pending_project_tools),
+            provider_name=self.config.provider,
+            base_url=self.config.base_url,
         )
 
     def inspect_sandbox(self) -> dict[str, Any]:
@@ -648,6 +664,8 @@ class GemioController:
         cached = self.ai_client.get_cached_models()
         if cached is not None:
             return cached
+        if self.config.provider != "gemini":
+            return self.ai_client.list_available_models()
         return get_fallback_model_catalog()
 
     def fetch_available_models(self, *, force_refresh: bool = False) -> list[ModelInfo]:
@@ -662,7 +680,10 @@ class GemioController:
 
     def set_model(self, model_name_or_alias: str) -> str:
         """使用するAIモデルを切り替え、解決後のモデル名を返します。"""
-        resolved = resolve_model_name(model_name_or_alias)
+        resolved = resolve_model_name(
+            model_name_or_alias,
+            provider=self.config.provider,
+        )
         self.ai_client.set_model(resolved)
         self.current_model = self.ai_client.model_name
         return self.current_model

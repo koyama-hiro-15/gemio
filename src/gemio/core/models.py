@@ -6,7 +6,10 @@ AIモデル定義・スペック構造（ModelInfo）・エイリアス解決・
 from dataclasses import dataclass
 import datetime
 import re
-from typing import Any
+from typing import Any, Literal
+
+ProviderName = Literal["gemini", "openai"]
+VALID_PROVIDERS: tuple[str, ...] = ("gemini", "openai")
 
 DEFAULT_AI_MODEL_NAME = "gemini-4-neon"
 
@@ -125,7 +128,7 @@ class ModelInfo:
             first_line = self.description.splitlines()[0].strip()
             if len(first_line) <= 48:
                 base = f"{self.display_name} ({first_line})"
-        return base or "Gemini テキスト生成モデル"
+        return base or "テキスト生成モデル"
 
 
 def _safe_optional_int(value: Any) -> int | None:
@@ -153,16 +156,16 @@ def normalize_model_id(raw_name: str) -> str:
     return cleaned
 
 
-def resolve_model_name(input_name: str) -> str:
+def resolve_model_name(input_name: str, *, provider: str = "gemini") -> str:
     """
-    入力されたモデル名・リソース名・またはエイリアスを正規のモデルIDに解決します。
+    プロバイダに応じて、入力されたモデル名・リソース名・またはエイリアスを正規のモデルIDに解決します。
 
-    Args:
-        input_name: ユーザーが指定したモデル名またはエイリアス。
-
-    Returns:
-        解決された正規のモデルID。
+    `provider == "gemini"` の場合はリソースプレフィックス除去と Gemini エイリアス解決を行い、
+    それ以外のプロバイダ（"openai" 等）の場合は前後空白の除去のみ行ってモデルIDをそのまま返します。
     """
+    if provider != "gemini":
+        return input_name.strip()
+
     cleaned = normalize_model_id(input_name)
     lowered = cleaned.lower()
     if lowered in MODEL_ALIASES:
@@ -308,6 +311,8 @@ __all__ = [
     "MODEL_ALIASES",
     "MODEL_PRESETS",
     "ModelInfo",
+    "ProviderName",
+    "VALID_PROVIDERS",
     "extract_model_version",
     "get_fallback_model_catalog",
     "get_now_time_text",

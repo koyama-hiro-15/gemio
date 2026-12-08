@@ -27,6 +27,7 @@ from gemio.app import (
     parse_slash_command,
     validate_project_dir,
 )
+from gemio.core.models import ModelInfo
 from gemio.project import (
     APPROVAL_MODE_EDIT,
     APPROVAL_MODE_NORMAL,
@@ -671,3 +672,116 @@ def test_public_api_exports_llm_abstractions():
     assert "GenAIClient" in gemio.__all__
     assert "OpenAICompatClient" in gemio.core.__all__
     assert "OpenAICompatClient" in gemio.__all__
+
+
+def test_app_config_provider_detection_and_model_requirements(tmp_path, monkeypatch):
+    """
+    1. 環境変数 OPENAI_BASE_URL が存在しても --provider / --base-url 未指定時は既定の gemini 扱いになること
+    2. --base-url 単独指定時は自動で openai 扱いになること
+    3. openai 時は --model 必須（未指定で AppStartupError）かつ Gemini エイリアス非適用であること
+    4. openai 時かつ --base-url 省略時は環境変数 OPENAI_BASE_URL をフォールバック参照すること
+    """
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:8000/v1")
+
+    # 1. 環境変数 OPENAI_BASE_URL だけでは gemini のまま
+    ns_default = Namespace(
+        project_dir=str(tmp_path),
+        provider=None,
+        base_url=None,
+        model=None,
+    )
+    cfg_default = AppConfig.from_namespace(ns_default)
+    assert cfg_default.provider == "gemini"
+    assert cfg_default.base_url is None
+    assert cfg_default.resolved_initial_model == "gemini-4-neon"
+
+    # 2. --base-url のみ指定 -> openai 自動判定、--model 未指定なら AppStartupError
+    ns_base_no_model = Namespace(
+        project_dir=str(tmp_path),
+        provider=None,
+        base_url="http://localhost:11434/v1",
+        model=None,
+    )
+    with pytest.raises(AppStartupError, match="--model"):
+        AppConfig.from_namespace(ns_base_no_model)
+
+    ns_base_with_model = Namespace(
+        project_dir=str(tmp_path),
+        provider=None,
+        base_url="http://localhost:11434/v1",
+        model="  default  ",
+    )
+    cfg_auto_openai = AppConfig.from_namespace(ns_base_with_model)
+    assert cfg_auto_openai.provider == "openai"
+    assert cfg_auto_openai.base_url == "http://localhost:11434/v1"
+    assert cfg_auto_openai.resolved_initial_model == "default"
+
+    # 3. --provider openai で --base-url 省略 -> OPENAI_BASE_URL フォールバック
+    ns_explicit_openai = Namespace(
+        project_dir=str(tmp_path),
+        provider="openai",
+        base_url=None,
+        model="latest",
+    )
+    cfg_openai = AppConfig.from_namespace(ns_explicit_openai)
+    assert cfg_openai.provider == "openai"
+    assert cfg_openai.base_url == "http://127.0.0.1:8000/v1"
+    assert cfg_openai.resolved_initial_model == "latest"
+
+
+def test_controller_openai_provider_wiring_and_model_switching(tmp_path):
+    """
+    1. provider == "openai" 時に GemioController が OpenAICompatClient を正しい引数で生成すること
+    2. set_model() および get_snapshot() がプロバイダ設定に従って動作すること
+    """
+    cfg = AppConfig(
+        project_path=tmp_path,
+        provider="openai",
+        base_url="http://localhost:11434/v1",
+        initial_model="default",
+    )
+
+    mock_client = FakeLLMClient(model_name="default", provider="openai")
+    with patch(
+        "gemio.app.controller.OpenAICompatClient",
+        return_value=mock_client,
+    ) as mock_openai_cls:
+        ctrl = GemioController(cfg, api_key="test-key")
+        mock_openai_cls.assert_called_once_with(
+            model_name="default",
+            api_key="test-key",
+            base_url="http://localhost:11434/v1",
+            token_tracker=ctrl.token_tracker,
+        )
+
+    assert ctrl.current_model == "default"
+    assert ctrl.set_model("latest") == "latest"
+    assert ctrl.current_model == "latest"
+
+    snap = ctrl.get_snapshot()
+    assert snap.provider_name == "openai"
+    assert snap.base_url == "http://localhost:11434/v1"
+    assert snap.current_model == "latest"
+
+    # get_cached_models() は Gemini フォールバックカタログを返さないこと
+    fake_openai_factory = FakeLLMClient.make_factory(
+        provider="openai",
+        initial_cached_models=None,
+        available_models=[
+            ModelInfo(
+                model_id="qwen2.5-coder:14b",
+                description="OpenAI 互換モデル",
+                is_dynamic=False,
+            )
+        ],
+    )
+    ctrl2 = GemioController(
+        AppConfig(
+            project_path=tmp_path,
+            provider="openai",
+            initial_model="qwen2.5-coder:14b",
+        ),
+        client_factory=fake_openai_factory,
+    )
+    cached_list = ctrl2.get_cached_models()
+    assert [m.model_id for m in cached_list] == ["qwen2.5-coder:14b"]

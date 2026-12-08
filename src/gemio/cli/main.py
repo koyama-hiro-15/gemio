@@ -24,10 +24,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="対象とするプロジェクトディレクトリのパス（省略時はカレントディレクトリ）",
     )
     parser.add_argument(
+        "--provider",
+        choices=["gemini", "openai"],
+        default=None,
+        help="使用するLLMプロバイダ（省略時は gemini。--base-url 指定時は自動で openai）",
+    )
+    parser.add_argument(
+        "--base-url",
+        default=None,
+        help="OpenAI 互換 API のベース URL（例: http://localhost:11434/v1）",
+    )
+    parser.add_argument(
         "--model",
         "-m",
-        default=DEFAULT_AI_MODEL_NAME,
-        help=f"使用するAIモデル名またはエイリアス（デフォルト: {DEFAULT_AI_MODEL_NAME}）",
+        default=None,
+        help=f"使用するAIモデル名またはエイリアス（gemini 既定: {DEFAULT_AI_MODEL_NAME} / openai 時は必須）",
     )
     parser.add_argument(
         "--dev",
@@ -106,7 +117,10 @@ def run_cli(argv: list[str] | None = None) -> int:
         return 1
     except ValueError as val_err:
         msg = str(val_err)
-        if "key" in msg.lower() or "api" in msg.lower():
+        is_openai = args.provider == "openai" or (
+            args.provider is None and bool(getattr(args, "base_url", None))
+        )
+        if not is_openai and ("key" in msg.lower() or "api" in msg.lower()):
             print(
                 "エラー: Gemini APIキーが設定されていません。\n"
                 "ホストOSの環境変数 `GEMINI_API_KEY` にAPIキーを設定してから起動してください。\n"

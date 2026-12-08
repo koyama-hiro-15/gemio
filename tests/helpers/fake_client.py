@@ -56,6 +56,7 @@ class FakeLLMClient(LLMClient):
         api_key: str | None = None,
         token_tracker: TokenUsageTracker | None = None,
         *,
+        provider: str = "gemini",
         responses: Sequence[ResponseScriptItem] | None = None,
         available_models: Sequence[ModelInfo] | None = None,
         initial_cached_models: Sequence[ModelInfo] | None = None,
@@ -65,7 +66,8 @@ class FakeLLMClient(LLMClient):
         raise_on_empty_queue: bool = False,
     ) -> None:
         self.init_api_key = api_key
-        self.model_name = resolve_model_name(model_name)
+        self._provider = provider
+        self.model_name = resolve_model_name(model_name, provider=provider)
         self.token_tracker = token_tracker or TokenUsageTracker()
 
         self._responses: deque[ResponseScriptItem] = deque(responses or [])
@@ -96,10 +98,10 @@ class FakeLLMClient(LLMClient):
 
     @property
     def provider_name(self) -> str:
-        return "fake"
+        return "fake" if self._provider == "gemini" else self._provider
 
     def set_model(self, model_name: str) -> None:
-        self.model_name = resolve_model_name(model_name)
+        self.model_name = resolve_model_name(model_name, provider=self._provider)
 
     def queue_response(self, *items: ResponseScriptItem) -> None:
         """応答スクリプト（LLMResponse / 例外 / コールバック）を末尾に追加します。"""
