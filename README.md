@@ -81,6 +81,7 @@ Gemioは、「**日常作業は安全性重視の基本モード**」「**コー
 * **APIキー / LLM接続先**:
   * **Gemini（既定）**: Google AI Studio 等で取得した Gemini API キー（環境変数 `GEMINI_API_KEY`）
   * **OpenAI / OpenAI 互換サーバー（`--provider openai` / `--base-url`）**: 環境変数 `OPENAI_API_KEY`（ローカル互換サーバー利用時は未設定でも起動可）および `--model` 指定
+  * **複数接続先・複数アカウントの切り替え**: `--key-name <NAME>`（環境変数 `GEMIO_API_KEY_<大文字NAME>` を参照）または `~/.gemio/profiles.toml` ＋ `-p` / `--profile <NAME>` を利用できます（詳細は [3.5 複数接続先・複数アカウントの切り替え](#35-複数接続先複数アカウントの切り替え) を参照）
 * **Docker**: Docker Desktop または Docker Engine（※ `--dev` 開発者モードを使用する場合のみ）
 
 ### 3.2 インストール
@@ -136,6 +137,14 @@ python -m gemio --provider openai -m gpt-4o
 # ローカルの OpenAI 互換サーバー（Ollama / LM Studio / vLLM 等）へ接続
 # ※ --base-url 指定時は --provider openai が自動選択され、OPENAI_API_KEY 未設定でも動作します
 python -m gemio --base-url http://localhost:11434/v1 -m qwen2.5-coder:14b
+
+# 接続先ごとの API キーを環境変数で切り替える（--key-name ➔ GEMIO_API_KEY_<大文字NAME>）
+export GEMIO_API_KEY_OPENROUTER="sk-or-..."
+python -m gemio --base-url https://openrouter.ai/api/v1 --key-name openrouter -m anthropic/claude-3.7-sonnet
+
+# プロファイル（~/.gemio/profiles.toml）で接続先をワンコマンド切替
+python -m gemio -p openrouter
+python -m gemio --list-profiles
 ```
 
 #### パターン2：開発者モードで起動する（Dockerサンドボックス連携）
@@ -154,6 +163,64 @@ python -m gemio . --dev --edit
 # 作業終了時のコンテナ停止
 docker compose down
 ```
+
+### 3.5 複数接続先・複数アカウントの切り替え
+接続先やアカウントごとに API キーを使い分けたい場合は、**①ライトユーザー向けの `--key-name`** と **②ヘビーユーザー向けの接続先プロファイル（`~/.gemio/profiles.toml`）** の 2 通りから選べます。いずれも **平文 API キーを CLI 引数や設定ファイルへ書かず**、環境変数からのみ参照する安全設計です。
+
+#### ① クイック切替：`--key-name <NAME>`（設定ファイル不要）
+`--key-name` に識別子を渡すと、Gemio は **`GEMIO_API_KEY_<大文字NAME>`** という固定プレフィックスの環境変数を参照します（Gemini / OpenAI 互換の全プロバイダ共通）。
+
+```bash
+# macOS / Linux / WSL2 (bash / zsh)
+export GEMIO_API_KEY_OPENROUTER="sk-or-..."
+export GEMIO_API_KEY_GEMINI_WORK="AIza..."
+
+# Windows (PowerShell)
+$env:GEMIO_API_KEY_OPENROUTER="sk-or-..."
+$env:GEMIO_API_KEY_GEMINI_WORK="AIza..."
+
+# 利用例（識別子は大文字小文字を問いません: openrouter ➔ GEMIO_API_KEY_OPENROUTER）
+python -m gemio --base-url https://openrouter.ai/api/v1 --key-name openrouter -m anthropic/claude-3.7-sonnet
+python -m gemio --key-name gemini_work
+```
+
+* 識別子の許容形式は **先頭英数字・英数字と `_` のみ・最大 32 文字**です（ハイフン等は不可）。
+* 指定した環境変数が未設定・空の場合は **即座にエラー終了（Fail-Fast）** し、`OPENAI_API_KEY` / `GEMINI_API_KEY` 等の既定環境変数へは**一切フォールバックしません**（別サーバーへのキー誤送信を防ぐため）。
+
+#### ② プロファイル管理：`~/.gemio/profiles.toml` ＋ `-p` / `--profile <NAME>`
+接続先（`provider` / `base_url` / `model` / `key_name`）をまとめて登録しておくと、`-p <NAME>` だけで起動できます。設定ファイルは **ユーザーホーム配下の `~/.gemio/profiles.toml` 専用**です（プロジェクト配下の `.gemio/` は読みません）。
+
+```toml
+# ~/.gemio/profiles.toml
+default_profile = "openrouter"          # 引数なし起動時に適用する既定プロファイル
+
+[profiles.openrouter]
+provider = "openai"
+base_url = "https://openrouter.ai/api/v1"
+model = "anthropic/claude-3.7-sonnet"
+key_name = "openrouter"                 # -> 環境変数 GEMIO_API_KEY_OPENROUTER を参照
+description = "OpenRouter 経由 Claude"
+
+[profiles.local-ollama]
+provider = "openai"
+base_url = "http://localhost:11434/v1"
+model = "qwen2.5-coder:14b"
+description = "ローカル Ollama"
+```
+
+```bash
+python -m gemio -p openrouter          # プロファイルで起動
+python -m gemio --profile local-ollama # 長い形式でも同じ
+python -m gemio -p openrouter -m openai/gpt-4.1  # モデルだけ一時上書き
+python -m gemio                        # default_profile が適用される
+python -m gemio --list-profiles        # 一覧とキー設定有無（値は非表示）を確認
+```
+
+* **平文の `api_key` は記載できません**（`api_key` / `token` / `secret` 等のキーは明示的に拒否されます）。必ず `key_name` で環境変数を参照してください。
+* `--provider` または `--base-url` を明示指定した場合は、`default_profile` は自動適用されません（明示指定を優先）。
+* `--list-profiles` は TUI を起動せず、非 TTY 環境（CI やパイプ実行）でも一覧を表示できます。
+
+👉 詳しい設定例・`WelcomeBanner` の `Profile` / `KeyEnv` 表示仕様・トラブルシューティングは **[`manuals/01_USER_MANUAL.md`](./manuals/01_USER_MANUAL.md)** を参照してください。
 
 ---
 
@@ -214,7 +281,7 @@ docker compose down
 
 ### 内部設計書・アーキテクチャ資料（[`docs/`](./docs/)）
 * 🗂️ **[`docs/README.md`](./docs/README.md)**: 設計書・技術ドキュメント一覧インデックス（ステータス・レイヤー別逆引き）
-* **[`docs/design/`](./docs/design/)**: 各機能・リファクタリングの設計書（`001_`〜`023_` 連番管理）
+* **[`docs/design/`](./docs/design/)**: 各機能・リファクタリングの設計書（`001_`〜`024_` 連番管理）
 * **[`docs/tech_docs/`](./docs/tech_docs/)**: 技術調査資料・セキュリティ責任分界点マトリクス
 * **[`docs/PROJECT_SUMMARY.md`](./docs/PROJECT_SUMMARY.md)**: プロジェクト改修作業の要約・開発履歴サマリー
 

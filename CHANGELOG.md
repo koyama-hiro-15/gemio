@@ -10,6 +10,30 @@
 
 ## [Unreleased]
 
+OpenAI 互換サーバーや複数アカウント環境の切り替えを安全かつ簡単にするため、**プレフィックス固定キー識別子（`--key-name`）** と **接続先プロファイル設定（`~/.gemio/profiles.toml`）** を導入しました（`#024`）。
+
+### Added（追加）
+- **プレフィックス固定キー識別子 (`--key-name` / `key_name`) (`#024`)**:
+  - CLI オプション `--key-name <NAME>` を追加しました。環境変数 **`GEMIO_API_KEY_<大文字NAME>`** を参照し、Gemini / OpenAI 互換の全プロバイダで共通利用できます（例: `--key-name openrouter` ➔ `GEMIO_API_KEY_OPENROUTER`）。
+  - 許容形式は先頭英数字・英数字と `_` のみ・最大 32 文字（`^[A-Za-z0-9][A-Za-z0-9_]{0,31}$`）に限定し、`GEMIO_API_KEY_` プレフィックスの重複指定や生キー誤入力は分かりやすくエラー案内します（エラーメッセージに入力生値は含めません）。
+  - 指定した環境変数が未設定・空の場合は **Fail-Fast**（`AppStartupError`）とし、`OPENAI_API_KEY` / `GEMINI_API_KEY` / ダミーキーへは一切フォールバックしません。
+- **接続先プロファイル設定 (`~/.gemio/profiles.toml`) (`#024`)**:
+  - ユーザーホーム配下専用の `~/.gemio/profiles.toml`（標準 `tomllib` のみで解析）に対応し、`-p` / `--profile <NAME>` で接続先をワンコマンド切替できます。
+  - `default_profile` による既定プロファイル自動適用（`--provider` / `--base-url` 明示時は非適用）、CLI 引数（`--provider` / `--base-url` / `-m` / `--key-name`）による一時上書き、および 4 層マージ（CLI 明示 > プロファイル > 環境変数 > 組み込み既定値）を実装しました。
+  - `--list-profiles` を追加し、登録プロファイル一覧・`default_profile` 印・参照先環境変数の設定有無（値は非表示）を **非 TTY 環境でも** 表示できます。
+  - `WelcomeBanner` に `Profile` / `KeyEnv` 行を追加しました（環境変数の値は一切表示しません）。
+
+### Security（セキュリティ）
+- **プロファイル設定ファイルの厳格な安全性検証 (`#024`)**:
+  - 平文の認証情報キー（`api_key`, `apikey`, `api_token`, `token`, `secret`, `password`, `authorization`）の記載を明示拒否し、`key_name` ＋ 環境変数 `GEMIO_API_KEY_<NAME>` の利用を案内します。
+  - シンボリックリンク、通常ファイル以外、1 MiB 超のサイズ、UTF-8 以外、未知キー（タイポ）を拒否します。
+  - プロジェクト配下（`<project>/.gemio/profiles.toml`）は意図的に非対応とし、悪意あるリポジトリによる接続先リダイレクトを構造的に遮断します。
+- **`base_url` の安全性検証 (`#024`)**:
+  - スキームは `http` / `https` のみ許可し、`userinfo`（`user:pass@`）・クエリ文字列（`?...`）・フラグメント（`#...`）を含む URL を拒否します（エラーメッセージに URL 生値は含めません）。
+  - 非ループバック先への平文 HTTP（`http://`）接続かつ実 API キー使用時は、起動時に警告を表示します（ブロックはせず注意喚起）。
+- **開発者モード（`--dev`）の自動サニタイズ拡張 (`#024`)**:
+  - `SCRUBBED_ENV_PREFIXES = ("GEMIO_API_KEY_",)` を追加し、`--key-name` / プロファイル用の全カスタム API キー環境変数を、`docker exec` 子プロセスからの自動除去およびコンテナ内機密環境変数検出（`/sandbox` の赤枠警告）の対象に追加しました。
+
 ---
 
 ## [0.5.0] - 2026-12-09

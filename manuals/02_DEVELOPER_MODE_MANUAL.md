@@ -1,7 +1,7 @@
 # 🛠️ Gemio 開発者モード（Developer Mode）詳細マニュアル
 
 **作成日:** 2026年11月02日  
-**最終更新日:** 2026年12月07日  
+**最終更新日:** 2026年12月11日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 開発者モード (`src/gemio/project/developer.py`, `src/gemio/project/base.py`, `src/gemio/project/prompts.py`, `src/gemio/app/`, `src/gemio/tui/`)  
 
@@ -225,6 +225,10 @@ VS CodeのDev Containerを使用する場合は、プロジェクト直下に `.
   `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AZURE_CLIENT_SECRET`, `GITHUB_TOKEN`, `GH_TOKEN`, `GITLAB_TOKEN`, `NPM_TOKEN`, `NODE_AUTH_TOKEN`, `PYPI_TOKEN`, `CARGO_REGISTRY_TOKEN`, `GEM_HOST_API_KEY`, `COMPOSER_AUTH`
 * **サフィックス（末尾一致）で自動除去される変数**:
   `*_API_KEY`, `*_SECRET`, `*_SECRET_KEY`, `*_TOKEN`, `*_PASSWORD`, `*_PRIVATE_KEY`
+* **プレフィックス（前方一致）で自動除去される変数 (`SCRUBBED_ENV_PREFIXES`)**:
+  **`GEMIO_API_KEY_*`**（`SCRUBBED_ENV_PREFIXES = ("GEMIO_API_KEY_",)`）
+  * `--key-name <NAME>` および `~/.gemio/profiles.toml` の `key_name` で参照する **`GEMIO_API_KEY_<NAME>` 形式のカスタム API キー環境変数が、個別の列挙なしで一括して自動サニタイズ対象**となります（例: `GEMIO_API_KEY_OPENROUTER`, `GEMIO_API_KEY_GEMINI_WORK`, `GEMIO_API_KEY_MY_CORP`）。
+  * 同じ前方一致ルールがコンテナ内機密環境変数検出（`_detect_container_sensitive_env_keys()`）にも適用されるため、`/sandbox` 診断パネルで **`🔴 危険`（赤枠）の強い警告** の対象にも自動的に含まれます。
 
 ---
 
@@ -247,6 +251,7 @@ VS CodeのDev Containerを使用する場合は、プロジェクト直下に `.
 開発者モード（`--dev`）の**起動時**、および対話中の **`/sandbox`（または `/status`, `/container`）コマンド実行時**に、コンテナの内部状態とマウント保護状態を自動検査し、一覧パネルで可視化します。
 
 * **コンテナ基本設定の表示**: 接続アーキテクチャ、実行ユーザー（`uid`/`gid`、root実行警告の有無）、ネットワーク隔離状態（`none` / `bridge` 等）、**コンテナ環境変数内の機密キー検出有無（値は読み取らずキー名のみ表示：🟢 機密キー検出なし / 🔴 機密キー検出あり）**、RootFS（`--read-only`）・メモリ・CPU・PID上限。
+  * 検出対象には前方一致ルール **`GEMIO_API_KEY_*`**（`SCRUBBED_ENV_PREFIXES`）が含まれるため、`--key-name` / プロファイル用のカスタム API キー環境変数がコンテナ内に設定されている場合も、キー名のみが `🔴 危険` 警告として表示されます（値は読み取りません）。
 * **ワークスペース内ファイル・フォルダの `ls -la` ＆ マウント診断（カテゴリ順ソート＆行色分け表示）**:
   * **🟢 安全（緑）**: `.env` 等の機密ファイルが `/dev/null`（キャラクタデバイス `1:3`）でマスクされている場合や、`.git/`・`.gemio/` 等が `ro`（読み取り専用）またはコンテナ専用ボリュームで隔離されている場合。
   * **🔴 危険・警告（赤）**: `.env`, `.envrc`, 秘密鍵（`.ssh/`, `*.pem`, `*.key`, `id_rsa*` 等）、クラウド・パッケージ認証情報（`.aws/`, `.gcloud/`, `.npmrc`, `master.key`, `*.tfstate*`, `*.tfvars` 等）がマスクされずコンテナ内から平文で読み取れる場合。
@@ -345,3 +350,4 @@ python -m gemio ./external-repo --dev --container sandbox
 | 2026-11-24 | AI Agent | 運用中 | Web検索支援機能の全面廃止（`#018`）に伴い、レシピ3を `/materials` 手動資料登録とオフライン検証の連携手順へ更新。 |
 | 2026-11-25 | AI Agent | 運用中 | Tools ガバナンス基盤強化（`#019`）に伴い、`host_docker` + `--network none` 環境でのホスト側拡張ツール実行および拡張ツール用シークレットのオンデマンドマスク入力保護を追記。 |
 | 2026-12-07 | AI Agent | 運用中 | `#022`（`in_container` モード廃止）に伴い、起動アーキテクチャをホストOS起動・Dockerコンテナ委譲へ一本化し、セーフティゲートおよびトラブルシューティングを同期。 |
+| 2026-12-11 | AI Agent | 運用中 | `#024`（`--key-name` ＆ 接続先プロファイル設定）に伴い、Gate 2 の環境変数スクラブへ前方一致ルール `GEMIO_API_KEY_*`（`SCRUBBED_ENV_PREFIXES = ("GEMIO_API_KEY_",)`）を追記し、コンテナ内機密環境変数検出（`/sandbox` 赤枠警告）にも同ルールが自動適用される旨を反映。 |

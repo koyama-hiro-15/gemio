@@ -1,7 +1,7 @@
 # 📘 Gemio ユーザーズマニュアル
 
 **作成日:** 2026年11月02日  
-**最終更新日:** 2026年12月09日  
+**最終更新日:** 2026年12月11日  
 **ステータス:** 運用中  
 **対象システム:** Gemio パッケージ & TUI (`src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/core/`, `src/gemio/project/`)  
 
@@ -35,6 +35,8 @@
    - [6.9 拡張ツールセットの管理 (`/tools`)](#69-拡張ツールセットの管理-tools)
    - [6.10 セッションの終了 (`/exit`)](#610-セッションの終了-exit)
 7. [コマンドライン起動オプション一覧](#7-コマンドライン起動オプション一覧)
+   - [7.1 起動オプション一覧](#71-起動オプション一覧)
+   - [7.2 複数接続先・複数アカウントの切り替え](#72-複数接続先複数アカウントの切り替え)
 8. [プロジェクトごとの拡張（Skills & カスタムツール）](#8-プロジェクトごとの拡張skills--カスタムツール)
 9. [トラブルシューティング・よくある質問（FAQ）](#9-トラブルシューティングよくある質問faq)
 10. [更新履歴](#10-更新履歴)
@@ -72,6 +74,8 @@
    * **OpenAI / OpenAI 互換サーバー（`--provider openai` / `--base-url`）**: 公式 OpenAI API 等を利用する場合は環境変数 `OPENAI_API_KEY`（および任意で `OPENAI_BASE_URL`）を設定してください。Ollama / LM Studio / vLLM 等のローカル互換サーバーを使用する場合は、`OPENAI_API_KEY` が未設定のままでも起動可能です（OpenAI 互換モードでは `--model` 指定が必須です）。
 
    ※セキュリティ保護のため、DockerコンテナやDev Containerの内部には環境変数としてAPIキーを設定しないことを推奨します（設定されている場合は、起動時や `/sandbox` 診断パネルで `🔴 危険` の強い警告が表示されます）。
+
+   ※複数の接続先・アカウントを使い分ける場合は、`--key-name <NAME>`（環境変数 `GEMIO_API_KEY_<大文字NAME>` を参照）または `~/.gemio/profiles.toml` ＋ `-p` / `--profile <NAME>` が利用できます。詳しくは [7.2 複数接続先・複数アカウントの切り替え](#72-複数接続先複数アカウントの切り替え) を参照してください。
 
    **Windows (PowerShell の場合):**
    ```powershell
@@ -322,6 +326,8 @@ CLIを終了・再起動することなく、現在の動作モード・承認�
 
 ## 7. コマンドライン起動オプション一覧
 
+### 7.1 起動オプション一覧
+
 ```bash
 python -m gemio [project_dir] [オプション]
 # または: gemio [project_dir] [オプション]
@@ -333,11 +339,94 @@ python -m gemio [project_dir] [オプション]
 | **`--provider <名前>`** | なし | `gemini` (`--base-url` 指定時は `openai`) | 使用するLLMプロバイダ（`gemini` / `openai`）を指定します。 |
 | **`--base-url <URL>`** | なし | なし (`OPENAI_BASE_URL` 参照) | OpenAI 互換 API のベース URL を指定します（単独指定時は自動で `openai` 扱い）。 |
 | **`--model <名前>`** | **`-m`** | `gemini`: `gemini-4-neon` / `openai`: 必須 | 起動時に使用するAIモデル名を指定します（`openai` 時は指定必須・エイリアス非適用）。 |
+| **`--key-name <NAME>`** | なし | なし | API キー参照用の識別子。環境変数 **`GEMIO_API_KEY_<大文字NAME>`** を参照します（全プロバイダ共通・未設定時は Fail-Fast）。 |
+| **`--profile <NAME>`** | **`-p`** | なし | `~/.gemio/profiles.toml` に定義した接続先プロファイルを読み込んで起動します。 |
+| **`--list-profiles`** | なし | 無効 | `~/.gemio/profiles.toml` の登録プロファイル一覧とキー設定有無（値は非表示）を表示して終了します（非 TTY でも実行可）。 |
 | **`--dev`** | なし | 無効 (基本モード) | **開発者モード**を有効化し、Dockerサンドボックス内でのシェルコマンド実行を許可します。 |
 | **`--container <名前>`** | なし | 自動検出 | ホストOSから `--dev` で起動する際、接続先のDockerコンテナ名またはIDを明示指定します。 |
 | **`--edit`** | なし | 無効 (通常承認) | **エディットモード（ファイル作成・編集は自動承認、削除とコマンド実行は都度確認）**で起動します。 |
 | **`--trust`** (互換: `--auto`) | なし | 無効 (通常承認) | 信頼済みプロジェクト向けの**トラストモード（自動承認）**で起動します。 |
 | **`--dynamic-tools`** | なし | 無効 (全ツール有効) | **`[Experimental]`** 必要なツールセットのみをAIがオンデマンドで要求・有効化する動的ツールセット機能を有効化します。 |
+
+---
+
+### 7.2 複数接続先・複数アカウントの切り替え
+OpenAI 互換サーバーや複数のアカウント（個人用・業務用等）を使い分ける場合、`OPENAI_API_KEY` / `GEMINI_API_KEY` を毎回書き換える代わりに、次の 2 通りの方法が利用できます。いずれも **API キーの生値を CLI 引数や設定ファイルへ書かず、環境変数からのみ参照**する安全設計です。
+
+#### ① クイック切替：`--key-name <NAME>`（設定ファイル不要）
+`--key-name` に識別子を渡すと、Gemio は **`GEMIO_API_KEY_<大文字NAME>`** という固定プレフィックスの環境変数を参照します（Gemini / OpenAI 互換の全プロバイダ共通）。
+
+**macOS / Linux / WSL2 (bash / zsh):**
+```bash
+export GEMIO_API_KEY_OPENROUTER="sk-or-..."
+export GEMIO_API_KEY_GEMINI_WORK="AIza..."
+```
+
+**Windows (PowerShell):**
+```powershell
+$env:GEMIO_API_KEY_OPENROUTER="sk-or-..."
+$env:GEMIO_API_KEY_GEMINI_WORK="AIza..."
+```
+
+```bash
+# 識別子は大文字小文字を問いません（openrouter ➔ GEMIO_API_KEY_OPENROUTER）
+python -m gemio --base-url https://openrouter.ai/api/v1 --key-name openrouter -m anthropic/claude-3.7-sonnet
+python -m gemio --key-name gemini_work
+```
+
+* **許容文字・長さ**: 先頭は英数字、以降は英数字とアンダースコア `_` のみ、最大 32 文字です（ハイフン `-` や記号は使用できません）。
+* **安全仕様（フォールバック禁止）**: 指定した環境変数が未設定・空の場合は **即座にエラー終了（Fail-Fast）** し、`OPENAI_API_KEY` / `GEMINI_API_KEY` / ダミーキーへは**一切フォールバックしません**。別サーバーへ公式 API キーを誤送信する事故を構造的に防ぎます。
+* **非エコーバック**: 識別子の形式が不正な場合のエラーメッセージには、入力された生文字列を表示しません（生キーの誤入力対策）。
+* `--key-name` を単独指定しても、暗黙に `openai` プロバイダへ切り替わることはありません（`--provider` / `--base-url` を併せて指定してください）。
+
+#### ② プロファイル管理：`~/.gemio/profiles.toml` ＋ `-p` / `--profile <NAME>`
+接続先（`provider` / `base_url` / `model` / `key_name`）をまとめて登録しておくと、`-p <NAME>` だけで起動できます。
+
+* **配置場所**: **ユーザーホーム配下の `~/.gemio/profiles.toml` 専用**です。
+  * プロジェクト配下（`<project>/.gemio/profiles.toml`）は**意図的に非対応**です。悪意あるリポジトリを開いた際に `base_url` を攻撃者サーバーへ書き換えられ、API キーやソースコードを窃取される脅威を構造的に遮断するためです。
+* **TOML 記載例**:
+  ```toml
+  # ~/.gemio/profiles.toml
+  default_profile = "openrouter"          # 任意: 引数なし起動時に適用する既定プロファイル
+
+  [profiles.openrouter]
+  provider = "openai"                     # 任意: "gemini" | "openai"（省略時: base_url あり -> openai / なし -> gemini）
+  base_url = "https://openrouter.ai/api/v1"
+  model = "anthropic/claude-3.7-sonnet"   # 任意: openai で CLI -m も未指定なら必須
+  key_name = "openrouter"                 # 任意: 環境変数 GEMIO_API_KEY_OPENROUTER を参照
+  description = "OpenRouter 経由 Claude" # 任意: --list-profiles 表示用の短い説明
+
+  [profiles.local-ollama]
+  provider = "openai"
+  base_url = "http://localhost:11434/v1"
+  model = "qwen2.5-coder:14b"
+  description = "ローカル Ollama"
+
+  [profiles.gemini-work]
+  provider = "gemini"
+  model = "default"
+  key_name = "gemini_work"                # -> 環境変数 GEMIO_API_KEY_GEMINI_WORK を参照
+  description = "業務用 Gemini"
+  ```
+* **平文 `api_key` の記載は禁止**: `api_key` / `apikey` / `api_token` / `token` / `secret` / `password` / `authorization` 等のキーが含まれている場合は明示的に拒否され、`key_name` ＋ 環境変数 `GEMIO_API_KEY_<NAME>` の利用が案内されます。未知のキー（タイポ）やシンボリックリンク、1 MiB 超のファイルも拒否されます。
+* **CLI 引数による一時上書き**: プロファイルの値を基準に、`--provider` / `--base-url` / `-m` / `--key-name` を明示指定すると、その項目だけが上書きされます（優先順位: **CLI 明示引数 > 適用プロファイル > 環境変数フォールバック > 組み込み既定値**）。
+* **`default_profile` の適用条件**: `-p` / `--profile` も `--provider` / `--base-url` も指定せずに起動した場合のみ適用されます。`--provider` または `--base-url` を明示指定した場合は、意図しないプロファイル混入を防ぐため `default_profile` は適用されません。
+* **`--list-profiles` による確認**: 登録プロファイル名（`default_profile` には `(default)` 印）、`provider`、`model`、`base_url`、参照先環境変数名と設定有無（`設定済` / `未設定`）、`description` を表示して終了します。**環境変数の値は絶対に表示されません**。TUI を起動しないため、非 TTY 環境（CI・パイプ実行）でも利用できます。
+  ```bash
+  python -m gemio --list-profiles
+  ```
+
+#### ③ `WelcomeBanner` の表示
+起動時のウェルカムバナーには、指定・適用されている場合のみ以下の行が追加されます（**環境変数の「値」は一切表示されません**）。
+
+```text
+  Profile : openrouter
+  Model   : anthropic/claude-3.7-sonnet (openai)
+  BaseURL : https://openrouter.ai/api/v1
+  KeyEnv  : GEMIO_API_KEY_OPENROUTER
+```
+
+* `Profile` は適用プロファイル名、`KeyEnv` は参照先の環境変数名のみを表示します。未指定の項目は行ごと省略されます。
 
 ---
 
@@ -398,3 +487,4 @@ python -m gemio [project_dir] [オプション]
 | 2026-11-30 | AI Agent | 運用中 | Markdown リンククリック時の操作モーダル（コピー・ブラウザ起動・ローカルファイルプレビュー・外部アプリ/エディタ起動）および画面復旧コマンド/ショートカット（`Ctrl+L` / `F8` / `/redraw`）を追記。 |
 | 2026-11-30 | AI Agent | 運用中 | `/compact` 実行時にタイムライン境界へ初期折りたたみ式の `Context Summary` カードを挿入する仕様を 6.8 節に追記。 |
 | 2026-12-09 | AI Agent | 運用中 | `#023`（OpenAI 互換クライアント MVP / `v0.5.0`）に伴い、`--provider` / `--base-url` / `--model` オプション、`OPENAI_API_KEY` 省略可、および `/model` の OpenAI 直接入力仕様を追記。 |
+| 2026-12-11 | AI Agent | 運用中 | `#024`（`--key-name` ＆ 接続先プロファイル設定）に伴い、起動オプション一覧へ `--key-name` / `-p`（`--profile`）/ `--list-profiles` を追加し、7.2 節「複数接続先・複数アカウントの切り替え」（`GEMIO_API_KEY_<NAME>` の設定方法・許容文字・Fail-Fast 仕様、`~/.gemio/profiles.toml` の配置場所と TOML 例・平文キー禁止・4 層マージ・`default_profile` 適用条件・`--list-profiles`、`WelcomeBanner` の `Profile` / `KeyEnv` 表示）を追記。 |

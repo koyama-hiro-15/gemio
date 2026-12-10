@@ -1,7 +1,7 @@
 # 🗂️ Gemio 設計書・技術ドキュメント一覧（インデックス）
 
 **作成日:** 2026年11月17日  
-**最終更新日:** 2026年12月10日  
+**最終更新日:** 2026年12月11日  
 **ステータス:** 運用中  
 **対象範囲:** `docs/` 配下の設計書（`design/`）、技術調査資料（`tech_docs/`）、運用ルール、および開発履歴サマリー  
 
@@ -25,9 +25,9 @@
 
 ## 🎯 レイヤー別クイック逆引き（現行コード直結の主要設計書）
 
-* **Core層（通信・`LLMClient`境界・モデルカタログ・コンテキスト・`ChatAgent`・入力診断・Skills・Tools）**: 👉 **[`#013`](./design/013_core_package_refactoring.md)**, **[`#015`](./design/015_dynamic_model_catalog_and_thinking.md)**, **[`#018`](./design/018_remove_web_search_features.md)**, **[`#021`](./design/021_genai_dependency_isolation/README.md)**, **[`#023`](./design/023_openai_compat_mvp/README.md)**（背景経緯: `#001`, `#002`, `#003`, `#011`, `#016`, `#017`）
-* **Project層（ファイル探索・3段階承認・Dockerサンドボックス・`ask_user`）**: 👉 **[`#005`](./design/005_sandbox_and_developer_mode.md)**, **[`#007`](./design/007_ask_user_tool.md)**, **[`#008`](./design/008_project_exploration_tools.md)**, **[`#009`](./design/009_edit_mode.md)**, **[`#022`](./design/022_remove_in_container_mode.md)**
-* **App / TUI / CLI層（`GemioController`・Textual `GemioApp`・モーダル・操作体系）**: 👉 **[`#014`](./design/014_textual_tui_architecture.md)**, **[`#015`](./design/015_dynamic_model_catalog_and_thinking.md)**, **[`#018`](./design/018_remove_web_search_features.md)**, **[`#022`](./design/022_remove_in_container_mode.md)**, **[`#023`](./design/023_openai_compat_mvp/README.md)**（背景経緯: `#004`, `#006`, `#011`, `#012`, `#016`, `#017`）
+* **Core層（通信・`LLMClient`境界・モデルカタログ・コンテキスト・`ChatAgent`・入力診断・Skills・Tools）**: 👉 **[`#013`](./design/013_core_package_refactoring.md)**, **[`#015`](./design/015_dynamic_model_catalog_and_thinking.md)**, **[`#018`](./design/018_remove_web_search_features.md)**, **[`#021`](./design/021_genai_dependency_isolation/README.md)**, **[`#023`](./design/023_openai_compat_mvp/README.md)**, **[`#024`](./design/024_key_name_and_profiles.md)**（背景経緯: `#001`, `#002`, `#003`, `#011`, `#016`, `#017`）
+* **Project層（ファイル探索・3段階承認・Dockerサンドボックス・`ask_user`）**: 👉 **[`#005`](./design/005_sandbox_and_developer_mode.md)**, **[`#007`](./design/007_ask_user_tool.md)**, **[`#008`](./design/008_project_exploration_tools.md)**, **[`#009`](./design/009_edit_mode.md)**, **[`#022`](./design/022_remove_in_container_mode.md)**, **[`#024`](./design/024_key_name_and_profiles.md)**
+* **App / TUI / CLI層（`GemioController`・Textual `GemioApp`・モーダル・操作体系）**: 👉 **[`#014`](./design/014_textual_tui_architecture.md)**, **[`#015`](./design/015_dynamic_model_catalog_and_thinking.md)**, **[`#018`](./design/018_remove_web_search_features.md)**, **[`#022`](./design/022_remove_in_container_mode.md)**, **[`#023`](./design/023_openai_compat_mvp/README.md)**, **[`#024`](./design/024_key_name_and_profiles.md)**（背景経緯: `#004`, `#006`, `#011`, `#012`, `#016`, `#017`）
 
 ---
 
@@ -60,7 +60,7 @@
 | **#021** | **[021_genai_dependency_isolation/](./design/021_genai_dependency_isolation/README.md)**<br>google-genai 依存の局所化およびテスト非依存化リファクタリング | 2026-12-01 | Core / App / Tests | ✅ **実装完了（現行）** | 将来の OpenAI 互換実装（`#023`）の前段階として、中立型 `llm_types`・`LLMClient` 契約を導入し、`google.genai` 依存を `core/client.py` へ局所化、`FakeLLMClient` による全テスト非依存化（境界テスト除く）および AST 境界ガード固定を完了（Stage 0〜5 完了・`v0.4.1`）。 |
 | **#022** | **[022_remove_in_container_mode.md](./design/022_remove_in_container_mode.md)**<br>`in_container` モード廃止・`host_docker` 一本化 | 2026-12-07 | Project / App / TUI / Tests | ✅ **実装完了（現行）** | 開発者モード（`--dev`）のコンテナ内直接起動（`in_container`）、`_is_running_in_container()`、`execution_mode`、`ApiKeyModal`、遅延初期化を全面撤去し、`docker exec` 委譲方式へ一本化。 |
 | **#023** | **[023_openai_compat_mvp/](./design/023_openai_compat_mvp/README.md)**<br>OpenAI 互換クライアント実装（MVP） | 2026-12-07 | Core / App / CLI / TUI / Tests | ✅ **実装完了（現行）** | `openai` SDK の 1 ファイル局所化（`core/openai_client.py`）、Python 関数 ➔ JSON Schema 変換器、壊れた引数 JSON 再試行、`--provider` / `--base-url` 結線、モデル名解決分離を実装し `v0.5.0` をリリース。 |
-| **#024** | **[024_key_name_and_profiles.md](./design/024_key_name_and_profiles.md)**<br>プレフィックス固定キー識別子（`--key-name`）＆ 接続先プロファイル設定（`--profile`） | 2026-12-10 | Core / Project / App / CLI / TUI | 📝 設計完了（実装準備中） | ライト層向け `--key-name`（`GEMIO_API_KEY_<NAME>` 固定・英数字＋`_` 最大 32 文字）とヘビー層向け `~/.gemio/profiles.toml`（`-p/--profile`・`default_profile`・`--list-profiles`・平文キー記載拒否）、`base_url` 検証、`--dev` 自動サニタイズの統合設計。 |
+| **#024** | **[024_key_name_and_profiles.md](./design/024_key_name_and_profiles.md)**<br>プレフィックス固定キー識別子（`--key-name`）＆ 接続先プロファイル設定（`--profile`） | 2026-12-10 | Core / Project / App / CLI / TUI | ✅ **実装完了（現行）** | ライト層向け `--key-name`（`GEMIO_API_KEY_<NAME>` 固定・英数字＋`_` 最大 32 文字）とヘビー層向け `~/.gemio/profiles.toml`（`-p/--profile`・`default_profile`・`--list-profiles`・平文キー記載拒否）、`base_url` 検証、`--dev` 自動サニタイズの統合設計。 |
 
 ---
 
@@ -115,3 +115,4 @@
 | 2026-12-07 | AI Agent | 運用中 | `#022` 実装完了に伴い、`#022` を `実装完了（現行）` に、`#005` の参照情報に `#022` を追加。 |
 | 2026-12-09 | AI Agent | 運用中 | `#023`（OpenAI 互換クライアント MVP / `v0.5.0`）実装完了に伴い、`#023` を `実装完了（現行）` へ更新。 |
 | 2026-12-10 | AI Agent | 運用中 | `#024`（`024_key_name_and_profiles.md`）を作成・改訂（`--key-name` 固定プレフィックス ＋ `~/.gemio/profiles.toml` 併用方針、ステータス: `設計完了（実装準備中）`）し一覧表を更新。 |
+| 2026-12-11 | AI Agent | 運用中 | `#024`（`--key-name` ＆ 接続先プロファイル設定）の実装完了・ドキュメント同期に伴い、ステータスを `実装完了（現行）` へ更新し、レイヤー別クイック逆引き（Core / Project / App・TUI・CLI）へ `#024` へのリンクを追加。 |

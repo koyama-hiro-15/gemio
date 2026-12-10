@@ -1,8 +1,8 @@
 # #024 プレフィックス固定キー識別子（`--key-name`）＆ 接続先プロファイル設定（`--profile`）設計書
 
 **作成日:** 2026年12月10日  
-**最終更新日:** 2026年12月10日  
-**ステータス:** 設計完了（実装準備中）  
+**最終更新日:** 2026年12月11日  
+**ステータス:** 実装完了（現行）  
 **対象システム:** `src/gemio/core/{llm_client,client,openai_client,__init__}.py`, `src/gemio/app/{profiles,config,controller,state,__init__}.py`, `src/gemio/cli/main.py`, `src/gemio/tui/widgets/welcome.py`, `src/gemio/project/developer.py`, `tests/`  
 
 ### 【要約】
@@ -298,12 +298,12 @@ SCRUBBED_ENV_PREFIXES = (
 
 ## 4. 段階的作業計画（Stage 1 〜 Stage 4）
 
-| Stage | 段階名 | 主な作業内容 | 主な対象ファイル | 完了基準（Exit Criteria） |
-| :---: | :--- | :--- | :--- | :--- |
-| **Stage 1** | **Core 層キー識別子・URL 検証 ＆ 両クライアント拡張** | ・`core/llm_client.py` に `GEMIO_API_KEY_PREFIX`・正規化/解決・URL 検証ヘルパー追加<br>・`GenAIClient` / `OpenAICompatClient` に `key_name` 対応実装<br>・`project/developer.py` に `SCRUBBED_ENV_PREFIXES` 追加<br>・単体・境界テスト追加 | `src/gemio/core/{llm_client,client,openai_client,__init__}.py`<br>`src/gemio/project/developer.py`<br>`tests/test_core_{client_and_models,openai_client}.py`<br>`tests/test_project_developer.py` | ・`api_key > key_name > 既定`、フォールバック禁止、生キー非エコーバック、`base_url` 検証、`GEMIO_API_KEY_*` 自動サニタイズ＆コンテナ検出が全 PASS |
-| **Stage 2** | **プロファイル設定基盤（`app/profiles.py`）実装** | ・`src/gemio/app/profiles.py` 新設（`ConnectionProfile`, `ProfileCatalog`, `load_profile_catalog`, `format_profiles_listing`）<br>・平文キー拒否・未知キー検知・シンボリックリンク拒否・`default_profile` 検証<br>・専用単体テスト `tests/test_app_profiles.py` 新設 | `src/gemio/app/profiles.py` *(新)*<br>`src/gemio/app/__init__.py`<br>`tests/test_app_profiles.py` *(新)* | ・正常読込、不在時ハンドリング、平文 `api_key` 拒否、タイポ検知、一覧出力（値非露出）が全 PASS |
-| **Stage 3** | **App / CLI / TUI 結線 ＆ 統合テスト** | ・`AppConfig` のプロファイル選択・4 層マージ・`default_profile` 制御<br>・`GemioController` / `SessionSnapshot` / `cli/main.py`（`--key-name`, `-p/--profile`, `--list-profiles`） / `WelcomeBanner` 結線<br>・CLI / App / TUI テスト追加（実ホーム非依存） | `src/gemio/app/{config,controller,state}.py`<br>`src/gemio/cli/main.py`<br>`src/gemio/tui/widgets/welcome.py`<br>`tests/test_{cli_main,app_controller_and_commands,tui_app}.py` | ・`--key-name`, `-p/--profile`, `default_profile`, CLI 上書き、矛盾エラー、非 TTY `--list-profiles`, `WelcomeBanner` 表示、AST 境界ガードすべて PASS |
-| **Stage 4** | **ドキュメント同期 ＆ 仕上げ** | ・本設計書ステータスを `実装完了（現行）` へ更新<br>・`README.md`, `manuals/{01,02,07,09}_*.md`, `docs/{README,PROJECT_SUMMARY}.md`, `CHANGELOG.md` の同期更新 | `docs/design/024_key_name_and_profiles.md`<br>`docs/{README,PROJECT_SUMMARY}.md`<br>`README.md`, `CHANGELOG.md`<br>`manuals/{01,02,07,09}_*.md` | ・実装と全ドキュメントの一致確認<br>・全自動テスト 100% PASS |
+| Stage | 段階名 | 主な作業内容 | 主な対象ファイル | 完了基準（Exit Criteria） | 状態 |
+| :---: | :--- | :--- | :--- | :--- | :---: |
+| **Stage 1** | **Core 層キー識別子・URL 検証 ＆ 両クライアント拡張** | ・`core/llm_client.py` に `GEMIO_API_KEY_PREFIX`・正規化/解決・URL 検証ヘルパー追加<br>・`GenAIClient` / `OpenAICompatClient` に `key_name` 対応実装<br>・`project/developer.py` に `SCRUBBED_ENV_PREFIXES` 追加<br>・単体・境界テスト追加 | `src/gemio/core/{llm_client,client,openai_client,__init__}.py`<br>`src/gemio/project/developer.py`<br>`tests/test_core_{client_and_models,openai_client}.py`<br>`tests/test_project_developer.py` | ・`api_key > key_name > 既定`、フォールバック禁止、生キー非エコーバック、`base_url` 検証、`GEMIO_API_KEY_*` 自動サニタイズ＆コンテナ検出が全 PASS | ✅ 完了 |
+| **Stage 2** | **プロファイル設定基盤（`app/profiles.py`）実装** | ・`src/gemio/app/profiles.py` 新設（`ConnectionProfile`, `ProfileCatalog`, `load_profile_catalog`, `format_profiles_listing`）<br>・平文キー拒否・未知キー検知・シンボリックリンク拒否・`default_profile` 検証<br>・専用単体テスト `tests/test_app_profiles.py` 新設 | `src/gemio/app/profiles.py` *(新)*<br>`src/gemio/app/__init__.py`<br>`tests/test_app_profiles.py` *(新)* | ・正常読込、不在時ハンドリング、平文 `api_key` 拒否、タイポ検知、一覧出力（値非露出）が全 PASS | ✅ 完了 |
+| **Stage 3** | **App / CLI / TUI 結線 ＆ 統合テスト** | ・`AppConfig` のプロファイル選択・4 層マージ・`default_profile` 制御<br>・`GemioController` / `SessionSnapshot` / `cli/main.py`（`--key-name`, `-p/--profile`, `--list-profiles`） / `WelcomeBanner` 結線<br>・CLI / App / TUI テスト追加（実ホーム非依存） | `src/gemio/app/{config,controller,state}.py`<br>`src/gemio/cli/main.py`<br>`src/gemio/tui/widgets/welcome.py`<br>`tests/test_{cli_main,app_controller_and_commands,tui_app}.py` | ・`--key-name`, `-p/--profile`, `default_profile`, CLI 上書き、矛盾エラー、非 TTY `--list-profiles`, `WelcomeBanner` 表示、AST 境界ガードすべて PASS | ✅ 完了 |
+| **Stage 4** | **ドキュメント同期 ＆ 仕上げ** | ・本設計書ステータスを `実装完了（現行）` へ更新<br>・`README.md`, `manuals/{01,02,07,09}_*.md`, `docs/{README,PROJECT_SUMMARY}.md`, `CHANGELOG.md` の同期更新 | `docs/design/024_key_name_and_profiles.md`<br>`docs/{README,PROJECT_SUMMARY}.md`<br>`README.md`, `CHANGELOG.md`<br>`manuals/{01,02,07,09}_*.md` | ・実装と全ドキュメントの一致確認<br>・全自動テスト 100% PASS | ✅ 完了 |
 
 ---
 
@@ -337,3 +337,5 @@ SCRUBBED_ENV_PREFIXES = (
 | :--- | :--- | :--- | :--- |
 | 2026-12-10 | AI Agent | 設計完了（実装準備中） | 初版作成（`--api-key-env` 任意環境変数名指定案）。 |
 | 2026-12-10 | AI Agent | 設計完了（実装準備中） | セキュリティ・UX 再評価に基づき、`--key-name`（`GEMIO_API_KEY_<NAME>` 固定・英数字＋`_` 最大 32 文字）と `~/.gemio/profiles.toml`（`-p/--profile`・`default_profile`・`--list-profiles`）の併用設計へ全面改訂し、ファイル名を `024_key_name_and_profiles.md` へ更新。 |
+| 2026-12-11 | AI Agent | 実装完了（現行） | Stage 1〜4 の実装完了（`core/llm_client.py` 中立ヘルパー群、両クライアントの `key_name` 対応、`app/profiles.py`、`AppConfig` 4 層マージ、CLI/TUI 結線、`SCRUBBED_ENV_PREFIXES`）に伴いステータスを `実装完了（現行）` へ更新し、段階的作業計画へ `状態` 列を追加。 |
+| 2026-12-11 | AI Agent | 実装完了（現行） | Stage 4 として `docs/README.md`, `docs/PROJECT_SUMMARY.md`, `README.md`, `CHANGELOG.md`, `manuals/{01,02,07,09}_*.md` のドキュメント同期を完了（全 263 テスト PASS）。 |

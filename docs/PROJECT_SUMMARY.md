@@ -533,3 +533,22 @@
   - **バージョン更新（`v0.4.1` ➔ `v0.5.0`）・検証・ドキュメント同期**:
     - `pyproject.toml`, `src/gemio/__init__.py`, `tests/test_core_tools_and_prompts.py` を `0.5.0` に更新し、AST 境界ガード含む全 164 件の単体・統合・TUI テスト合格を確認。
     - `README.md`, `CHANGELOG.md`, `docs/README.md`, `docs/design/023_openai_compat_mvp/README.md`, `manuals/{01,07,08,09}_*.md` を最新仕様へ同期。
+- **2026年12月11日**: プレフィックス固定キー識別子（`--key-name`）＆ 接続先プロファイル設定（`~/.gemio/profiles.toml` / `-p` / `--profile` / `default_profile` / `--list-profiles`）の実装完了（設計書 `#024`）
+  - **Core 層：中立バリデーション・解決ヘルパー群 (`src/gemio/core/llm_client.py`, `core/__init__.py`)**:
+    - `GEMIO_API_KEY_PREFIX = "GEMIO_API_KEY_"`、`API_KEY_NAME_PATTERN = ^[A-Za-z0-9][A-Za-z0-9_]{0,31}$`（最大 32 文字）、`normalize_api_key_name()`、`key_name_to_env_var()`、`resolve_api_key_by_name()`（未設定時は他環境変数へフォールバックせず `ValueError`）、`validate_base_url()`（スキーム・ホスト・`userinfo`・クエリ・フラグメント検証）、`is_loopback_base_url()` を追加し、`gemio.core` から再エクスポート。
+    - 形式不正・URL 不正時のエラーメッセージには入力生値（生キー・URL）を含めない非エコーバック仕様を徹底。
+  - **両プロバイダクライアントの `key_name` 対応 (`core/client.py`, `core/openai_client.py`)**:
+    - `GenAIClient` / `OpenAICompatClient` に `key_name` 引数を追加し、優先順位を「明示 `api_key` > `key_name`（`GEMIO_API_KEY_<NAME>`、フォールバック禁止） > 既存既定（`OPENAI_API_KEY` / `genai.Client()` 既定）」に統一。`api_key_env` プロパティを追加し、API キー生値はインスタンスに保持しない設計とした。
+    - `OpenAICompatClient` は `base_url`（`OPENAI_BASE_URL` 由来含む）へ `validate_base_url()` を適用。
+  - **接続先プロファイル設定基盤 (`src/gemio/app/profiles.py` 新設, `app/__init__.py`)**:
+    - 標準 `tomllib` のみに依存する `ConnectionProfile` / `ProfileCatalog` / `ProfileConfigError` / `load_profile_catalog()` / `format_profiles_listing()` / `get_default_profiles_path()` を実装。
+    - ユーザーホーム専用配置（プロジェクト配下非対応）、シンボリックリンク拒否、1 MiB サイズ上限、未知キー検知、平文認証情報キー（`api_key` / `token` / `secret` 等）の明示拒否、`default_profile` 存在検証を実装。
+  - **App / CLI / TUI 結線 (`app/config.py`, `app/controller.py`, `app/state.py`, `cli/main.py`, `tui/widgets/welcome.py`)**:
+    - `AppConfig` に `profile_name` / `key_name` / `api_key_env` を追加し、プロファイル選択ロジック（`-p` 明示 > `default_profile`（`--provider` / `--base-url` 明示時は非適用））と 4 層マージ（CLI 明示 > プロファイル > 環境変数 > 既定値）、`key_name` 指定時の Fail-Fast 存在検証を実装。
+    - `GemioController` で `key_name` を両クライアントへ結線し、非ループバック平文 HTTP ＋ 実キー使用時の起動警告を `startup_warnings` へ追加。`SessionSnapshot` に `profile_name` / `key_name` / `api_key_env` を追加。
+    - CLI に `--key-name`, `-p` / `--profile`, `--list-profiles`（TTY チェック前に処理し非 TTY でも実行可）を追加し、`WelcomeBanner` に `Profile` / `KeyEnv` 行（値は非表示）を追加。
+  - **開発者モード連携 (`src/gemio/project/developer.py`)**:
+    - `SCRUBBED_ENV_PREFIXES = ("GEMIO_API_KEY_",)` を追加し、`is_sensitive_env_key()` の前方一致判定により `--key-name` / プロファイル用の全カスタム API キー環境変数を子プロセス除去（`scrub_environment()`）およびコンテナ内機密検出（`/sandbox` 赤枠警告）の対象へ自動適用。
+  - **検証・ドキュメント同期**:
+    - `tests/test_app_profiles.py` を新設し、Core / Project / App / CLI / TUI の各テストを拡充して全 263 テスト PASS（回帰ゼロ）を確認。
+    - `docs/design/024_key_name_and_profiles.md`（ステータス `実装完了（現行）`・Stage 1〜4 完了）、`docs/README.md`, `docs/PROJECT_SUMMARY.md`, `README.md`, `CHANGELOG.md`, `manuals/{01,02,07,09}_*.md` を最新仕様へ同期。

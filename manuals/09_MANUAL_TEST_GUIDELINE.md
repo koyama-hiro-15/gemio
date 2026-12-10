@@ -1,7 +1,7 @@
 # 📝 手動テスト（マニュアルテスト）ガイドライン
 
 **作成日:** 2026年10月28日  
-**最終更新日:** 2026年12月09日  
+**最終更新日:** 2026年12月11日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 全般 (`src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/core/`, `src/gemio/project/`)  
 
@@ -16,6 +16,7 @@
   - 仮想環境が有効化されていること。
   - Gemini 検証時はホストOSの環境変数 `GEMINI_API_KEY` にAPIキーが正しく設定されていること。
   - OpenAI / OpenAI 互換サーバー検証時は公式 API 用に `OPENAI_API_KEY`（ローカル互換サーバーの場合は任意・`--base-url` 指定可）および `--model` を準備すること。
+  - 接続先切替（`#024`）検証時は、ダミー値でよいので `GEMIO_API_KEY_<NAME>` 形式の環境変数（例: `GEMIO_API_KEY_OPENROUTER`）およびテスト用ホームディレクトリ配下の `~/.gemio/profiles.toml` を準備すること（実ホームを汚さないよう、可能なら一時ディレクトリを `HOME` 等で差し替えるか、検証後に削除すること）。
   - （開発者モード `--dev` を検証する場合）Docker Desktop / Engine が起動していること。
 - **テスト用サンドボックスの用意**:
   - 実作業用のプロジェクトや本番環境を汚さないよう、適当な空のディレクトリ（例: `test_sandbox/`）を用意するか、一時的なテスト用プロジェクトを作成してください。
@@ -167,6 +168,23 @@ git worktree prune
 
 ---
 
+### 🟢 テストグループ G: 接続先切替（`--key-name` / `~/.gemio/profiles.toml`）手動チェックリスト（`#024`）
+**目的**: プレフィックス固定キー識別子（`--key-name`）と接続先プロファイル設定（`-p` / `--profile` / `default_profile` / `--list-profiles`）が、Fail-Fast・フォールバック禁止・値非露出の安全仕様どおりに動作するか確認する。
+
+| No. | テスト項目 | 操作手順 | 期待される結果 |
+| :--- | :--- | :--- | :--- |
+| G-1 | **`--key-name` 正常起動と `KeyEnv` 表示** | `GEMIO_API_KEY_OPENROUTER` にダミーキーを設定し、`python -m gemio --base-url http://localhost:11434/v1 --key-name openrouter -m <モデル名>` で起動する。 | 起動に成功し、`WelcomeBanner` に `KeyEnv  : GEMIO_API_KEY_OPENROUTER` が表示されること（**キーの値は表示されない**）。 |
+| G-2 | **`--key-name` 未設定時の Fail-Fast（フォールバック禁止）** | `GEMIO_API_KEY_OPENROUTER` を未設定（または空）にし、`OPENAI_API_KEY` には有効なダミー値を設定した上で G-1 と同じコマンドを実行する。 | `OPENAI_API_KEY` へフォールバックせず、`GEMIO_API_KEY_OPENROUTER` の設定を促すエラーで終了コード `1` 終了すること。 |
+| G-3 | **生キー誤入力時の非エコーバック** | `--key-name sk-or-v1-xxxx`（ハイフン含む生キー形式）や 33 文字超の識別子、`GEMIO_API_KEY_OPENROUTER`（プレフィックス込み）を指定して起動する。 | 形式不正としてエラー終了し、**エラーメッセージに入力した生文字列が含まれない**こと（プレフィックス込み指定時は「プレフィックスを除いた識別子を指定」する案内が出ること）。 |
+| G-4 | **`profiles.toml` 作成と `--list-profiles`（非 TTY）** | `~/.gemio/profiles.toml` に `default_profile` と 2 件のプロファイル（`key_name` 付き / なし）を作成し、出力を `cat` へパイプするなど非 TTY 環境で `python -m gemio --list-profiles` を実行する。 | TUI を起動せず終了コード `0` で一覧が出力され、`(default)` 印・`provider`・`model`・`base_url`・参照先環境変数の `設定済` / `未設定` が表示され、**環境変数の値は一切表示されない**こと。 |
+| G-5 | **`-p` / `--profile` 起動と CLI 一時上書き** | `python -m gemio -p openrouter` で起動し、続けて `python -m gemio -p openrouter -m <別モデル名>` で起動する。 | プロファイルの `base_url` / `key_name` が適用され、`-m` 指定時のみモデルが上書きされること（`WelcomeBanner` の `Profile` / `Model` / `BaseURL` / `KeyEnv` 表示で確認）。 |
+| G-6 | **`default_profile` 自動適用と非適用条件** | ① 引数なしで `python -m gemio` を起動する。<br>② `python -m gemio --base-url http://localhost:11434/v1 -m <モデル名>` を起動する。 | ① `default_profile` が自動適用され `Profile` 行が表示されること。<br>② `--base-url` 明示時は `default_profile` が適用されず、`Profile` 行が表示されないこと。 |
+| G-7 | **平文 `api_key` 記載の拒否** | `profiles.toml` のプロファイル内に `api_key = "sk-..."` を追記して `--list-profiles` および `-p <name>` を実行する。 | 平文の認証情報キーは記載できない旨のエラー（`key_name` と `GEMIO_API_KEY_<NAME>` の利用案内）で終了コード `1` 終了すること。 |
+| G-8 | **`base_url` の `userinfo` / クエリ拒否** | `profiles.toml` の `base_url` を `https://user:pass@example.com/v1` および `https://example.com/v1?api_key=xxx` に変更して起動する。 | いずれも `base_url` が不正として起動が拒否され、**エラーメッセージに URL 生値（資格情報・クエリ）が含まれない**こと。 |
+| G-9 | **非ループバック平文 HTTP ＋ 実キー時の起動警告** | `GEMIO_API_KEY_MY_CORP` にダミーキーを設定し、`python -m gemio --base-url http://192.0.2.10:8000/v1 --key-name my_corp -m <モデル名>` で起動する（到達不能でも警告確認のみで可）。 | 起動時に「非ループバック先へ平文 HTTP で接続します」旨の警告が表示されること（ブロックはされない）。`http://localhost:...` では警告が出ないこと。 |
+
+---
+
 ## 4. テスト実施後の確認事項
 - 手動テスト完了後は、テスト用に作成された不要なファイル・ディレクトリや稼働中の検証用Dockerコンテナ（`docker compose down`）が残っていないか確認し、クリーンアップを行ってください。
 
@@ -191,3 +209,4 @@ git worktree prune
 | 2026-11-24 | AI Agent | 運用中 | Web検索支援機能の全面廃止（`#018`）に伴い、テストグループDを `/materials` 手動登録・入力診断・外部情報未取得時案内の検証手順に更新。 |
 | 2026-11-25 | AI Agent | 運用中 | Tools ガバナンス基盤強化（`#019`）に伴い、テストグループEに TOFU 信頼検証・`/tools` 管理・拡張ツールガバナンス確認ケース（E-4）を追加。 |
 | 2026-12-09 | AI Agent | 運用中 | `#023`（OpenAI 互換クライアント MVP / `v0.5.0`）に伴い、テストグループ F（公式 OpenAI / ローカル互換サーバー手動疎通チェックリスト）を追加。 |
+| 2026-12-11 | AI Agent | 運用中 | `#024`（`--key-name` ＆ 接続先プロファイル設定）に伴い、テストグループ G（`--key-name` 正常起動・`KeyEnv` 表示・未設定時 Fail-Fast・非エコーバック、`profiles.toml` 作成と非 TTY `--list-profiles`、`-p` 起動と CLI 一時上書き、`default_profile` 適用/非適用、平文 `api_key` 拒否、`base_url` の `userinfo`/クエリ拒否、非ループバック平文 HTTP 警告）を追加。 |

@@ -1,7 +1,7 @@
 # 🏗️ Gemio アーキテクチャ & 内部仕様リファレンスマニュアル
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年12月09日  
+**最終更新日:** 2026年12月11日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 全パッケージ (`src/gemio/core/`, `src/gemio/project/`, `src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/__init__.py`)  
 
@@ -168,7 +168,7 @@ gemio/
 │   │   ├── exceptions.py                # 共通例外 (AgentExecutionAborted) ※SDK非依存
 │   │   ├── models.py                    # ModelInfo・モデル抽出判定・エイリアス・閾値・AgentLogCategory ※SDK非依存
 │   │   ├── llm_types.py                 # 中立ドメイン型 (ChatMessage, GenerationConfig, LLMResponse 等) ※SDK非依存
-│   │   ├── llm_client.py                # LLMClient(ABC), 共通リトライ基盤 & TokenUsageTracker ※SDK非依存
+│   │   ├── llm_client.py                # LLMClient(ABC), 共通リトライ基盤, TokenUsageTracker, キー識別子/URL検証ヘルパー ※SDK非依存
 │   │   ├── client.py                    # GenAIClient(LLMClient) ※唯一の google.genai 境界モジュール
 │   │   ├── openai_client.py             # OpenAICompatClient(LLMClient) ※唯一の openai 境界モジュール
 │   │   ├── prompts.py                   # システムプロンプト定数 & SystemPromptComposer
@@ -201,7 +201,8 @@ gemio/
 │   │   └── developer.py                 # DeveloperProject (Docker検証・診断プローブ・コマンド実行)
 │   ├── app/                             # 【アプリケーション制御層】※UI非依存
 │   │   ├── __init__.py
-│   │   ├── config.py                    # AppConfig, AppStartupError, validate_project_dir
+│   │   ├── config.py                    # AppConfig (プロファイル選択・4層マージ), AppStartupError, validate_project_dir
+│   │   ├── profiles.py                  # ConnectionProfile, ProfileCatalog, load_profile_catalog, format_profiles_listing (tomllib)
 │   │   ├── state.py                     # SessionSnapshot (不変状態スナップショット)
 │   │   ├── callbacks.py                 # InteractionHandler プロトコル (承認/質問/上限/シークレット/クォータ)
 │   │   ├── commands.py                  # parse_slash_command & 構造化コマンド群 (/tools, /materials 等)
@@ -220,7 +221,9 @@ gemio/
 │       ├── __init__.py
 │       └── main.py                      # parse_args, check_tty_available, run_cli, main
 ├── examples/tools/                      # コア非依存の外部拡張ツールリファレンス (tavily_search.py 等)
-└── tests/                               # 単体・ヘッドレスTUI・AST境界テストスイート（全17モジュール＋helpers）
+└── tests/                               # 単体・ヘッドレスTUI・AST境界テストスイート（全18モジュール＋helpers）
+    ├── test_app_profiles.py             # ~/.gemio/profiles.toml の読込・厳格検証・一覧整形の単体テスト (#024)
+    └── helpers/fake_client.py           # FakeLLMClient (外部SDK非依存テスト用)
 ```
 
 ---
@@ -232,9 +235,9 @@ gemio/
 | **Core** | `core/exceptions.py` | `AgentExecutionAborted` | Abort選択・サーキットブレーカー発動時の作業ループ強制遮断例外 |
 | **Core** | `core/models.py` | `ModelInfo`, `is_text_generation_model`, `resolve_model_name`, `AgentLogCategory` | モデルスペック構造体、テキスト生成/Thinking対応判定、エイリアス解決、ログ種別定数 |
 | **Core** | `core/llm_types.py` | `MessageRole`, `ToolCall`, `ToolResult`, `ChatMessage`, `GenerationConfig`, `TokenUsage`, `LLMResponse` | 外部SDK完全非依存の中立対話メッセージ・生成設定・応答・使用量ドメイン型群（`provider_payload` 往復対応含む） |
-| **Core** | `core/llm_client.py` | `LLMClient`, `TokenUsageTracker`, リトライ定数 | 外部SDK完全非依存の抽象クライアント契約、`LLMClient._execute_with_retry()` 共通リトライ基盤、ソース別トークン集計 |
-| **Core** | `core/client.py` | `GenAIClient` *(+ `LLMClient` / `TokenUsageTracker` 再エクスポート)* | プロジェクト唯一の `google.genai` 境界モジュール。中立型⇄`types.*` 変換、動的モデルカタログ、Thinking 400フォールバック |
-| **Core** | `core/openai_client.py` | `OpenAICompatClient` | プロジェクト唯一の `openai` 境界モジュール。Chat Completions API 変換、壊れた JSON 検知、`usage` 正規化 |
+| **Core** | `core/llm_client.py` | `LLMClient`, `TokenUsageTracker`, リトライ定数, `GEMIO_API_KEY_PREFIX`, `API_KEY_NAME_PATTERN`, `normalize_api_key_name`, `key_name_to_env_var`, `resolve_api_key_by_name`, `validate_base_url`, `is_loopback_base_url` | 外部SDK完全非依存の抽象クライアント契約、`LLMClient._execute_with_retry()` 共通リトライ基盤、ソース別トークン集計、キー識別子の正規化・環境変数解決（フォールバック禁止）、`base_url` 安全性検証・ループバック判定 |
+| **Core** | `core/client.py` | `GenAIClient` *(+ `LLMClient` / `TokenUsageTracker` 再エクスポート)* | プロジェクト唯一の `google.genai` 境界モジュール。中立型⇄`types.*` 変換、`key_name` 対応（`api_key_env` プロパティ・生キー非保持）、動的モデルカタログ、Thinking 400フォールバック |
+| **Core** | `core/openai_client.py` | `OpenAICompatClient` | プロジェクト唯一の `openai` 境界モジュール。Chat Completions API 変換、`key_name` 対応（`api_key_env` プロパティ・生キー非保持）、`validate_base_url()` 適用、壊れた JSON 検知、`usage` 正規化 |
 | **Core** | `core/prompts.py` | `SystemPromptComposer`, `DEFAULT_SYSTEM_INSTRUCTION` | 汎用基本ルール・追加ルールセクション・動的ツールカタログ・Skills手順の動的合成 |
 | **Core** | `core/agent.py` | `ChatAgent`, `ChatTurnResult`, `emit_agent_log` | 通常対話・Function Callingループ、エラー回復、上限継続確認、`cancel_event` 安全中断、ターン記録 |
 | **Core** | `core/context/history.py` | `ChatTurn`, `ChatHistory` | ターン単位の対話履歴保持、安全な `rewind()`、Markdown抽出、要約展開 |
@@ -253,14 +256,15 @@ gemio/
 | **Core** | `core/tools/schema.py` | `callable_to_openai_tool_schema`, `callables_to_openai_tools` | 外部SDK非依存の Python 関数 ➔ OpenAI `tools` JSON Schema 変換器 |
 | **Project** | `project/prompts.py` | `PROJECT_SYSTEM_INSTRUCTION`, `DEVELOPER_PROJECT_INSTRUCTION` | `Project` および `DeveloperProject` 固有のツール・承認・探索・サンドボックス規約定数 |
 | **Project** | `project/base.py` | `Project`, `summarize_text_for_display` | パス境界・機密保護、ファイル操作・BFS探索ツール、3段階承認、共有サーキットブレーカー、`ask_user` |
-| **Project** | `project/developer.py` | `DeveloperProject`, `SandboxSecurityError`, `scrub_environment` | コンテナ判定、脱獄構成ブロック、環境変数スクラブ、`/sandbox` 診断、`run_sandbox_command` |
-| **App** | `app/config.py`, `state.py` | `AppConfig`, `SessionSnapshot` | 起動設定正規化、パス検証、UI非依存の不変状態スナップショット |
+| **Project** | `project/developer.py` | `DeveloperProject`, `SandboxSecurityError`, `scrub_environment`, `is_sensitive_env_key`, `SCRUBBED_ENV_PREFIXES` | コンテナ判定、脱獄構成ブロック、環境変数スクラブ（完全一致・サフィックス・前方一致 `GEMIO_API_KEY_*`）、`/sandbox` 診断、`run_sandbox_command` |
+| **App** | `app/config.py`, `state.py` | `AppConfig`, `SessionSnapshot` | 起動設定正規化、パス検証、プロファイル選択と 4 層マージ（`profile_name` / `key_name` / `api_key_env`）、UI非依存の不変状態スナップショット |
+| **App** | `app/profiles.py` | `ConnectionProfile`, `ProfileCatalog`, `ProfileConfigError`, `load_profile_catalog`, `format_profiles_listing`, `get_default_profiles_path` | `~/.gemio/profiles.toml` の読込・厳格検証（標準 `tomllib` のみ）、平文シークレット拒否、シンボリックリンク/サイズ上限ガード、`--list-profiles` 用整形（値非表示） |
 | **App** | `app/commands.py` | `parse_slash_command`, `ToolsCommand`, `MaterialsCommand` 等 | 全スラッシュコマンドの構造化パース（`/tools`, `/materials` 等） |
 | **App** | `app/secrets.py` | `SecretStore`, `TrustedProjectToolsStore` | メモリ内シークレット保持、プロジェクトツールの TOFU ハッシュ永続記録・検証 |
-| **App** | `app/controller.py`, `callbacks.py` | `GemioController`, `InteractionHandler` | コンポーネント結線（`client_factory` DI対応）、拡張ツールガバナンス（TOFU・シークレット・クォータ・ON/OFF）、ターン中断 |
+| **App** | `app/controller.py`, `callbacks.py` | `GemioController`, `InteractionHandler` | コンポーネント結線（`client_factory` DI対応・`key_name` 結線）、非ループバック平文 HTTP 警告、拡張ツールガバナンス（TOFU・シークレット・クォータ・ON/OFF）、ターン中断 |
 | **TUI** | `tui/app.py`, `bridge.py` | `GemioApp`, `ThreadModalBridge` | Textual メインアプリ、Worker管理、ワーカースレッド⇄ModalScreen間の同期確認ブリッジ |
-| **TUI** | `tui/widgets/*`, `screens/*` | `StatusHeader`, `TurnWidget`, 15種 `ModalScreen` | ユーザー生テキスト表示＋AI Markdown描画、`ToolsModal`, `ProjectToolsTrustModal`, `ToolQuotaModal`, `SecretInputModal` 等 |
-| **CLI** | `cli/main.py` | `parse_args`, `check_tty_available`, `run_cli`, `main` | CLI引数解析、TTY・パス・サンドボックスのプリフライト検証、`GemioApp` 起動と終了コード管理 |
+| **TUI** | `tui/widgets/*`, `screens/*` | `StatusHeader`, `TurnWidget`, `WelcomeBanner`, 15種 `ModalScreen` | ユーザー生テキスト表示＋AI Markdown描画、`WelcomeBanner` の `Profile` / `KeyEnv` 表示、`ToolsModal`, `ProjectToolsTrustModal`, `ToolQuotaModal`, `SecretInputModal` 等 |
+| **CLI** | `cli/main.py` | `parse_args`, `check_tty_available`, `run_cli`, `main`, `_run_list_profiles` | CLI引数解析（`--key-name`, `-p`/`--profile`, `--list-profiles`）、TTY・パス・サンドボックスのプリフライト検証、`--list-profiles` の非 TTY 実行、`GemioApp` 起動と終了コード管理 |
 
 ---
 
@@ -278,8 +282,22 @@ gemio/
   * `record(response, source="chat" | "compaction")` により、`TokenUsage`、`LLMResponse`、または `usage_metadata` 属性付きレスポンスから使用量を正規化し、呼び出し元ごとのAPIコール回数と累積トークン（`prompt`, `completion` / `candidates`, `thoughts`, `cached`, `tool_use`, `total`）を加算します。
   * **重要仕様**: 現在の対話コンテキスト規模を表す `last_prompt_tokens`（プロンプトヘッダーや `/tokens` の健全性診断に使用、警告閾値 `50,000` / 危険閾値 `150,000`）は **`source == "chat"` のときのみ更新**されます。これにより、途中で要約圧縮を実行しても対話コンテキスト量の計測値が上書きされません。
 
+#### キー識別子・URL 検証ヘルパー (`src/gemio/core/llm_client.py`, `#024`)
+外部 SDK・UI 非依存の中立モジュールに、`--key-name` / プロファイル機能の中核となる定数・関数群を実装しています（`gemio.core` から再エクスポート）。
+
+* **定数**:
+  * `GEMIO_API_KEY_PREFIX = "GEMIO_API_KEY_"` — 他用途の環境変数を原理的に読み取れないよう固定プレフィックスを強制。
+  * `API_KEY_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_]{0,31}$")` — 先頭英数字・英数字と `_` のみ・最大 32 文字。
+* **関数**:
+  * `normalize_api_key_name(raw_name: str | None) -> str | None` — `None` は `None`。前後空白を除去し大文字正規化した識別子を返します。空文字・`GEMIO_API_KEY_` プレフィックス重複・パターン不一致は `ValueError`（**入力生値はメッセージに含めない**非エコーバック仕様）。
+  * `key_name_to_env_var(key_name: str) -> str` — 正規化済み識別子から `f"GEMIO_API_KEY_{normalized}"` を生成。
+  * `resolve_api_key_by_name(key_name: str) -> str` — 対応する環境変数の値を `os.environ.get(env_var, "").strip()` で取得し、**未設定・空の場合は `ValueError`（`OPENAI_API_KEY` / `GEMINI_API_KEY` / ダミー値へ一切フォールバックしない）**。
+  * `validate_base_url(raw_url: str | None) -> str | None` — `urllib.parse.urlsplit()` により、①スキームは `http` / `https` のみ（ホスト必須）、②`userinfo`（`user:pass@`）禁止、③クエリ文字列（`?...`）・フラグメント（`#...`）禁止を検証。不正時は `ValueError`（**URL 生値はメッセージに含めない**）。
+  * `is_loopback_base_url(url: str) -> bool` — ホストが `localhost` / `127.0.0.1` / `::1` かを判定（非ループバック平文 HTTP 警告の判定に使用）。
+
 #### `GenAIClient(LLMClient)` (`src/gemio/core/client.py`)
 * プロジェクト内で唯一 `google.genai` SDK へ直接依存する境界モジュールです。`api_key` が明示指定された場合は環境変数を介さず `genai.Client(api_key=api_key)` で初期化します。
+* **`key_name` 対応 (`#024`)**: `__init__(..., key_name: str | None = None)` を備え、API キーの解決優先順位は **①明示 `api_key` > ②`key_name`（`resolve_api_key_by_name()` で `GEMIO_API_KEY_<NAME>` を参照。未設定時は `ValueError` でフォールバック禁止） > ③`genai.Client()` 既定（`GEMINI_API_KEY` / `GOOGLE_API_KEY`）** です。解決したキー生値はインスタンス属性として保持せず、`self.key_name` と `api_key_env` プロパティ（`GEMIO_API_KEY_<NAME>` を返す。未指定時 `None`）のみを保持します。
 * **中立型 ⇄ `google.genai.types` 相互変換境界**:
   * `generate(messages: Sequence[ChatMessage], config: GenerationConfig | None, ...) -> LLMResponse` と `count_tokens(messages: Sequence[ChatMessage], ...)` にAPIを一本化しています（レガシー互換用の旧 `generate_content()` は `#021` Stage 5 にて廃止）。
   * 内部ヘルパー `_to_genai_contents` / `_to_genai_config` / `_from_genai_response` / `_extract_token_usage_from_genai` により、`provider_payload` の無損失復元、ツール有無に応じた `AutomaticFunctionCallingConfig(disable=True)` 付与、Thinking 対応有無に応じた `ThinkingConfig(include_thoughts=True)` 付与を集約しています。
@@ -292,7 +310,8 @@ gemio/
 
 #### `OpenAICompatClient(LLMClient)` (`src/gemio/core/openai_client.py`)
 * プロジェクト内で唯一 `openai` SDK へ直接依存する境界モジュールです（Chat Completions API 対応、MVP）。
-* **認証・URL・リトライ方針**: `api_key` および `OPENAI_API_KEY` が未設定の場合は `"not-needed"` を補完してローカル互換サーバーの無設定起動を許容し、`base_url` は引数未指定時に `OPENAI_BASE_URL` を参照します。SDK の自動リトライは `max_retries=0` で無効化し、`LLMClient._execute_with_retry()` へ一本化しています。
+* **認証・URL・リトライ方針**: API キーの解決優先順位は **①明示 `api_key` > ②`key_name`（`resolve_api_key_by_name()` で `GEMIO_API_KEY_<NAME>` を参照。未設定時は `ValueError` でフォールバック禁止） > ③`OPENAI_API_KEY` > ④`"not-needed"` ダミーキー** です（`#024`）。`base_url` は引数未指定時に `OPENAI_BASE_URL` を参照し、いずれの経路でも `validate_base_url()` による安全性検証（スキーム・`userinfo`・クエリ・フラグメント）を適用します。SDK の自動リトライは `max_retries=0` で無効化し、`LLMClient._execute_with_retry()` へ一本化しています。
+* **`key_name` 対応 (`#024`)**: `self.key_name` と `api_key_env` プロパティ（`GEMIO_API_KEY_<NAME>` を返す。未指定時 `None`）のみを保持し、API キーの生値はインスタンス属性として保持しません。
 * **変換とエラー耐性**: `callables_to_openai_tools()` で `tools` を構築し、`response_mime_type == "application/json"` 時のみ `response_format` を送信します。壊れたツール引数 JSON や非 `dict` JSON 受信時は例外で中断せず `ToolCall.parse_error` を設定し、`ChatAgent` 経由で AI に再試行させます。
 * **MVP 非サポート範囲**: `list_available_models()` / `get_cached_models()` は現在モデルの 1 件のみ返却、`supports_thinking()` は `False` 固定、`count_tokens()` は `None` 固定としています。
 
@@ -420,6 +439,7 @@ gemio/
 | **🟡 注意案内 (`warning`)** | コンテナの `root` (UID 0) 実行、`.git/`・`.devcontainer/`・`.gemio/`・`.venv/`・`node_modules/` 等のホストとの `rw` 共有 | `/sandbox` 診断パネルで黄色警告と `:ro` / 匿名ボリューム隔離の推奨設定を表示 |
 
 #### 値を保持しない機密環境変数検査と子プロセス管理
+* **機密環境変数判定 (`is_sensitive_env_key`) の3ルール**: ①完全一致 `SCRUBBED_ENV_KEYS`（`GEMINI_API_KEY`, `OPENAI_API_KEY`, `GITHUB_TOKEN` 等）、②末尾一致 `SCRUBBED_ENV_SUFFIXES`（`*_API_KEY`, `*_TOKEN`, `*_SECRET` 等）、③**前方一致 `SCRUBBED_ENV_PREFIXES = ("GEMIO_API_KEY_",)`（`#024`）**。③により、`--key-name` / プロファイルの `key_name` で参照する `GEMIO_API_KEY_<NAME>` 形式のカスタム API キー環境変数が、個別列挙なしで `scrub_environment()`（`docker exec` 子プロセスからの除去）と `_detect_container_sensitive_env_keys()`（コンテナ内検出・`/sandbox` 赤枠警告）の双方へ自動適用されます。
 * `_sanitize_inspect_info()` は `docker inspect` 直後に `Config.Env` の値を `<redacted>` に置換し、`_probe_container_via_exec()` も `awk` で非空環境変数の**変数名（キー名）のみ**を取り出すため、Gemioのメモリ上にコンテナ側のシークレット平文値が保持されることはありません。
 * `run_sandbox_command` 実行時は `scrub_environment()` でホスト環境変数をスクラブした上で、POSIX環境では `start_new_session=True` でプロセスグループを分離して起動し、タイムアウト・Kill・`Ctrl+C` 時には `os.killpg(..., SIGKILL)` で孫プロセスまで確実に終了させます。
 
@@ -429,14 +449,16 @@ gemio/
 
 ### 5.1 `gemio.app`（UI非依存のアプリケーション制御・コマンド解析層）
 `src/gemio/app/` は Textual を一切インポートせず、スラッシュコマンド実行と TUI メニュー・ショートカット操作の双方が共通利用するビジネスロジック層です。
-* **`AppConfig` (`config.py`)**: 起動オプションの正規化、パス検証（`AppStartupError`）、プロバイダ判定（`--base-url` 単独指定時は自動 `openai`、OpenAI 時は `--model` 必須）、`--trust`/`--edit` の初期承認モード解決を行います。
-* **`SessionSnapshot` (`state.py`)**: UI ヘッダー・WelcomeBanner・モーダルが参照する不変スナップショット（`provider_name`, `base_url` 含む）を定義します。
+* **`AppConfig` (`config.py`)**: 起動オプションの正規化、パス検証（`AppStartupError`）、プロバイダ判定（`--base-url` 単独指定時は自動 `openai`、OpenAI 時は `--model` 必須）、`--trust`/`--edit` の初期承認モード解決を行います。`#024` で `profile_name` / `key_name` フィールドと `api_key_env` プロパティ（`key_name_to_env_var()` 由来）を追加し、`from_namespace()` に **プロファイル選択ロジック**（`-p`/`--profile` 明示時は該当プロファイル必須、未指定時は `--provider`/`--base-url` 明示がなければ `default_profile` を適用）と **4 層マージ**（CLI 明示引数 > 適用プロファイル > 環境変数フォールバック > 組み込み既定値）、`validate_base_url()` / `normalize_api_key_name()` 検証、`key_name` 指定時の `resolve_api_key_by_name()` による **Fail-Fast 存在検証**（取得値は破棄し保持しない）を実装しています。`ProfileConfigError` / `ValueError` はすべて `AppStartupError` へ変換されます。
+* **`ConnectionProfile` / `ProfileCatalog` / `load_profile_catalog()` / `format_profiles_listing()` (`profiles.py`, `#024`)**: 外部 SDK・UI 非依存の純粋な設定読込・検証モジュールで、`src/gemio/app/__init__.py` から公開されています。標準ライブラリ `tomllib` のみで `~/.gemio/profiles.toml`（`get_default_profiles_path()`）を読み込み、トップレベル許可キー（`default_profile`, `profiles`）・プロファイル名形式（`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`）・プロファイル内許可キー（`provider`, `base_url`, `model`, `key_name`, `description`）を厳格検証します。平文シークレットキー（`FORBIDDEN_SECRET_FIELDS`）の明示拒否、未知キー検知、シンボリックリンク拒否、1 MiB（`MAX_PROFILES_FILE_BYTES`）超過拒否、`default_profile` 存在検証を備え、違反時は `ProfileConfigError(ValueError)` を送出します。`format_profiles_listing()` は各 `api_key_env` の**設定有無のみ**を表示し、環境変数の値は絶対に読み取り・表示しません。
+* **`SessionSnapshot` (`state.py`)**: UI ヘッダー・WelcomeBanner・モーダルが参照する不変スナップショット（`provider_name`, `base_url` に加え、`#024` で `profile_name` / `key_name` / `api_key_env` を追加）を定義します。
 * **`parse_slash_command` (`commands.py`)**: 入力文字列を型付きコマンド構造体（`ClearCommand`, `ModelCommand`, `MaterialsCommand`, `RewindCommand`, `CompactCommand`, `CopyCommand` 等）または `ChatPromptInput` へ変換します。
 * **`SecretStore` & `TrustedProjectToolsStore` (`app/secrets.py`)**:
   * `SecretStore` は環境変数またはオンデマンド・マスク入力で得た拡張ツール用シークレットをメモリ内のみに保持します。
   * `TrustedProjectToolsStore` はプロジェクト固有 `.gemio/tools/*.py` の SHA-256 を `~/.gemio/trusted_project_tools.json` に記録し、`trusted` / `new` / `modified` を判定します。
 * **`GemioController` (`controller.py`)**:
   * `self.ai_client: LLMClient` を保持し、キーワード専用 DI 引数 `client_factory`（省略時は `config.provider` に応じて `GenAIClient` または `OpenAICompatClient`）経由で初期化時に単一の `LLMClient` を生成して `ChatAgent`・`ContextCompactor` で共有します。`set_model()` では `resolve_model_name(..., provider=self.config.provider)` によりプロバイダ別解決を行います。また、単一の `CircuitBreaker`・`ToolQuotaManager`・`SecretStore`・`ToolExecutionGuard` で `Project` と拡張ツールを統合制御します。
+  * **`key_name` 結線と平文 HTTP 警告 (`#024`)**: `_init_ai_agents()` は `OpenAICompatClient(..., base_url=self.config.base_url, key_name=self.config.key_name, ...)` / `GenAIClient(..., key_name=self.config.key_name, ...)` としてキー識別子を両クライアントへ引き渡します（`client_factory` 利用時の既存シグネチャ互換は維持）。`_warn_on_plaintext_http_with_real_key()` は、`config.base_url` が `http://` かつ `is_loopback_base_url()` が偽、かつ実キー（明示 `api_key` / `key_name` / `OPENAI_API_KEY`）を使用している場合に `startup_warnings` へ注意喚起を追加します（ブロックはせず、キー値は含めない）。`get_snapshot()` は `profile_name` / `key_name` / `api_key_env` を `SessionSnapshot` へ設定します。
   * `resolve_pending_project_tool()`, `load_skipped_project_tool()`, `list_toolsets_status()`, `set_toolset_enabled()`, `set_tool_secret()`, `clear_tool_secret()`, `set_tool_quota_override()`, `clear_tool_quota_override()` のツール管理 API を提供します。
   * `list_materials()` / `add_user_material()` / `remove_material()` / `clear_materials()` の作業前提資料管理 API（機密診断付き）を提供します。
   * `cancel_active_execution()` により `cancel_event.set()` と `project.terminate_active_process()` を同時実行し、**アプリ自体を落とさず進行中ターンと子プロセスのみを安全に停止**します。
@@ -447,6 +469,7 @@ gemio/
 `src/gemio/tui/` は最小 `80×24` 端末・256色環境・特殊フォント非依存を満たす Textual フルスクリーンTUI実装です。
 * **4ゾーン構成 (`app.py`, `widgets/`)**:
   1. `StatusHeader`: プロジェクト名、動作モード、承認モード、モデル名、コンテキスト健全性（`Ctx`）＋保持資料数（`M`）をリアルタイム表示（`WelcomeBanner` は `provider_name != "gemini"` 時にプロバイダ名と `BaseURL` も表示）。
+     * **`WelcomeBanner` の `Profile` / `KeyEnv` 表示 (`#024`)**: `snap.profile_name` がある場合に `Profile : <name>`、`snap.api_key_env` がある場合に `KeyEnv  : GEMIO_API_KEY_<NAME>` を表示します。**環境変数の「値」は一切表示せず**、未指定項目は行ごと省略されます（既存表示と 100% 互換）。
   2. `ChatTimeline` & `TurnWidget`:
      * **`UserMessageCard`**: `Static(..., markup=False)` により Markdown・Richマークアップを一切解釈せず、**入力されたプロンプト・記号・インデントを生テキストのまま正確に表示**します。
      * **`ActivityGroup`**: ツール呼び出し・リトライ警告・思考テキストを `Collapsible` で折りたたみ集約します。
@@ -466,14 +489,18 @@ gemio/
 
 ### 5.3 `gemio.cli`（プリフライト検証 & ブートストラップ層）
 * `src/gemio/cli/main.py` は引数解析（`parse_args`）、TTY接続検査（`check_tty_available`）、ディレクトリ・サンドボックス事前検証（`create_controller_from_args`）を行い、通過後に `GemioApp(controller).run()` を起動して終了コードを返します。
+* **`#024` で追加したオプションと分岐**:
+  * `parse_args()` に `--key-name NAME`、`--profile` / `-p NAME`、`--list-profiles`（`store_true`）を追加。
+  * `run_cli(argv=None, *, user_home_dir=None)` は `args.list_profiles` が真の場合、**`check_tty_available()` より前に** `_run_list_profiles()` を実行して `load_profile_catalog()` ＋ `format_profiles_listing()` の結果を stdout へ出力し `0` を返します（`ProfileConfigError` 時は stderr 出力で `1`）。これにより非 TTY 環境（CI・パイプ実行）でも一覧表示が可能です。
+  * `except ValueError` の Gemini API キー未設定案内は、`--key-name` / `--profile` 経由の失敗時に誤案内しないよう条件を分岐しています。
 
 ---
 
 ## 6. 主要処理のシーケンス・データフロー
 
 ### 6.1 起動・プリフライト検証・オンボーディングチェーン
-1. `main()` ➔ `run_cli()` ➔ `parse_args()` でCLI引数を解析。
-2. `check_tty_available()` で対話型TTYであることを確認し、`AppConfig.from_namespace()` でパス存在を検証。
+1. `main()` ➔ `run_cli()` ➔ `parse_args()` でCLI引数を解析。`--list-profiles` 指定時は TTY チェック前に `load_profile_catalog()` ＋ `format_profiles_listing()` を出力して終了（`#024`）。
+2. `check_tty_available()` で対話型TTYであることを確認し、`AppConfig.from_namespace()` でパス存在を検証。あわせて `~/.gemio/profiles.toml` の読込・プロファイル選択（`-p` 明示 / `default_profile`）と 4 層マージ、`key_name` の Fail-Fast 存在検証を実施（`#024`）。
 3. `GemioController(config)` を生成（`--dev` 時は `DeveloperProject` の脱獄構成チェックを実行し、違反時は TUI 起動前に `SandboxSecurityError` を標準エラー出力へ出して終了コード `1` で終了）。
 4. `GemioApp(controller).run()` を開始し、`on_mount` のオンボーディングチェーンを実行：
    * `--trust` 指定時は `TrustConsentModal` で同意確認（拒否時は `--edit` または `normal` へフォールバック）。
@@ -523,6 +550,10 @@ PromptSubmitted ➔ GemioApp._start_chat_worker()
 * **プロンプト & モデル設定**: `SystemPromptComposer`, `DEFAULT_SYSTEM_INSTRUCTION`, `DEFAULT_COMPACTION_INSTRUCTION`, `PROJECT_SYSTEM_INSTRUCTION`, `DEVELOPER_PROJECT_INSTRUCTION`, `ProviderName`, `VALID_PROVIDERS`, `DEFAULT_AI_MODEL_NAME`, `MIN_SUPPORTED_GEMINI_MAJOR`, `EXCLUDED_MODEL_KEYWORDS`, `MODEL_PRESETS`, `MODEL_ALIASES`, `ModelInfo`, `extract_model_version`, `normalize_model_id`, `resolve_model_name`, `is_text_generation_model`, `is_thinking_supported`, `model_info_from_sdk`, `get_fallback_model_catalog`, `sort_model_catalog`, `AgentLogCategory`
 * **Skills & ツール基盤・ガバナンス**: `SkillLoader`, `SkillManager`, `SkillSpec`, `get_user_skills_dir`, `parse_skill_markdown`, `ApprovalRequirement`, `ToolPolicy`, `format_tool_approval_description`, `summarize_arg_value`, `ToolRuntimeContext`, `bind_tool_context`, `get_current_tool_context`, `reset_tool_context`, `CircuitBreaker`, `ToolQuotaManager`, `ToolExecutionGuard`, `apply_output_governance`, `truncate_tool_output`, `wrap_untrusted_external_output`, `TrustOrigin`, `ToolRegistry`, `Toolset`, `ToolSpec`, `ToolProvider`, `StaticToolProvider`, `DynamicToolsetProvider`, `get_builtin_toolset`, `ProjectToolCandidate`, `get_user_tools_dir`, `scan_project_tool_candidates`, `load_tool_candidate`, `load_user_toolsets`, `load_project_toolsets`, `agent_tools`, `get_current_date`, `get_current_time`
 * **プロジェクト & セキュリティ**: `Project`, `DeveloperProject`, `APPROVAL_MODE_NORMAL`, `APPROVAL_MODE_EDIT`, `APPROVAL_MODE_TRUST`, `AgentExecutionAborted`, `SandboxSecurityError`, `scrub_environment`, `is_sensitive_env_key`, `truncate_command_output`, `summarize_text_for_display`
+* **キー識別子・接続先プロファイル (`#024`、`gemio.core` / `gemio.app` から公開)**:
+  * `gemio.core`: `GEMIO_API_KEY_PREFIX`, `API_KEY_NAME_PATTERN`, `normalize_api_key_name`, `key_name_to_env_var`, `resolve_api_key_by_name`, `validate_base_url`, `is_loopback_base_url`
+  * `gemio.app`: `ConnectionProfile`, `ProfileCatalog`, `ProfileConfigError`, `load_profile_catalog`, `format_profiles_listing`, `get_default_profiles_path`, `PROFILES_FILENAME`, `PROFILE_NAME_PATTERN`, `MAX_PROFILES_FILE_BYTES`, `ALLOWED_PROFILE_FIELDS`, `ALLOWED_TOP_LEVEL_FIELDS`, `FORBIDDEN_SECRET_FIELDS`
+  * ※ トップレベル `gemio` の `__all__` には含めず、`gemio.core` / `gemio.app` の公開 API として提供します（トップレベル軽量公開の方針を維持）。
 
 ---
 
@@ -608,3 +639,4 @@ finally:
 | 2026-12-05 | AI Agent | 運用中 | `#021` 完了（`v0.4.1`）に伴い、中立型 `core/llm_types.py`・`core/llm_client.py`（`LLMClient`, `TokenUsageTracker`）、`core/client.py` への `google.genai` 1ファイル局所化・`generate()` 一本化、`GemioController` の `client_factory` DI、AST境界ガードテスト（全15テストモジュール）、および公開API・`__version__` を同期。 |
 | 2026-12-07 | AI Agent | 運用中 | `#022`（`in_container` モード廃止・`docker exec` 委譲一本化）に伴い、`DeveloperProject`・`GemioController`（即初期化化）・`ApiKeyModal` 撤去・全16種 `ModalScreen`・起動オンボーディングフローを同期更新。 |
 | 2026-12-09 | AI Agent | 運用中 | `#023` 完了（`v0.5.0`）に伴い、`OpenAICompatClient` (`core/openai_client.py`)、`core/tools/schema.py`、`ToolCall.parse_error` 再試行、プロバイダ別 `resolve_model_name()`、CLI/App/TUI 結線、公開API・`__version__ = "0.5.0"`、および全17テストモジュール構成を同期。 |
+| 2026-12-11 | AI Agent | 運用中 | `#024` 完了に伴い、`core/llm_client.py` のキー識別子・URL 検証ヘルパー群（`GEMIO_API_KEY_PREFIX`, `API_KEY_NAME_PATTERN`, `normalize_api_key_name`, `key_name_to_env_var`, `resolve_api_key_by_name`, `validate_base_url`, `is_loopback_base_url`）、両クライアントの `key_name` 対応・`api_key_env` プロパティ、`project/developer.py` の `SCRUBBED_ENV_PREFIXES`、`app/profiles.py`（`ConnectionProfile` / `ProfileCatalog` / `load_profile_catalog` / `format_profiles_listing`）、`AppConfig` のプロファイル選択・4 層マージ、`GemioController` の `key_name` 結線・平文 HTTP 警告、`SessionSnapshot` の 3 フィールド、CLI の `--key-name` / `-p` / `--list-profiles`、`WelcomeBanner` の `Profile` / `KeyEnv` 表示、および全18テストモジュール構成を同期。 |
