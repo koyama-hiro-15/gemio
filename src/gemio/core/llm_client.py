@@ -4,8 +4,11 @@
 """
 
 from abc import ABC, abstractmethod
+import os
 import random
+import re
 import time
+import urllib.parse
 from typing import Any, Callable, Sequence, TypeVar
 
 from gemio.core.llm_types import (
@@ -21,7 +24,198 @@ DEFAULT_MAX_RETRIES = 3
 DEFAULT_INITIAL_BACKOFF = 2.0
 DEFAULT_BACKOFF_FACTOR = 2.0
 
+# API キー参照用の固定プレフィックス（他用途の環境変数を原理的に読み取れないようにする）
+GEMIO_API_KEY_PREFIX = "GEMIO_API_KEY_"
+# キー識別子の許容形式（先頭は英数字、英数字と '_' のみ、最大 32 文字）
+API_KEY_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_]{0,31}$")
+
+_LOOPBACK_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+
 _T = TypeVar("_T")
+
+
+def normalize_api_key_name(raw_name: str | None) -> str | None:
+    """
+    API キー識別子（`--key-name` / `key_name`）を検証し、大文字正規化した識別子を返します。
+
+    `None` はそのまま `None` を返します。空文字・空白のみ・`GEMIO_API_KEY_` プレフィックスの
+    重複指定・許容パターン不一致の場合は `ValueError` を送出します。
+
+    セキュリティ要件（非エコーバック）:
+        形式不正時のエラーメッセージには入力された生の文字列を含めません
+        （生 API キーを誤入力した場合の露出を防止するため）。
+
+    Args:
+        raw_name: 検証対象のキー識別子（前後空白は許容）。
+
+    Returns:
+        大文字正規化されたキー識別子（例: "openrouter" -> "OPENROUTER"）。`None` 入力時は `None`。
+
+    Raises:
+        ValueError: 文字列以外、空文字、プレフィックス重複、または形式不正の場合。
+    """
+    if raw_name is None:
+        return None
+    if not isinstance(raw_name, str):
+        raise ValueError(
+            "API キー識別子 (key_name) は文字列で指定してください。"
+        )
+
+    cleaned = raw_name.strip()
+    if not cleaned:
+        raise ValueError(
+            "API キー識別子 (key_name) を空にすることはできません。"
+            "先頭を英数字とし、英数字と '_' のみ（最大 32 文字）で指定してください"
+            "（例: openrouter）。"
+        )
+
+    normalized = cleaned.upper()
+    if normalized.startswith(GEMIO_API_KEY_PREFIX):
+        raise ValueError(
+            f"API キー識別子 (key_name) にはプレフィックス '{GEMIO_API_KEY_PREFIX}' を"
+            "除いた識別子を指定してください（例: openrouter）。"
+        )
+
+    if not API_KEY_NAME_PATTERN.fullmatch(cleaned):
+        raise ValueError(
+            "API キー識別子 (key_name) の形式が不正です。"
+            "先頭を英数字とし、英数字と '_' のみ（最大 32 文字）で指定してください"
+            "（例: openrouter）。"
+        )
+
+    return normalized
+
+
+def key_name_to_env_var(key_name: str) -> str:
+    """
+    キー識別子から参照先の環境変数名（`GEMIO_API_KEY_<大文字識別子>`）を生成します。
+
+    Args:
+        key_name: キー識別子（前後空白・小文字は許容）。
+
+    Returns:
+        参照先の環境変数名（例: "openrouter" -> "GEMIO_API_KEY_OPENROUTER"）。
+
+    Raises:
+        ValueError: 識別子が `None` 相当、または形式不正の場合。
+    """
+    normalized = normalize_api_key_name(key_name)
+    if normalized is None:
+        raise ValueError(
+            "API キー識別子 (key_name) が指定されていません。"
+        )
+    return f"{GEMIO_API_KEY_PREFIX}{normalized}"
+
+
+def resolve_api_key_by_name(key_name: str) -> str:
+    """
+    キー識別子に対応する環境変数から API キーの値を解決します。
+
+    未設定または空文字の場合は、他の環境変数やダミー値へ一切フォールバックせず
+    `ValueError` を送出します（誤送信防止のための Fail-Fast）。
+
+    Args:
+        key_name: キー識別子（前後空白・小文字は許容）。
+
+    Returns:
+        環境変数から取得した非空の API キー文字列。
+
+    Raises:
+        ValueError: 識別子が形式不正、または対応する環境変数が未設定・空の場合。
+    """
+    env_var = key_name_to_env_var(key_name)
+    value = os.environ.get(env_var, "").strip()
+    if not value:
+        raise ValueError(
+            f"環境変数 '{env_var}' が設定されていないか空です。"
+            f"'{env_var}' に API キーを設定してください。"
+        )
+    return value
+
+
+def validate_base_url(raw_url: str | None) -> str | None:
+    """
+    OpenAI 互換 API 等のベース URL を安全性検証し、前後空白を除去した URL を返します。
+
+    検証内容:
+        1. スキームは `http` / `https`（大文字小文字無視）のみ許可し、ホスト名を必須とする。
+        2. `userinfo`（`user:pass@`）を含む URL は拒否する（資格情報露出防止）。
+        3. クエリ文字列（`?...`）およびフラグメント（`#...`）を含む URL は拒否する
+           （クエリへの API キー混入・予期せぬパス結合防止）。
+
+    セキュリティ要件（非エコーバック）:
+        検証失敗時のエラーメッセージには入力された URL の生文字列を含めません
+        （資格情報やクエリ内キーの露出を防止するため）。
+
+    Args:
+        raw_url: 検証対象の URL。`None` または空白のみの場合は `None` を返す。
+
+    Returns:
+        前後空白を除去した URL。`None` / 空白のみの場合は `None`。
+
+    Raises:
+        ValueError: 文字列以外、または上記検証に違反した場合。
+    """
+    if raw_url is None:
+        return None
+    if not isinstance(raw_url, str):
+        raise ValueError("base_url は文字列で指定してください。")
+
+    cleaned = raw_url.strip()
+    if not cleaned:
+        return None
+
+    try:
+        parsed = urllib.parse.urlsplit(cleaned)
+    except ValueError:
+        raise ValueError(
+            "base_url の形式が不正です。http:// または https:// で始まる URL を"
+            "指定してください。"
+        ) from None
+
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(
+            "base_url は http:// または https:// で始まり、ホスト名を含む URL を"
+            "指定してください。"
+        )
+
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(
+            "base_url にユーザー情報（userinfo）を含めることはできません。"
+            "資格情報は環境変数 'GEMIO_API_KEY_<NAME>' で指定してください。"
+        )
+
+    if parsed.query or parsed.fragment:
+        raise ValueError(
+            "base_url にクエリ文字列（?...）やフラグメント（#...）を含めることは"
+            "できません。"
+        )
+
+    return cleaned
+
+
+def is_loopback_base_url(url: str) -> bool:
+    """
+    指定 URL のホストがループバックアドレス（localhost / 127.0.0.1 / ::1）かを判定します。
+
+    平文 HTTP 接続時の警告判定（非ループバック先への実キー送信の注意喚起）に使用します。
+
+    Args:
+        url: 判定対象の URL。
+
+    Returns:
+        ループバック先の場合は `True`、それ以外（解析不能含む）は `False`。
+    """
+    if not isinstance(url, str):
+        return False
+    try:
+        hostname = urllib.parse.urlsplit(url.strip()).hostname
+    except ValueError:
+        return False
+    if not hostname:
+        return False
+    return hostname.lower() in _LOOPBACK_HOSTNAMES
 
 
 class TokenUsageTracker:
@@ -303,10 +497,17 @@ class LLMClient(ABC):
 
 
 __all__ = [
+    "API_KEY_NAME_PATTERN",
     "DEFAULT_BACKOFF_FACTOR",
     "DEFAULT_INITIAL_BACKOFF",
     "DEFAULT_MAX_RETRIES",
+    "GEMIO_API_KEY_PREFIX",
     "LLMClient",
     "RETRYABLE_STATUS_CODES",
     "TokenUsageTracker",
+    "is_loopback_base_url",
+    "key_name_to_env_var",
+    "normalize_api_key_name",
+    "resolve_api_key_by_name",
+    "validate_base_url",
 ]

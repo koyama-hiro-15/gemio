@@ -61,6 +61,12 @@ SCRUBBED_ENV_SUFFIXES = (
     "_PRIVATE_KEY",
 )
 
+# 前方一致で自動除去する機密環境変数プレフィックス
+# （`--key-name` で参照する `GEMIO_API_KEY_<NAME>` を一括保護・コンテナ検出する）
+SCRUBBED_ENV_PREFIXES = (
+    "GEMIO_API_KEY_",
+)
+
 DEFAULT_COMMAND_TIMEOUT = 60
 MAX_COMMAND_TIMEOUT = 300
 MAX_COMMAND_DESCRIPTION_CHARS = 150
@@ -76,6 +82,8 @@ def is_sensitive_env_key(key: str) -> bool:
     if not upper_key:
         return False
     if upper_key in SCRUBBED_ENV_KEYS:
+        return True
+    if any(upper_key.startswith(prefix) for prefix in SCRUBBED_ENV_PREFIXES):
         return True
     if any(upper_key.endswith(suffix) for suffix in SCRUBBED_ENV_SUFFIXES):
         return True

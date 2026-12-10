@@ -5,6 +5,7 @@ import pytest
 
 from gemio.project.base import AgentExecutionAborted
 from gemio.project.developer import (
+    SCRUBBED_ENV_PREFIXES,
     DeveloperProject,
     SandboxSecurityError,
     classify_workspace_entry,
@@ -597,3 +598,105 @@ def test_developer_project_get_system_instruction_includes_sandbox_addon(tmp_pat
     assert "run_sandbox_command" in inst
     assert ".gemio/" in inst
     assert "/search" not in inst
+
+
+def test_gemio_api_key_prefix_env_vars_are_sensitive_scrubbed_and_detected(tmp_path):
+    """
+    1. SCRUBBED_ENV_PREFIXES に "GEMIO_API_KEY_" が定義されていること
+    2. GEMIO_API_KEY_OPENROUTER / GEMIO_API_KEY_MY_CORP / gemio_api_key_test 等
+       （サフィックス _API_KEY を持たない形式）が is_sensitive_env_key() で True となること
+    3. scrub_environment() で除去されること
+    4. _detect_container_sensitive_env_keys() で検出され、値は一切露出しないこと
+    """
+    assert SCRUBBED_ENV_PREFIXES == ("GEMIO_API_KEY_",)
+
+    for key in (
+        "GEMIO_API_KEY_OPENROUTER",
+        "GEMIO_API_KEY_MY_CORP",
+        "gemio_api_key_test",
+        "GEMIO_API_KEY_",
+    ):
+        assert is_sensitive_env_key(key) is True, key
+
+    # プレフィックスを持たない非機密キーは対象外のままであること
+    assert is_sensitive_env_key("GEMIO_BASE_URL") is False
+    assert is_sensitive_env_key("PATH") is False
+    assert is_sensitive_env_key("HOME") is False
+
+    # 2. scrub_environment() による除去
+    raw_env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": "/home/vscode",
+        "GEMIO_API_KEY_OPENROUTER": "sk-or-secret-value",
+        "GEMIO_API_KEY_MY_CORP": "corp-secret-value",
+        "gemio_api_key_test": "test-secret-value",
+    }
+    cleaned = scrub_environment(raw_env)
+    assert cleaned == {"PATH": "/usr/bin:/bin", "HOME": "/home/vscode"}
+
+    # 3. コンテナ内機密環境変数の検出（値は読み取らない・露出しない）
+    inspect_data = [
+        {
+            "Name": "/gemio-sandbox-py",
+            "State": {"Running": True},
+            "HostConfig": {"Privileged": False, "NetworkMode": "none"},
+            "Mounts": [
+                {
+                    "Type": "bind",
+                    "Source": str(tmp_path),
+                    "Destination": "/app",
+                    "RW": True,
+                }
+            ],
+            "Config": {
+                "WorkingDir": "/app",
+                "User": "1000:1000",
+                "Env": [
+                    "PATH=/usr/local/bin:/usr/bin",
+                    "GEMIO_API_KEY_OPENROUTER=sk-or-secret-value",
+                    "GEMIO_API_KEY_MY_CORP=corp-secret-value",
+                    "GEMIO_API_KEY_EMPTY=",
+                ],
+            },
+        }
+    ]
+    mock_inspect = MagicMock()
+    mock_inspect.returncode = 0
+    mock_inspect.stdout = json.dumps(inspect_data)
+
+    probe_stdout = (
+        "uid=1000(sandbox) gid=1000(sandbox)\n"
+        "===GEMIO_MOUNTINFO===\n"
+        "40 35 0:38 / /app rw,relatime - virtiofs workspace rw\n"
+        "===GEMIO_STAT===\n"
+        "drwxr-xr-x|1000|1000|4096|0:0|directory|src\n"
+        "===GEMIO_ENVKEYS===\n"
+        "PATH\n"
+        "GEMIO_API_KEY_OPENROUTER\n"
+        "gemio_api_key_test\n"
+    )
+    mock_probe = MagicMock()
+    mock_probe.returncode = 0
+    mock_probe.stdout = probe_stdout
+
+    with patch("subprocess.run", side_effect=[mock_inspect, mock_inspect, mock_probe]):
+        dev_proj = DeveloperProject(
+            str(tmp_path),
+            require_approval=False,
+            container_name="gemio-sandbox-py",
+        )
+        status = dev_proj.inspect_sandbox_status()
+
+        assert status["sensitive_env_keys"] == [
+            "GEMIO_API_KEY_MY_CORP",
+            "GEMIO_API_KEY_OPENROUTER",
+            "gemio_api_key_test",
+        ]
+        dumped = json.dumps(status, ensure_ascii=False)
+        assert "sk-or-secret-value" not in dumped
+        assert "corp-secret-value" not in dumped
+        assert "test-secret-value" not in dumped
+
+        danger_warns = [w for w in status["warnings"] if w["level"] == "danger"]
+        assert len(danger_warns) == 1
+        assert "GEMIO_API_KEY_OPENROUTER" in danger_warns[0]["path"]

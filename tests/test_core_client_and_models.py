@@ -1,6 +1,8 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from gemio.core.client import GenAIClient, LLMClient, TokenUsageTracker
 from gemio.core.llm_types import (
     ChatMessage,
@@ -733,3 +735,99 @@ def test_genai_function_declaration_from_callable_schema_compatibility():
     assert "ctx" not in props
     assert "api_key" not in props
     assert "cancel_event" not in props
+
+
+def test_genai_client_key_name_resolution_priority_and_no_fallback(monkeypatch):
+    """
+    1. key_name 指定時（小文字・前後空白含む）に GEMIO_API_KEY_<大文字> が
+       genai.Client(api_key=...) へ渡され、client.key_name / client.api_key_env が設定されること
+    2. 明示 api_key が key_name より優先されること
+    3. key_name 対応の環境変数が未設定/空のとき、GEMINI_API_KEY が設定されていても
+       フォールバックせず ValueError となること
+    4. 解決した API キーの生値がインスタンス属性に保持されないこと
+    """
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("GEMIO_API_KEY_GEMINI_WORK", "gemio-work-secret-value")
+
+    # 1. key_name による解決（小文字・前後空白の正規化）
+    with patch("google.genai.Client") as mock_sdk_cls:
+        client = GenAIClient(model_name="gemini-4-neon", key_name="  gemini_work  ")
+        mock_sdk_cls.assert_called_once_with(api_key="gemio-work-secret-value")
+        assert client.key_name == "GEMINI_WORK"
+        assert client.api_key_env == "GEMIO_API_KEY_GEMINI_WORK"
+        assert not hasattr(client, "api_key")
+        assert "gemio-work-secret-value" not in repr(vars(client))
+
+    # 2. 明示 api_key が key_name より優先されること
+    with patch("google.genai.Client") as mock_sdk_cls:
+        client = GenAIClient(
+            model_name="gemini-4-neon",
+            api_key="  explicit-gemini-key  ",
+            key_name="gemini_work",
+        )
+        mock_sdk_cls.assert_called_once_with(api_key="explicit-gemini-key")
+        assert client.key_name == "GEMINI_WORK"
+        assert client.api_key_env == "GEMIO_API_KEY_GEMINI_WORK"
+
+    # 3. 未設定時は GEMINI_API_KEY があってもフォールバックしないこと
+    monkeypatch.setenv("GEMINI_API_KEY", "env-gemini-key-must-not-be-used")
+    monkeypatch.delenv("GEMIO_API_KEY_MISSING", raising=False)
+    with patch("google.genai.Client") as mock_sdk_cls:
+        with pytest.raises(ValueError) as exc_info:
+            GenAIClient(model_name="gemini-4-neon", key_name="missing")
+        message = str(exc_info.value)
+        assert "GEMIO_API_KEY_MISSING" in message
+        assert "env-gemini-key-must-not-be-used" not in message
+        mock_sdk_cls.assert_not_called()
+
+    # 空文字設定時も同様にフォールバックしないこと
+    monkeypatch.setenv("GEMIO_API_KEY_EMPTYKEY", "  ")
+    with patch("google.genai.Client") as mock_sdk_cls:
+        with pytest.raises(ValueError) as exc_info:
+            GenAIClient(model_name="gemini-4-neon", key_name="emptykey")
+        assert "GEMIO_API_KEY_EMPTYKEY" in str(exc_info.value)
+        mock_sdk_cls.assert_not_called()
+
+    # 4. key_name 未指定時は従来通り genai.Client() の既定解決
+    with patch("google.genai.Client") as mock_sdk_cls:
+        client = GenAIClient(model_name="gemini-4-neon")
+        mock_sdk_cls.assert_called_once_with()
+        assert client.key_name is None
+        assert client.api_key_env is None
+
+
+@pytest.mark.parametrize(
+    "bad_key_name",
+    [
+        "",
+        "   ",
+        "gemini-work",
+        "a" * 33,
+        "gemini!work",
+        "sk-proj-abc123",
+        "gemini work",
+    ],
+)
+def test_genai_client_invalid_key_name_raises_without_echo(monkeypatch, bad_key_name):
+    """形式不正な key_name は ValueError となり、エラーメッセージに入力生値が含まれないこと"""
+    with patch("google.genai.Client") as mock_sdk_cls:
+        with pytest.raises(ValueError) as exc_info:
+            GenAIClient(model_name="gemini-4-neon", key_name=bad_key_name)
+        message = str(exc_info.value)
+        stripped = bad_key_name.strip()
+        if stripped:
+            assert stripped not in message
+        mock_sdk_cls.assert_not_called()
+
+
+def test_genai_client_key_name_with_gemio_prefix_is_rejected_with_guidance(monkeypatch):
+    """GEMIO_API_KEY_ プレフィックスを重複指定した場合は専用案内エラーとなること"""
+    with patch("google.genai.Client") as mock_sdk_cls:
+        with pytest.raises(ValueError) as exc_info:
+            GenAIClient(model_name="gemini-4-neon", key_name="GEMIO_API_KEY_GEMINI_WORK")
+        message = str(exc_info.value)
+        assert "GEMIO_API_KEY_" in message
+        assert "除いた" in message
+        assert "GEMIO_API_KEY_GEMINI_WORK" not in message
+        mock_sdk_cls.assert_not_called()

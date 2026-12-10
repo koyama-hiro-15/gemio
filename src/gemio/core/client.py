@@ -20,6 +20,9 @@ from gemio.core.llm_client import (
     LLMClient,
     RETRYABLE_STATUS_CODES,
     TokenUsageTracker,
+    key_name_to_env_var,
+    normalize_api_key_name,
+    resolve_api_key_by_name,
 )
 from gemio.core.llm_types import (
     ChatMessage,
@@ -56,13 +59,45 @@ class GenAIClient(LLMClient):
         self,
         model_name: str = DEFAULT_AI_MODEL_NAME,
         api_key: str | None = None,
+        key_name: str | None = None,
         token_tracker: TokenUsageTracker | None = None,
     ) -> None:
-        if api_key:
-            self._sdk_client = genai.Client(api_key=api_key)
+        """
+        Gemini クライアントを初期化します。
+
+        API キーの解決優先順位:
+            1. 明示引数 `api_key`（`strip()` 後が非空）
+            2. `key_name` 指定時は環境変数 `GEMIO_API_KEY_<大文字識別子>` を参照
+               （未設定・空の場合は `ValueError`。`GEMINI_API_KEY` / `GOOGLE_API_KEY`
+               へは一切フォールバックしない）
+            3. いずれも未指定の場合は従来通り `genai.Client()` の既定解決
+
+        解決した API キーの生値はインスタンス属性として保持しません
+        （保持するのは `key_name` と導出される環境変数名のみ）。
+
+        Args:
+            model_name: 使用するモデル名（エイリアス可）。
+            api_key: 明示指定の API キー（最優先）。
+            key_name: API キー参照用の識別子（`GEMIO_API_KEY_<NAME>` を参照）。
+            token_tracker: トークン使用量トラッカー（任意）。
+
+        Raises:
+            ValueError: `key_name` が形式不正、または `key_name` 対応の環境変数が
+                未設定・空の場合。
+        """
+        normalized_key_name = normalize_api_key_name(key_name)
+
+        clean_api_key = api_key.strip() if isinstance(api_key, str) else ""
+        if clean_api_key:
+            self._sdk_client = genai.Client(api_key=clean_api_key)
+        elif normalized_key_name is not None:
+            # 未設定・空の場合は ValueError（GEMINI_API_KEY 等へのフォールバック禁止）
+            resolved_api_key = resolve_api_key_by_name(normalized_key_name)
+            self._sdk_client = genai.Client(api_key=resolved_api_key)
         else:
             self._sdk_client = genai.Client()
         self.model_name = resolve_model_name(model_name)
+        self.key_name: str | None = normalized_key_name
         self.token_tracker = token_tracker or TokenUsageTracker()
 
         self._cache_lock = threading.Lock()
@@ -74,6 +109,13 @@ class GenAIClient(LLMClient):
     def provider_name(self) -> str:
         """プロバイダ識別子 'gemini' を返します。"""
         return "gemini"
+
+    @property
+    def api_key_env(self) -> str | None:
+        """参照先の環境変数名（`GEMIO_API_KEY_<NAME>`）を返します（未指定時は None）。"""
+        if self.key_name:
+            return key_name_to_env_var(self.key_name)
+        return None
 
     def set_model(self, model_name: str) -> None:
         """使用するAIモデルを変更します（エイリアス指定にも対応）。"""

@@ -8,7 +8,12 @@ import openai
 import pytest
 
 from gemio.core.agent import ChatAgent
-from gemio.core.llm_client import LLMClient, TokenUsageTracker
+from gemio.core.llm_client import (
+    LLMClient,
+    TokenUsageTracker,
+    is_loopback_base_url,
+    validate_base_url,
+)
 from gemio.core.llm_types import (
     ChatMessage,
     GenerationConfig,
@@ -498,3 +503,195 @@ def test_openai_client_preserves_provider_extra_fields_roundtrip_without_side_ef
         assert direct_plain.assistant_message is not None
         assert direct_plain.assistant_message.provider_name is None
         assert direct_plain.assistant_message.provider_payload is None
+
+
+def test_openai_client_key_name_resolution_priority_and_no_fallback(monkeypatch):
+    """
+    1. key_name 指定時（小文字・前後空白含む）に GEMIO_API_KEY_<大文字> が参照され、
+       client.key_name / client.api_key_env が正しく設定されること
+    2. 明示 api_key が key_name より優先されること
+    3. key_name 対応の環境変数が未設定/空のとき、OPENAI_API_KEY が設定されていても
+       フォールバックせず ValueError となること
+    4. 解決した API キーの生値がインスタンス属性に保持されないこと
+    """
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.setenv("GEMIO_API_KEY_OPENROUTER", "sk-or-v1-secret-value")
+
+    # 1. key_name による解決（小文字・前後空白の正規化）
+    with patch("openai.OpenAI") as mock_sdk_cls:
+        client = OpenAICompatClient(
+            model_name="anthropic/claude-3.7-sonnet",
+            base_url="https://openrouter.ai/api/v1",
+            key_name="  openrouter  ",
+        )
+        mock_sdk_cls.assert_called_once_with(
+            api_key="sk-or-v1-secret-value",
+            base_url="https://openrouter.ai/api/v1",
+            timeout=DEFAULT_OPENAI_TIMEOUT,
+            max_retries=0,
+        )
+        assert client.key_name == "OPENROUTER"
+        assert client.api_key_env == "GEMIO_API_KEY_OPENROUTER"
+        # 解決した API キーの生値は属性として保持しないこと
+        assert not hasattr(client, "api_key")
+        assert "sk-or-v1-secret-value" not in repr(vars(client))
+
+    # 2. 明示 api_key が key_name より優先されること
+    with patch("openai.OpenAI") as mock_sdk_cls:
+        client = OpenAICompatClient(
+            model_name="gpt-4o",
+            api_key="  explicit-key  ",
+            key_name="openrouter",
+        )
+        mock_sdk_cls.assert_called_once_with(
+            api_key="explicit-key",
+            base_url=None,
+            timeout=DEFAULT_OPENAI_TIMEOUT,
+            max_retries=0,
+        )
+        assert client.key_name == "OPENROUTER"
+        assert client.api_key_env == "GEMIO_API_KEY_OPENROUTER"
+
+    # 3. 未設定時は OPENAI_API_KEY があってもフォールバックしないこと
+    monkeypatch.setenv("OPENAI_API_KEY", "env-key-must-not-be-used")
+    monkeypatch.delenv("GEMIO_API_KEY_MISSING", raising=False)
+    with patch("openai.OpenAI") as mock_sdk_cls:
+        with pytest.raises(ValueError) as exc_info:
+            OpenAICompatClient(model_name="gpt-4o", key_name="missing")
+        message = str(exc_info.value)
+        assert "GEMIO_API_KEY_MISSING" in message
+        assert "env-key-must-not-be-used" not in message
+        mock_sdk_cls.assert_not_called()
+
+    # 空文字設定時も同様にフォールバックしないこと
+    monkeypatch.setenv("GEMIO_API_KEY_EMPTYKEY", "   ")
+    with patch("openai.OpenAI") as mock_sdk_cls:
+        with pytest.raises(ValueError) as exc_info:
+            OpenAICompatClient(model_name="gpt-4o", key_name="emptykey")
+        assert "GEMIO_API_KEY_EMPTYKEY" in str(exc_info.value)
+        mock_sdk_cls.assert_not_called()
+
+    # 4. key_name 未指定時は従来通り OPENAI_API_KEY -> ダミーキー
+    with patch("openai.OpenAI") as mock_sdk_cls:
+        client = OpenAICompatClient(model_name="gpt-4o")
+        mock_sdk_cls.assert_called_once_with(
+            api_key="env-key-must-not-be-used",
+            base_url=None,
+            timeout=DEFAULT_OPENAI_TIMEOUT,
+            max_retries=0,
+        )
+        assert client.key_name is None
+        assert client.api_key_env is None
+
+
+@pytest.mark.parametrize(
+    "bad_key_name",
+    [
+        "",
+        "   ",
+        "open-router",
+        "a" * 33,
+        "open!router",
+        "sk-proj-abc123",
+        "gemio api key",
+    ],
+)
+def test_openai_client_invalid_key_name_raises_without_echo(monkeypatch, bad_key_name):
+    """形式不正な key_name は ValueError となり、エラーメッセージに入力生値が含まれないこと"""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with patch("openai.OpenAI") as mock_sdk_cls:
+        with pytest.raises(ValueError) as exc_info:
+            OpenAICompatClient(model_name="gpt-4o", key_name=bad_key_name)
+        message = str(exc_info.value)
+        stripped = bad_key_name.strip()
+        if stripped:
+            assert stripped not in message
+        mock_sdk_cls.assert_not_called()
+
+
+def test_openai_client_key_name_with_gemio_prefix_is_rejected_with_guidance(monkeypatch):
+    """GEMIO_API_KEY_ プレフィックスを重複指定した場合は専用案内エラーとなること"""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with patch("openai.OpenAI") as mock_sdk_cls:
+        with pytest.raises(ValueError) as exc_info:
+            OpenAICompatClient(model_name="gpt-4o", key_name="GEMIO_API_KEY_OPENROUTER")
+        message = str(exc_info.value)
+        assert "GEMIO_API_KEY_" in message
+        assert "除いた" in message
+        # 入力された生文字列（フル環境変数名）はエコーバックしないこと
+        assert "GEMIO_API_KEY_OPENROUTER" not in message
+        mock_sdk_cls.assert_not_called()
+
+
+def test_validate_base_url_and_is_loopback_base_url_helpers():
+    """validate_base_url / is_loopback_base_url の許可・拒否判定と非エコーバックを検証する"""
+    assert validate_base_url(None) is None
+    assert validate_base_url("   ") is None
+    assert (
+        validate_base_url("https://openrouter.ai/api/v1")
+        == "https://openrouter.ai/api/v1"
+    )
+    assert (
+        validate_base_url("  http://localhost:11434/v1  ")
+        == "http://localhost:11434/v1"
+    )
+    assert validate_base_url("HTTPS://Example.COM/v1") == "HTTPS://Example.COM/v1"
+
+    with pytest.raises(ValueError):
+        validate_base_url(123)  # type: ignore[arg-type]
+
+    # スキーム・ホスト名の不正は拒否されること
+    for bad_url in (
+        "file:///etc/passwd",
+        "ftp://example.com/v1",
+        "https://",
+        "not-a-url",
+    ):
+        with pytest.raises(ValueError):
+            validate_base_url(bad_url)
+
+    # 資格情報・クエリ・フラグメントを含む URL は拒否され、生値がエラー文に露出しないこと
+    for bad_url in (
+        "https://user:pass@host/v1",
+        "https://host/v1?api_key=secret",
+        "https://host/v1#fragment",
+    ):
+        with pytest.raises(ValueError) as exc_info:
+            validate_base_url(bad_url)
+        message = str(exc_info.value)
+        assert bad_url not in message
+        assert "pass" not in message
+        assert "secret" not in message
+
+    assert is_loopback_base_url("http://localhost:11434/v1") is True
+    assert is_loopback_base_url("http://127.0.0.1:8080/v1") is True
+    assert is_loopback_base_url("http://[::1]:8080/v1") is True
+    assert is_loopback_base_url("https://openrouter.ai/api/v1") is False
+    assert is_loopback_base_url("http://192.168.1.10:8080/v1") is False
+    assert is_loopback_base_url("not-a-url") is False
+
+
+def test_openai_client_rejects_unsafe_base_url_without_echo(monkeypatch):
+    """OpenAICompatClient が安全でない base_url（引数・環境変数由来）を拒否し、生値を露出しないこと"""
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+
+    with patch("openai.OpenAI") as mock_sdk_cls:
+        with pytest.raises(ValueError) as exc_info:
+            OpenAICompatClient(
+                model_name="gpt-4o",
+                base_url="https://user:pass@evil.example/v1",
+            )
+        message = str(exc_info.value)
+        assert "pass" not in message
+        assert "evil.example" not in message
+        mock_sdk_cls.assert_not_called()
+
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://host/v1?api_key=secret")
+    with patch("openai.OpenAI") as mock_sdk_cls:
+        with pytest.raises(ValueError) as exc_info:
+            OpenAICompatClient(model_name="gpt-4o")
+        message = str(exc_info.value)
+        assert "secret" not in message
+        mock_sdk_cls.assert_not_called()

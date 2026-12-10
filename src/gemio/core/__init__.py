@@ -6,8 +6,15 @@ from gemio.core.agent import (
 from gemio.core.client import GenAIClient
 from gemio.core.openai_client import OpenAICompatClient
 from gemio.core.llm_client import (
+    API_KEY_NAME_PATTERN,
+    GEMIO_API_KEY_PREFIX,
     LLMClient,
     TokenUsageTracker,
+    is_loopback_base_url,
+    key_name_to_env_var,
+    normalize_api_key_name,
+    resolve_api_key_by_name,
+    validate_base_url,
 )
 from gemio.core.llm_types import (
     ChatMessage,
@@ -122,6 +129,13 @@ __all__ = [
     "OpenAICompatClient",
     "LLMClient",
     "TokenUsageTracker",
+    "GEMIO_API_KEY_PREFIX",
+    "API_KEY_NAME_PATTERN",
+    "normalize_api_key_name",
+    "key_name_to_env_var",
+    "resolve_api_key_by_name",
+    "validate_base_url",
+    "is_loopback_base_url",
     "MessageRole",
     "ToolCall",
     "ToolResult",

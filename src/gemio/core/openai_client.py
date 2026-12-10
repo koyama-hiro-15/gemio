@@ -21,6 +21,10 @@ from gemio.core.llm_client import (
     LLMClient,
     RETRYABLE_STATUS_CODES,
     TokenUsageTracker,
+    key_name_to_env_var,
+    normalize_api_key_name,
+    resolve_api_key_by_name,
+    validate_base_url,
 )
 from gemio.core.llm_types import (
     ChatMessage,
@@ -58,19 +62,54 @@ class OpenAICompatClient(LLMClient):
         model_name: str,
         api_key: str | None = None,
         base_url: str | None = None,
+        key_name: str | None = None,
         token_tracker: TokenUsageTracker | None = None,
         timeout: float = DEFAULT_OPENAI_TIMEOUT,
     ) -> None:
+        """
+        OpenAI 互換クライアントを初期化します。
+
+        API キーの解決優先順位:
+            1. 明示引数 `api_key`（`strip()` 後が非空）
+            2. `key_name` 指定時は環境変数 `GEMIO_API_KEY_<大文字識別子>` を参照
+               （未設定・空の場合は `ValueError`。`OPENAI_API_KEY` やダミー値へは
+               一切フォールバックしない）
+            3. いずれも未指定の場合は従来通り `OPENAI_API_KEY` -> ダミーキー
+
+        解決した API キーの生値はインスタンス属性として保持しません
+        （保持するのは `key_name` と導出される環境変数名のみ）。
+
+        Args:
+            model_name: 使用するモデル名（必須）。
+            api_key: 明示指定の API キー（最優先）。
+            base_url: OpenAI 互換 API のベース URL（未指定時は `OPENAI_BASE_URL`）。
+            key_name: API キー参照用の識別子（`GEMIO_API_KEY_<NAME>` を参照）。
+            token_tracker: トークン使用量トラッカー（任意）。
+            timeout: リクエストタイムアウト秒数。
+
+        Raises:
+            ValueError: `model_name` が空、`key_name` が形式不正、`key_name` 対応の
+                環境変数が未設定・空、または `base_url` が安全性検証に違反した場合。
+        """
         clean_model = (model_name or "").strip()
         if not clean_model:
             raise ValueError("OpenAI 互換クライアントでは model_name の指定が必須です。")
 
-        effective_api_key = (
-            (api_key or "").strip()
-            or os.environ.get("OPENAI_API_KEY", "").strip()
-            or DEFAULT_DUMMY_OPENAI_API_KEY
-        )
-        effective_base_url = (
+        normalized_key_name = normalize_api_key_name(key_name)
+
+        clean_api_key = (api_key or "").strip()
+        if clean_api_key:
+            effective_api_key = clean_api_key
+        elif normalized_key_name is not None:
+            # 未設定・空の場合は ValueError（他環境変数・ダミー値へのフォールバック禁止）
+            effective_api_key = resolve_api_key_by_name(normalized_key_name)
+        else:
+            effective_api_key = (
+                os.environ.get("OPENAI_API_KEY", "").strip()
+                or DEFAULT_DUMMY_OPENAI_API_KEY
+            )
+
+        effective_base_url = validate_base_url(
             (base_url or "").strip()
             or os.environ.get("OPENAI_BASE_URL", "").strip()
             or None
@@ -78,6 +117,7 @@ class OpenAICompatClient(LLMClient):
 
         self.model_name = clean_model
         self.base_url = effective_base_url
+        self.key_name: str | None = normalized_key_name
         self.token_tracker = token_tracker or TokenUsageTracker()
 
         # リトライ制御と警告ログ通知を LLMClient._execute_with_retry() へ一本化するため max_retries=0 とする
@@ -92,6 +132,13 @@ class OpenAICompatClient(LLMClient):
     def provider_name(self) -> str:
         """プロバイダ識別子 'openai' を返します。"""
         return "openai"
+
+    @property
+    def api_key_env(self) -> str | None:
+        """参照先の環境変数名（`GEMIO_API_KEY_<NAME>`）を返します（未指定時は None）。"""
+        if self.key_name:
+            return key_name_to_env_var(self.key_name)
+        return None
 
     def set_model(self, model_name: str) -> None:
         """使用するAIモデルを変更します（Gemini エイリアスは適用しません）。"""
