@@ -31,6 +31,20 @@ from gemio.app.config import (
     validate_project_dir,
 )
 from gemio.app.controller import GemioController
+from gemio.app.profiles import (
+    ALLOWED_PROFILE_FIELDS,
+    ALLOWED_TOP_LEVEL_FIELDS,
+    FORBIDDEN_SECRET_FIELDS,
+    MAX_PROFILES_FILE_BYTES,
+    PROFILES_FILENAME,
+    PROFILE_NAME_PATTERN,
+    ConnectionProfile,
+    ProfileCatalog,
+    ProfileConfigError,
+    format_profiles_listing,
+    get_default_profiles_path,
+    load_profile_catalog,
+)
 from gemio.app.secrets import (
     SecretStore,
     TrustStatus,
@@ -43,22 +57,31 @@ from gemio.app.state import (
 )
 
 __all__ = [
+    "ALLOWED_PROFILE_FIELDS",
+    "ALLOWED_TOP_LEVEL_FIELDS",
     "APP_DEFAULT_MAX_ITERATIONS",
     "AppConfig",
     "AppStartupError",
     "ChatPromptInput",
     "ClearCommand",
     "CompactCommand",
+    "ConnectionProfile",
     "ContextHealth",
     "CopyCommand",
     "EditModeCommand",
     "ExitCommand",
+    "FORBIDDEN_SECRET_FIELDS",
     "GemioController",
     "HelpCommand",
     "InteractionHandler",
+    "MAX_PROFILES_FILE_BYTES",
     "MaterialsCommand",
     "ModelCommand",
+    "PROFILES_FILENAME",
+    "PROFILE_NAME_PATTERN",
     "ParsedInput",
+    "ProfileCatalog",
+    "ProfileConfigError",
     "RedrawCommand",
     "RewindCommand",
     "SandboxCommand",
@@ -69,7 +92,10 @@ __all__ = [
     "TrustModeCommand",
     "TrustStatus",
     "TrustedProjectToolsStore",
+    "format_profiles_listing",
+    "get_default_profiles_path",
     "get_default_trust_store_path",
+    "load_profile_catalog",
     "parse_slash_command",
     "validate_project_dir",
 ]
