@@ -46,15 +46,24 @@ class WelcomeBanner(Static):
             appr_style = "bold green"
         body.append(f"{snap.approval_display_label}\n", style=appr_style)
 
+        if snap.profile_name:
+            body.append("  Profile : ", style="bold cyan")
+            body.append(f"{snap.profile_name}\n")
+
         body.append("  Model   : ", style="bold cyan")
         if snap.provider_name == "gemini":
-            body.append(f"{snap.current_model}\n\n")
+            body.append(f"{snap.current_model}\n")
         else:
             body.append(f"{snap.current_model} ({snap.provider_name})\n")
             if snap.base_url:
                 body.append("  BaseURL : ", style="bold cyan")
                 body.append(f"{snap.base_url}\n")
-            body.append("\n")
+
+        if snap.api_key_env:
+            body.append("  KeyEnv  : ", style="bold cyan")
+            body.append(f"{snap.api_key_env}\n")
+
+        body.append("\n")
 
         body.append(
             "  送信: Ctrl+J  |  改行: Enter  |  全選択・消去: F7 ➔ Backspace  |  中断: Esc\n",

@@ -242,3 +242,172 @@ def test_controller_from_args_composes_system_instructions(tmp_path):
         assert "【外部情報および不確実な事実に関するルール】" in dev_inst
         assert "run_sandbox_command" in dev_inst
         ctrl_dev.close()
+
+
+# =========================================================================
+# Stage 3: --key-name / -p (--profile) / --list-profiles の CLI テスト
+# =========================================================================
+
+DUMMY_KEY_VALUE = "DUMMY_SECRET_VALUE_SHOULD_NEVER_LEAK"
+
+PROFILES_TOML_FOR_CLI = """
+default_profile = "openrouter"
+
+[profiles.openrouter]
+provider = "openai"
+base_url = "https://openrouter.ai/api/v1"
+model = "anthropic/claude-3.7-sonnet"
+key_name = "openrouter"
+description = "OpenRouter 経由 Claude"
+
+[profiles.gemini-work]
+provider = "gemini"
+model = "default"
+"""
+
+
+def _write_profiles(home_dir: Path, content: str = PROFILES_TOML_FOR_CLI) -> Path:
+    """`<home_dir>/.gemio/profiles.toml` を作成してパスを返すテスト用ヘルパー。"""
+    gemio_dir = home_dir / ".gemio"
+    gemio_dir.mkdir(parents=True, exist_ok=True)
+    path = gemio_dir / "profiles.toml"
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def test_parse_args_key_name_profile_and_list_profiles():
+    """`--key-name` / `-p` / `--profile` / `--list-profiles` の解析が正確であること"""
+    default_args = parse_args([])
+    assert default_args.key_name is None
+    assert default_args.profile is None
+    assert default_args.list_profiles is False
+
+    long_args = parse_args(
+        [
+            "--key-name",
+            "openrouter",
+            "--profile",
+            "openrouter",
+            "--list-profiles",
+        ]
+    )
+    assert long_args.key_name == "openrouter"
+    assert long_args.profile == "openrouter"
+    assert long_args.list_profiles is True
+
+    short_args = parse_args(["-p", "local-ollama", "--key-name", "work"])
+    assert short_args.profile == "local-ollama"
+    assert short_args.key_name == "work"
+    assert short_args.list_profiles is False
+
+
+def test_list_profiles_works_without_tty_and_never_prints_env_values(
+    tmp_path,
+    capsys,
+    monkeypatch,
+):
+    """
+    1. --list-profiles は非 TTY 環境でも終了コード 0 でプロファイル一覧を stdout 出力すること
+    2. 環境変数の「値」を一切出力しないこと（設定有無のみ）
+    3. 設定ファイル不在時は案内を出力して終了コード 0 となること
+    4. 壊れた profiles.toml では終了コード 1 となること
+    """
+    monkeypatch.setenv("GEMIO_API_KEY_OPENROUTER", DUMMY_KEY_VALUE)
+
+    def _run_list_profiles_non_tty(home_dir: Path) -> tuple[int, str, str]:
+        """非 TTY の stdin/stdout で run_cli を実行し、(終了コード, stdout, stderr) を返す。"""
+        fake_out = _FakeTTYStream(False)
+        fake_err = _FakeTTYStream(False)
+        with patch("sys.stdin", _FakeTTYStream(False)), \
+             patch("sys.stdout", fake_out), \
+             patch("sys.stderr", fake_err):
+            code = run_cli(["--list-profiles"], user_home_dir=home_dir)
+        return code, fake_out.getvalue(), fake_err.getvalue()
+
+    # 1 & 2. 非 TTY 環境でも一覧表示できること
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_profiles(home)
+    code, out, _err = _run_list_profiles_non_tty(home)
+    assert code == 0
+    assert "openrouter" in out
+    assert "GEMIO_API_KEY_OPENROUTER" in out
+    assert "設定済" in out
+    assert DUMMY_KEY_VALUE not in out
+
+    # 3. 設定ファイル不在時は案内を出して 0
+    empty_home = tmp_path / "empty-home"
+    empty_home.mkdir()
+    code_missing, out_missing, _err_missing = _run_list_profiles_non_tty(empty_home)
+    assert code_missing == 0
+    assert "profiles.toml" in out_missing
+    assert DUMMY_KEY_VALUE not in out_missing
+
+    # 4. 壊れた profiles.toml は終了コード 1（stderr へエラー出力）
+    broken_home = tmp_path / "broken-home"
+    broken_home.mkdir()
+    _write_profiles(broken_home, "this is not toml [[[")
+    code_broken, _out_broken, err_broken = _run_list_profiles_non_tty(broken_home)
+    assert code_broken == 1
+    assert "プロファイル設定の読み込みに失敗しました" in err_broken
+
+
+def test_cli_preflight_failures_for_key_name_and_profile(
+    tmp_path,
+    capsys,
+    monkeypatch,
+):
+    """
+    `--key-name` / `--profile` 指定時のプリフライト失敗（未設定環境変数・形式不正・
+    未定義プロファイル）が終了コード 1 となり、GEMINI_API_KEY の誤案内をしないこと
+    """
+    monkeypatch.delenv("GEMIO_API_KEY_OPENROUTER", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", DUMMY_KEY_VALUE)
+
+    # 1. --key-name の対応環境変数が未設定
+    with patch("sys.stdin", _FakeTTYStream(True)), \
+         patch("sys.stdout", _FakeTTYStream(True)):
+        assert run_cli([str(tmp_path), "--key-name", "openrouter"], user_home_dir=tmp_path) == 1
+    err_key = capsys.readouterr().err
+    assert "GEMIO_API_KEY_OPENROUTER" in err_key
+    assert "GEMINI_API_KEY にAPIキーを設定してください" not in err_key
+    assert DUMMY_KEY_VALUE not in err_key
+
+    # 2. --key-name の形式不正（生キー誤入力）
+    with patch("sys.stdin", _FakeTTYStream(True)), \
+         patch("sys.stdout", _FakeTTYStream(True)):
+        assert run_cli([str(tmp_path), "--key-name", "sk-proj-leaked"], user_home_dir=tmp_path) == 1
+    err_invalid = capsys.readouterr().err
+    assert "sk-proj" not in err_invalid
+    assert "GEMINI_API_KEY にAPIキーを設定してください" not in err_invalid
+
+    # 3. 未定義プロファイル
+    home = tmp_path / "home"
+    home.mkdir()
+    _write_profiles(home)
+    with patch("sys.stdin", _FakeTTYStream(True)), \
+         patch("sys.stdout", _FakeTTYStream(True)):
+        assert run_cli([str(tmp_path), "-p", "no-such-profile"], user_home_dir=home) == 1
+    err_profile = capsys.readouterr().err
+    assert "no-such-profile" in err_profile
+    assert "GEMINI_API_KEY にAPIキーを設定してください" not in err_profile
+
+
+def test_cli_value_error_does_not_misguide_gemini_key_for_key_name_or_profile(
+    tmp_path,
+    capsys,
+):
+    """
+    `--key-name` / `--profile` 経由の ValueError では GEMINI_API_KEY の設定案内を出さないこと
+    """
+    for extra_args in (["--key-name", "openrouter"], ["-p", "openrouter"]):
+        with patch("sys.stdin", _FakeTTYStream(True)), \
+             patch("sys.stdout", _FakeTTYStream(True)), \
+             patch(
+                 "gemio.cli.main.create_controller_from_args",
+                 side_effect=ValueError("Missing key inputs argument!"),
+             ):
+            assert run_cli([str(tmp_path), *extra_args]) == 1
+        err_out = capsys.readouterr().err
+        assert "GEMINI_API_KEY にAPIキーを設定してください" not in err_out
+        assert "初期化に失敗しました" in err_out

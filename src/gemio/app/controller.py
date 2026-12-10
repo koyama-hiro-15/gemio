@@ -7,6 +7,7 @@ LLMClient（デフォルト: GenAIClient）、ChatSession、ChatAgent、SecretSt
 型付きユースケースAPIを提供します。
 """
 
+import os
 from pathlib import Path
 import threading
 from typing import Any, Callable
@@ -17,7 +18,11 @@ from gemio.app.secrets import SecretStore, TrustStatus, TrustedProjectToolsStore
 from gemio.app.state import SessionSnapshot
 from gemio.core.agent import ChatAgent, ChatTurnResult
 from gemio.core.client import GenAIClient
-from gemio.core.llm_client import LLMClient, TokenUsageTracker
+from gemio.core.llm_client import (
+    LLMClient,
+    TokenUsageTracker,
+    is_loopback_base_url,
+)
 from gemio.core.openai_client import OpenAICompatClient
 from gemio.core.context import (
     ChatSession,
@@ -269,15 +274,18 @@ class GemioController:
                 model_name=self.current_model,
                 api_key=api_key,
                 base_url=self.config.base_url,
+                key_name=self.config.key_name,
                 token_tracker=self.token_tracker,
             )
         else:
             self.ai_client = GenAIClient(
                 model_name=self.current_model,
                 api_key=api_key,
+                key_name=self.config.key_name,
                 token_tracker=self.token_tracker,
             )
         self.current_model = self.ai_client.model_name
+        self._warn_on_plaintext_http_with_real_key(api_key=api_key)
         self.chat_agent = ChatAgent(
             client=self.ai_client,
             session=self.chat_session,
@@ -288,6 +296,39 @@ class GemioController:
             on_prompt_start=self.project.on_prompt_start,
             on_prompt_end=self.project.on_prompt_end,
         )
+
+    def _warn_on_plaintext_http_with_real_key(self, api_key: str | None = None) -> None:
+        """
+        非ループバック先への平文 HTTP 接続かつ実 API キー使用時に起動警告を追加します。
+
+        社内閉域プロキシ等の正当な利用を妨げないようブロックはせず、注意喚起のみを行います。
+        警告メッセージには API キーの値（およびキー由来の情報）を含めません。
+        """
+        if self.config.provider != "openai":
+            return
+
+        base_url = self.config.base_url
+        if not isinstance(base_url, str) or not base_url.strip():
+            return
+        if not base_url.strip().lower().startswith("http://"):
+            return
+        if is_loopback_base_url(base_url):
+            return
+
+        explicit_key = bool(isinstance(api_key, str) and api_key.strip())
+        key_name_specified = bool(self.config.key_name)
+        env_key_present = bool(os.environ.get("OPENAI_API_KEY", "").strip())
+        if not (explicit_key or key_name_specified or env_key_present):
+            return
+
+        warning = (
+            "[警告] 非ループバック先へ平文 HTTP (http://) で接続します: "
+            f"{base_url.strip()}\n"
+            "API キーが暗号化されずにネットワーク上を流れます。"
+            "信頼できる閉域網内であることを確認するか、https:// の利用を検討してください。"
+        )
+        if warning not in self.startup_warnings:
+            self.startup_warnings.append(warning)
 
     def bind_interaction_handler(self, handler: InteractionHandler | None) -> None:
         """TUI ブリッジ等の対話確認ハンドラを動的にバインドします。"""
@@ -590,6 +631,9 @@ class GemioController:
             pending_project_tools_count=len(self._pending_project_tools),
             provider_name=self.config.provider,
             base_url=self.config.base_url,
+            profile_name=self.config.profile_name,
+            key_name=self.config.key_name,
+            api_key_env=self.config.api_key_env,
         )
 
     def inspect_sandbox(self) -> dict[str, Any]:

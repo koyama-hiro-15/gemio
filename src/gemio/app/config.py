@@ -3,6 +3,10 @@ Gemio アプリケーション起動設定（AppConfig）および起動前検�
 
 本モジュールは UI フレームワーク（Textual 等）や sys.exit に依存せず、
 設定値の正規化と起動前ディレクトリ検証を行います。
+
+接続先プロファイル（`~/.gemio/profiles.toml`）と CLI 明示引数の 4 層マージ
+（CLI 明示引数 > 適用プロファイル > 環境変数フォールバック > 組み込み既定値）を
+本モジュールへ集約し、API キーの生値は一切保持しません。
 """
 
 from dataclasses import dataclass
@@ -10,6 +14,18 @@ import os
 from pathlib import Path
 from typing import Any
 
+from gemio.app.profiles import (
+    ConnectionProfile,
+    ProfileCatalog,
+    ProfileConfigError,
+    load_profile_catalog,
+)
+from gemio.core.llm_client import (
+    key_name_to_env_var,
+    normalize_api_key_name,
+    resolve_api_key_by_name,
+    validate_base_url,
+)
 from gemio.core.models import (
     DEFAULT_AI_MODEL_NAME,
     VALID_PROVIDERS,
@@ -47,7 +63,13 @@ def validate_project_dir(raw_dir: str | Path) -> Path:
 
 @dataclass(frozen=True)
 class AppConfig:
-    """Gemio アプリケーションセッションの正規化済み起動設定。"""
+    """
+    Gemio アプリケーションセッションの正規化済み起動設定。
+
+    セキュリティ要件:
+        API キーの生値は一切保持せず、`key_name`（識別子）と、そこから導出される
+        参照先環境変数名（`api_key_env`）のみを保持します。
+    """
 
     project_path: Path
     initial_model: str = DEFAULT_AI_MODEL_NAME
@@ -59,57 +81,164 @@ class AppConfig:
     requested_trust: bool = False
     dynamic_tools: bool = False
     max_iterations: int = APP_DEFAULT_MAX_ITERATIONS
+    profile_name: str | None = None
+    key_name: str | None = None
 
     @property
     def resolved_initial_model(self) -> str:
         """プロバイダに応じて解決済みの初期AIモデル名を返します。"""
         return resolve_model_name(self.initial_model, provider=self.provider)
 
+    @property
+    def api_key_env(self) -> str | None:
+        """`key_name` に対応する参照先環境変数名（例: `GEMIO_API_KEY_OPENROUTER`）を返します。"""
+        if not self.key_name:
+            return None
+        return key_name_to_env_var(self.key_name)
+
     @classmethod
-    def from_namespace(cls, args: Any) -> "AppConfig":
-        """argparse.Namespace 等の引数オブジェクトから検証済み AppConfig を構築します。"""
+    def from_namespace(
+        cls,
+        args: Any,
+        *,
+        user_home_dir: str | Path | None = None,
+        profiles_path: str | Path | None = None,
+    ) -> "AppConfig":
+        """
+        argparse.Namespace 等の引数オブジェクトから検証済み AppConfig を構築します。
+
+        プロファイル選択ロジック:
+            * `--profile` / `-p` 明示指定時: 該当プロファイルを適用（不在時は `AppStartupError`）。
+            * `--profile` 未指定かつ `--provider` / `--base-url` も未指定時:
+              `default_profile` があれば適用。
+            * `--profile` 未指定かつ `--provider` / `--base-url` を明示指定時:
+              `default_profile` は暗黙適用しない。
+
+        マージ優先順位:
+            CLI 明示引数 > 適用プロファイル > 既存環境変数フォールバック > 組み込み既定値
+
+        Args:
+            args: `project_dir` / `provider` / `base_url` / `model` / `key_name` /
+                `profile` 等を持つ引数オブジェクト。
+            user_home_dir: ホームディレクトリの上書き指定（テスト用 DI）。
+            profiles_path: プロファイル設定ファイルパスの明示指定（テスト用 DI）。
+
+        Returns:
+            検証・正規化済みの `AppConfig`。
+
+        Raises:
+            AppStartupError: ディレクトリ検証、プロファイル読込・選択、URL 検証、
+                キー識別子検証、環境変数存在検証、または必須モデル未指定の場合。
+        """
         raw_dir = getattr(args, "project_dir", ".")
         validated_path = validate_project_dir(raw_dir)
 
-        raw_base_url = getattr(args, "base_url", None)
-        cli_base_url = (
-            raw_base_url.strip()
-            if isinstance(raw_base_url, str) and raw_base_url.strip()
-            else None
-        )
+        # --- CLI 生引数の抽出 ---------------------------------------------
+        raw_profile = getattr(args, "profile", None)
+        cli_profile_name: str | None = None
+        if raw_profile is not None:
+            if not isinstance(raw_profile, str) or not raw_profile.strip():
+                raise AppStartupError(
+                    "エラー: --profile (-p) にはプロファイル名を指定してください"
+                    "（例: -p openrouter）。"
+                )
+            cli_profile_name = raw_profile.strip()
 
         raw_provider = getattr(args, "provider", None)
+        cli_provider: str | None = None
         if isinstance(raw_provider, str) and raw_provider.strip():
-            provider = raw_provider.strip().lower()
-            if provider not in VALID_PROVIDERS:
+            candidate_provider = raw_provider.strip().lower()
+            if candidate_provider not in VALID_PROVIDERS:
                 raise AppStartupError(
                     f"エラー: 未対応のプロバイダが指定されました: {raw_provider} "
                     f"(指定可能: {', '.join(VALID_PROVIDERS)})"
                 )
+            cli_provider = candidate_provider
+
+        raw_base_url = getattr(args, "base_url", None)
+        try:
+            cli_base_url = validate_base_url(raw_base_url)
+        except ValueError as err:
+            raise AppStartupError(f"エラー: {err}") from None
+
+        raw_model = getattr(args, "model", None)
+        cli_model = (
+            raw_model.strip()
+            if isinstance(raw_model, str) and raw_model.strip()
+            else None
+        )
+
+        raw_key_name = getattr(args, "key_name", None)
+        cli_key_name: str | None = None
+        if raw_key_name is not None:
+            try:
+                cli_key_name = normalize_api_key_name(raw_key_name)
+            except ValueError as err:
+                raise AppStartupError(f"エラー: {err}") from None
+
+        # --- プロファイル選択 ---------------------------------------------
+        selected_profile = cls._select_profile(
+            cli_profile_name=cli_profile_name,
+            cli_provider=cli_provider,
+            cli_base_url=cli_base_url,
+            user_home_dir=user_home_dir,
+            profiles_path=profiles_path,
+        )
+
+        # --- provider 決定（CLI > base_url 自動判定 > プロファイル > 既定） ---
+        if cli_provider is not None:
+            provider = cli_provider
         elif cli_base_url is not None:
             provider = "openai"
+        elif selected_profile is not None:
+            provider = selected_profile.effective_provider
         else:
             provider = "gemini"
 
+        profile_base_url = selected_profile.base_url if selected_profile else None
+
+        # --- 矛盾ガード: gemini と base_url の同居禁止 ----------------------
+        if provider == "gemini" and (cli_base_url or profile_base_url):
+            raise AppStartupError(
+                "エラー: provider='gemini' と base_url は同時に指定できません。"
+                "OpenAI 互換サーバーへ接続する場合は `--provider openai` を"
+                "併せて指定してください。"
+            )
+
+        # --- effective_base_url 決定 --------------------------------------
         if provider == "openai":
-            effective_base_url = cli_base_url or (
-                os.environ.get("OPENAI_BASE_URL", "").strip() or None
+            effective_base_url = (
+                cli_base_url
+                or profile_base_url
+                or cls._resolve_env_base_url()
             )
         else:
             effective_base_url = None
 
-        raw_model = getattr(args, "model", None)
-        clean_model = raw_model.strip() if isinstance(raw_model, str) else ""
+        # --- effective_key_name 決定 ＆ Fail-Fast 環境変数存在検証 --------
+        effective_key_name = cli_key_name or (
+            selected_profile.key_name if selected_profile else None
+        )
+        if effective_key_name:
+            try:
+                # 起動前検証のみを行い、取得したキー生値は破棄する（保持しない）
+                resolve_api_key_by_name(effective_key_name)
+            except ValueError as err:
+                raise AppStartupError(f"エラー: {err}") from None
+
+        # --- initial_model 決定 -------------------------------------------
+        profile_model = selected_profile.model if selected_profile else None
+        effective_model = cli_model or profile_model
         if provider == "openai":
-            if not clean_model:
+            if not effective_model:
                 raise AppStartupError(
                     "エラー: OpenAI 互換プロバイダ（--provider openai / --base-url）では "
                     "--model (-m) の指定が必須です。使用するモデル名を指定して再実行してください。"
                 )
-            resolved_initial = resolve_model_name(clean_model, provider="openai")
+            resolved_initial = resolve_model_name(effective_model, provider="openai")
         else:
             resolved_initial = resolve_model_name(
-                clean_model or DEFAULT_AI_MODEL_NAME,
+                effective_model or DEFAULT_AI_MODEL_NAME,
                 provider="gemini",
             )
 
@@ -123,7 +252,96 @@ class AppConfig:
             requested_edit=bool(getattr(args, "edit", False)),
             requested_trust=bool(getattr(args, "trust", False)),
             dynamic_tools=bool(getattr(args, "dynamic_tools", False)),
+            profile_name=selected_profile.name if selected_profile else None,
+            key_name=effective_key_name,
         )
+
+    @staticmethod
+    def _resolve_env_base_url() -> str | None:
+        """
+        環境変数 `OPENAI_BASE_URL` をフォールバック参照し、安全性検証済みの URL を返します。
+
+        Raises:
+            AppStartupError: 環境変数の URL が安全性検証に違反した場合。
+        """
+        try:
+            return validate_base_url(os.environ.get("OPENAI_BASE_URL", "").strip() or None)
+        except ValueError as err:
+            raise AppStartupError(
+                f"エラー: 環境変数 OPENAI_BASE_URL の値が不正です: {err}"
+            ) from None
+
+    @classmethod
+    def _select_profile(
+        cls,
+        *,
+        cli_profile_name: str | None,
+        cli_provider: str | None,
+        cli_base_url: str | None,
+        user_home_dir: str | Path | None,
+        profiles_path: str | Path | None,
+    ) -> ConnectionProfile | None:
+        """
+        プロファイル選択ロジック（2.5 節）に従い、適用すべきプロファイルを決定します。
+
+        Args:
+            cli_profile_name: `--profile` / `-p` の明示指定名（未指定時は `None`）。
+            cli_provider: `--provider` の明示指定値（未指定時は `None`）。
+            cli_base_url: `--base-url` の明示指定値（未指定時は `None`）。
+            user_home_dir: ホームディレクトリの上書き指定（テスト用 DI）。
+            profiles_path: プロファイル設定ファイルパスの明示指定（テスト用 DI）。
+
+        Returns:
+            適用すべき `ConnectionProfile`。適用対象がない場合は `None`。
+
+        Raises:
+            AppStartupError: 設定ファイル読込失敗、または指定プロファイル不在の場合。
+        """
+        if cli_profile_name is not None:
+            catalog = cls._load_catalog(user_home_dir, profiles_path)
+            if not catalog.exists:
+                raise AppStartupError(
+                    "エラー: 接続先プロファイル設定ファイルが見つかりません: "
+                    f"{catalog.source_path}\n"
+                    "`--profile` / `-p` を使用するには、上記パスに "
+                    "`profiles.toml` を作成してください。"
+                )
+            profile = catalog.profiles.get(cli_profile_name)
+            if profile is None:
+                available = ", ".join(sorted(catalog.profiles)) or "(登録なし)"
+                raise AppStartupError(
+                    f"エラー: 指定されたプロファイルが見つかりません: {cli_profile_name}\n"
+                    f"利用可能なプロファイル: {available}"
+                )
+            return profile
+
+        if cli_provider is not None or cli_base_url is not None:
+            # CLI 明示指定時は default_profile を暗黙適用しない
+            return None
+
+        catalog = cls._load_catalog(user_home_dir, profiles_path)
+        if not catalog.exists or not catalog.default_profile:
+            return None
+        return catalog.profiles.get(catalog.default_profile)
+
+    @staticmethod
+    def _load_catalog(
+        user_home_dir: str | Path | None,
+        profiles_path: str | Path | None,
+    ) -> ProfileCatalog:
+        """
+        プロファイルカタログを読み込みます（`ProfileConfigError` は `AppStartupError` へ変換）。
+
+        Raises:
+            AppStartupError: 設定ファイルの安全性・構文・スキーマ検証に違反した場合。
+        """
+        try:
+            return load_profile_catalog(
+                home_dir=user_home_dir,
+                profiles_path=profiles_path,
+            )
+        except ProfileConfigError as err:
+            raise AppStartupError(f"エラー: {err}") from None
 
     def resolve_initial_approval_mode(
         self,

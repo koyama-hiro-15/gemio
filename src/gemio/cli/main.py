@@ -6,10 +6,18 @@ Gemio CLI 起動ブートストラップモジュール。
 """
 
 import argparse
+from pathlib import Path
 import sys
 from typing import Any
 
-from gemio.app import AppConfig, AppStartupError, GemioController
+from gemio.app import (
+    AppConfig,
+    AppStartupError,
+    GemioController,
+    ProfileConfigError,
+    format_profiles_listing,
+    load_profile_catalog,
+)
 from gemio.core.models import DEFAULT_AI_MODEL_NAME
 from gemio.project import SandboxSecurityError
 
@@ -39,6 +47,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "-m",
         default=None,
         help=f"使用するAIモデル名またはエイリアス（gemini 既定: {DEFAULT_AI_MODEL_NAME} / openai 時は必須）",
+    )
+    parser.add_argument(
+        "--key-name",
+        metavar="NAME",
+        default=None,
+        help=(
+            "API キー参照用の識別子。環境変数 GEMIO_API_KEY_<大文字NAME> を参照します"
+            "（例: --key-name openrouter -> GEMIO_API_KEY_OPENROUTER）"
+        ),
+    )
+    parser.add_argument(
+        "--profile",
+        "-p",
+        metavar="NAME",
+        default=None,
+        help="~/.gemio/profiles.toml の接続先プロファイル名を指定して起動します",
+    )
+    parser.add_argument(
+        "--list-profiles",
+        action="store_true",
+        help="~/.gemio/profiles.toml の登録済みプロファイル一覧とキー設定状況を表示して終了します",
     )
     parser.add_argument(
         "--dev",
@@ -91,21 +120,66 @@ def check_tty_available(
         )
 
 
-def create_controller_from_args(args: argparse.Namespace) -> GemioController:
-    """解析済み引数から AppConfig を構築し、GemioController を初期化します。"""
-    config = AppConfig.from_namespace(args)
-    return GemioController(config)
+def create_controller_from_args(
+    args: argparse.Namespace,
+    *,
+    user_home_dir: str | Path | None = None,
+) -> GemioController:
+    """
+    解析済み引数から AppConfig を構築し、GemioController を初期化します。
+
+    Args:
+        args: `parse_args()` が返した引数名前空間。
+        user_home_dir: ホームディレクトリの上書き指定（テスト用 DI）。
+
+    Returns:
+        初期化済みの `GemioController`。
+    """
+    config = AppConfig.from_namespace(args, user_home_dir=user_home_dir)
+    return GemioController(config, user_home_dir=user_home_dir)
 
 
-def run_cli(argv: list[str] | None = None) -> int:
+def _run_list_profiles(user_home_dir: str | Path | None = None) -> int:
+    """
+    `--list-profiles` の一覧表示処理（非 TTY 環境でも実行可能）を行います。
+
+    Args:
+        user_home_dir: ホームディレクトリの上書き指定（テスト用 DI）。
+
+    Returns:
+        正常表示時は 0、設定ファイルの検証失敗時は 1。
+    """
+    try:
+        catalog = load_profile_catalog(home_dir=user_home_dir)
+        listing = format_profiles_listing(catalog)
+    except ProfileConfigError as err:
+        print(f"エラー: プロファイル設定の読み込みに失敗しました: {err}", file=sys.stderr)
+        return 1
+    print(listing, end="")
+    return 0
+
+
+def run_cli(
+    argv: list[str] | None = None,
+    *,
+    user_home_dir: str | Path | None = None,
+) -> int:
     """
     プリフライト検証を経て GemioApp を起動し、終了コード（正常時 0、異常時 1 以上）を返します。
+
+    Args:
+        argv: コマンドライン引数リスト（省略時は `sys.argv[1:]`）。
+        user_home_dir: ホームディレクトリの上書き指定（テスト用 DI）。
     """
     args = parse_args(argv)
 
+    # --list-profiles は TUI を起動しないため、TTY チェックより前に処理する
+    if bool(getattr(args, "list_profiles", False)):
+        return _run_list_profiles(user_home_dir)
+
     try:
         check_tty_available()
-        controller = create_controller_from_args(args)
+        controller = create_controller_from_args(args, user_home_dir=user_home_dir)
     except AppStartupError as err:
         print(str(err), file=sys.stderr)
         return 1
@@ -120,7 +194,15 @@ def run_cli(argv: list[str] | None = None) -> int:
         is_openai = args.provider == "openai" or (
             args.provider is None and bool(getattr(args, "base_url", None))
         )
-        if not is_openai and ("key" in msg.lower() or "api" in msg.lower()):
+        # --key-name / --profile 経由の失敗を GEMINI_API_KEY 未設定と誤案内しない
+        uses_custom_key_source = bool(getattr(args, "key_name", None)) or bool(
+            getattr(args, "profile", None)
+        )
+        if (
+            not is_openai
+            and not uses_custom_key_source
+            and ("key" in msg.lower() or "api" in msg.lower())
+        ):
             print(
                 "エラー: Gemini APIキーが設定されていません。\n"
                 "ホストOSの環境変数 `GEMINI_API_KEY` にAPIキーを設定してから起動してください。\n"

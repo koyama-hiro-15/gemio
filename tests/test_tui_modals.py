@@ -832,3 +832,79 @@ async def test_openai_provider_model_modal_raw_input_and_welcome_banner(tmp_path
         await pilot.press("enter")
         await pilot.pause()
         assert gemini_ctrl.current_model == "gemini-4-carbon"
+
+
+async def test_welcome_banner_shows_profile_base_url_and_key_env_without_secret_values(
+    tmp_path,
+    monkeypatch,
+):
+    """
+    1. OpenAI プロバイダで profile_name / base_url / key_name 指定時に
+       Profile / BaseURL / KeyEnv 行が表示され、環境変数の「値」は一切表示されないこと
+    2. Gemini プロバイダで key_name 指定時は KeyEnv 行が表示されること
+    3. いずれも未指定時は Profile / KeyEnv 行が表示されないこと
+    """
+    from gemio.tui.widgets import WelcomeBanner
+
+    dummy_secret = "DUMMY_SECRET_VALUE_SHOULD_NEVER_LEAK"
+    monkeypatch.setenv("GEMIO_API_KEY_OPENROUTER", dummy_secret)
+    monkeypatch.setenv("GEMIO_API_KEY_GEMINI_WORK", dummy_secret)
+
+    # 1. OpenAI プロバイダ + プロファイル + キー識別子
+    openai_cfg = AppConfig(
+        project_path=tmp_path,
+        provider="openai",
+        base_url="https://openrouter.ai/api/v1",
+        initial_model="anthropic/claude-3.7-sonnet",
+        profile_name="openrouter",
+        key_name="OPENROUTER",
+    )
+    openai_ctrl = GemioController(
+        openai_cfg,
+        client_factory=FakeLLMClient.make_factory(provider="openai"),
+    )
+    openai_app = GemioApp(openai_ctrl)
+
+    async with openai_app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        welcome_text = str(openai_app.query_one(WelcomeBanner).content)
+        assert "  Profile : openrouter" in welcome_text
+        assert "  Model   : anthropic/claude-3.7-sonnet (openai)" in welcome_text
+        assert "  BaseURL : https://openrouter.ai/api/v1" in welcome_text
+        assert "  KeyEnv  : GEMIO_API_KEY_OPENROUTER" in welcome_text
+        assert dummy_secret not in welcome_text
+
+    # 2. Gemini プロバイダ + キー識別子（Profile 行は出ない）
+    gemini_cfg = AppConfig(
+        project_path=tmp_path,
+        provider="gemini",
+        initial_model="default",
+        key_name="GEMINI_WORK",
+    )
+    gemini_ctrl = GemioController(
+        gemini_cfg,
+        client_factory=FakeLLMClient.make_factory(),
+    )
+    gemini_app = GemioApp(gemini_ctrl)
+
+    async with gemini_app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        gemini_text = str(gemini_app.query_one(WelcomeBanner).content)
+        assert "  KeyEnv  : GEMIO_API_KEY_GEMINI_WORK" in gemini_text
+        assert "Profile" not in gemini_text
+        assert "BaseURL" not in gemini_text
+        assert dummy_secret not in gemini_text
+
+    # 3. 未指定時は Profile / KeyEnv 行が出ない（現行表示と同一）
+    plain_ctrl = GemioController(
+        AppConfig(project_path=tmp_path, provider="gemini"),
+        client_factory=FakeLLMClient.make_factory(),
+    )
+    plain_app = GemioApp(plain_ctrl)
+
+    async with plain_app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        plain_text = str(plain_app.query_one(WelcomeBanner).content)
+        assert "Profile" not in plain_text
+        assert "KeyEnv" not in plain_text
+        assert "  Model   : gemini-4-neon\n" in plain_text

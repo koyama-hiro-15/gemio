@@ -42,6 +42,9 @@ class SessionSnapshot:
     pending_project_tools_count: int = 0
     provider_name: str = "gemini"
     base_url: str | None = None
+    profile_name: str | None = None
+    key_name: str | None = None
+    api_key_env: str | None = None
 
     @property
     def context_health(self) -> ContextHealth:

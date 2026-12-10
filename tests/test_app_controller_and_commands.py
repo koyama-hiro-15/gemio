@@ -77,7 +77,7 @@ def test_app_config_validation_and_approval_resolution(tmp_path):
         trust=True,
         dynamic_tools=True,
     )
-    cfg = AppConfig.from_namespace(ns)
+    cfg = AppConfig.from_namespace(ns, user_home_dir=tmp_path)
     assert cfg.project_path == tmp_path.resolve()
     assert cfg.resolved_initial_model == "gemini-4-argon"
     assert cfg.dynamic_tools is True
@@ -690,7 +690,7 @@ def test_app_config_provider_detection_and_model_requirements(tmp_path, monkeypa
         base_url=None,
         model=None,
     )
-    cfg_default = AppConfig.from_namespace(ns_default)
+    cfg_default = AppConfig.from_namespace(ns_default, user_home_dir=tmp_path)
     assert cfg_default.provider == "gemini"
     assert cfg_default.base_url is None
     assert cfg_default.resolved_initial_model == "gemini-4-neon"
@@ -703,7 +703,7 @@ def test_app_config_provider_detection_and_model_requirements(tmp_path, monkeypa
         model=None,
     )
     with pytest.raises(AppStartupError, match="--model"):
-        AppConfig.from_namespace(ns_base_no_model)
+        AppConfig.from_namespace(ns_base_no_model, user_home_dir=tmp_path)
 
     ns_base_with_model = Namespace(
         project_dir=str(tmp_path),
@@ -711,7 +711,7 @@ def test_app_config_provider_detection_and_model_requirements(tmp_path, monkeypa
         base_url="http://localhost:11434/v1",
         model="  default  ",
     )
-    cfg_auto_openai = AppConfig.from_namespace(ns_base_with_model)
+    cfg_auto_openai = AppConfig.from_namespace(ns_base_with_model, user_home_dir=tmp_path)
     assert cfg_auto_openai.provider == "openai"
     assert cfg_auto_openai.base_url == "http://localhost:11434/v1"
     assert cfg_auto_openai.resolved_initial_model == "default"
@@ -723,7 +723,7 @@ def test_app_config_provider_detection_and_model_requirements(tmp_path, monkeypa
         base_url=None,
         model="latest",
     )
-    cfg_openai = AppConfig.from_namespace(ns_explicit_openai)
+    cfg_openai = AppConfig.from_namespace(ns_explicit_openai, user_home_dir=tmp_path)
     assert cfg_openai.provider == "openai"
     assert cfg_openai.base_url == "http://127.0.0.1:8000/v1"
     assert cfg_openai.resolved_initial_model == "latest"
@@ -751,6 +751,7 @@ def test_controller_openai_provider_wiring_and_model_switching(tmp_path):
             model_name="default",
             api_key="test-key",
             base_url="http://localhost:11434/v1",
+            key_name=None,
             token_tracker=ctrl.token_tracker,
         )
 
@@ -785,3 +786,389 @@ def test_controller_openai_provider_wiring_and_model_switching(tmp_path):
     )
     cached_list = ctrl2.get_cached_models()
     assert [m.model_id for m in cached_list] == ["qwen2.5-coder:14b"]
+
+
+# =========================================================================
+# Stage 3: --key-name / -p (--profile) / default_profile 結線の App 層テスト
+# =========================================================================
+
+DUMMY_KEY_VALUE = "DUMMY_SECRET_VALUE_SHOULD_NEVER_LEAK"
+
+PROFILES_TOML_FOR_APP = """
+default_profile = "openrouter"
+
+[profiles.openrouter]
+provider = "openai"
+base_url = "https://openrouter.ai/api/v1"
+model = "anthropic/claude-3.7-sonnet"
+key_name = "openrouter"
+
+[profiles.local-ollama]
+provider = "openai"
+base_url = "http://localhost:11434/v1"
+model = "qwen2.5-coder:14b"
+
+[profiles.gemini-work]
+provider = "gemini"
+model = "default"
+"""
+
+
+def _write_profiles(home_dir: Path, content: str = PROFILES_TOML_FOR_APP) -> Path:
+    """`<home_dir>/.gemio/profiles.toml` を作成してパスを返すテスト用ヘルパー。"""
+    gemio_dir = home_dir / ".gemio"
+    gemio_dir.mkdir(parents=True, exist_ok=True)
+    path = gemio_dir / "profiles.toml"
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def _ns(tmp_path: Path, **kwargs) -> Namespace:
+    """AppConfig.from_namespace 用の既定値付き Namespace を生成するヘルパー。"""
+    base = {
+        "project_dir": str(tmp_path),
+        "provider": None,
+        "base_url": None,
+        "model": None,
+        "key_name": None,
+        "profile": None,
+    }
+    base.update(kwargs)
+    return Namespace(**base)
+
+
+def test_app_config_key_name_alone_keeps_gemini_and_requires_own_env_var(
+    tmp_path,
+    monkeypatch,
+):
+    """
+    1. --key-name 単独指定では provider が gemini のまま（暗黙の openai 切替をしない）であること
+    2. 対応する GEMIO_API_KEY_* が未設定の場合、OPENAI_API_KEY / GEMINI_API_KEY が
+       設定されていてもフォールバックせず AppStartupError となること
+    3. 形式不正・生キー誤入力時に生値がエラー文へ露出しないこと
+    """
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-fallback-should-not-be-used")
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-fallback-should-not-be-used")
+    monkeypatch.delenv("GEMIO_API_KEY_OPENROUTER", raising=False)
+
+    # 2. 対応環境変数が未設定 -> Fail-Fast（他プロバイダの環境変数へフォールバックしない）
+    with pytest.raises(AppStartupError) as exc_info:
+        AppConfig.from_namespace(
+            _ns(tmp_path, key_name="openrouter"),
+            user_home_dir=tmp_path,
+        )
+    assert "GEMIO_API_KEY_OPENROUTER" in str(exc_info.value)
+
+    # 1. 対応環境変数が設定されていれば gemini のまま起動できること
+    monkeypatch.setenv("GEMIO_API_KEY_OPENROUTER", DUMMY_KEY_VALUE)
+    cfg = AppConfig.from_namespace(
+        _ns(tmp_path, key_name="  OpenRouter  "),
+        user_home_dir=tmp_path,
+    )
+    assert cfg.provider == "gemini"
+    assert cfg.base_url is None
+    assert cfg.key_name == "OPENROUTER"
+    assert cfg.api_key_env == "GEMIO_API_KEY_OPENROUTER"
+    assert cfg.profile_name is None
+    assert cfg.resolved_initial_model == "gemini-4-neon"
+
+    # 3. 形式不正（ハイフン・生キー誤入力）は AppStartupError かつ生値をエコーバックしない
+    for raw_key_name in ("sk-proj-abc123", "AIzaSyDUMMYSECRETVALUE", "", "  "):
+        with pytest.raises(AppStartupError) as invalid_exc:
+            AppConfig.from_namespace(
+                _ns(tmp_path, key_name=raw_key_name),
+                user_home_dir=tmp_path,
+            )
+        message = str(invalid_exc.value)
+        assert "sk-proj" not in message
+        assert "AIzaSy" not in message
+
+
+def test_app_config_base_url_and_key_name_combination_and_contradictions(
+    tmp_path,
+    monkeypatch,
+):
+    """
+    1. --base-url + --key-name + -m の正常構成で openai として解決されること
+    2. --provider gemini と --base-url の同時指定は矛盾エラーとなること
+    3. 不正 base_url（userinfo / query / file://）は AppStartupError となり URL 生値を露出しないこと
+    """
+    monkeypatch.setenv("GEMIO_API_KEY_OPENROUTER", DUMMY_KEY_VALUE)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+
+    # 1. 正常構成
+    cfg = AppConfig.from_namespace(
+        _ns(
+            tmp_path,
+            base_url="https://openrouter.ai/api/v1",
+            key_name="openrouter",
+            model="anthropic/claude-3.7-sonnet",
+        ),
+        user_home_dir=tmp_path,
+    )
+    assert cfg.provider == "openai"
+    assert cfg.base_url == "https://openrouter.ai/api/v1"
+    assert cfg.key_name == "OPENROUTER"
+    assert cfg.api_key_env == "GEMIO_API_KEY_OPENROUTER"
+    assert cfg.resolved_initial_model == "anthropic/claude-3.7-sonnet"
+
+    # 2. --provider gemini と --base-url の同時指定
+    with pytest.raises(AppStartupError):
+        AppConfig.from_namespace(
+            _ns(
+                tmp_path,
+                provider="gemini",
+                base_url="https://openrouter.ai/api/v1",
+                model="some-model",
+            ),
+            user_home_dir=tmp_path,
+        )
+
+    # 3. 不正 base_url（生値はエラー文へ含めない）
+    for raw_base_url, secret_part in (
+        ("https://user:pass@example.com/v1", "user:pass"),
+        ("https://example.com/v1?api_key=leaked", "leaked"),
+        ("file:///etc/passwd", "/etc/passwd"),
+    ):
+        with pytest.raises(AppStartupError) as exc_info:
+            AppConfig.from_namespace(
+                _ns(tmp_path, base_url=raw_base_url, model="some-model"),
+                user_home_dir=tmp_path,
+            )
+        assert secret_part not in str(exc_info.value)
+
+
+def test_app_config_profile_selection_and_cli_override(tmp_path, monkeypatch):
+    """
+    1. -p / --profile 指定時にプロファイルが読み込まれること
+    2. CLI 引数（-m / --key-name / --base-url）でプロファイル値を一時上書きできること
+    3. OpenAI プロファイルへ --provider gemini を上書きすると矛盾エラーとなること
+    4. 未定義プロファイル／設定ファイル不在時は AppStartupError となること
+    """
+    monkeypatch.setenv("GEMIO_API_KEY_OPENROUTER", DUMMY_KEY_VALUE)
+    monkeypatch.setenv("GEMIO_API_KEY_WORK", DUMMY_KEY_VALUE)
+    _write_profiles(tmp_path)
+
+    # 1. プロファイル読込
+    cfg = AppConfig.from_namespace(
+        _ns(tmp_path, profile="openrouter"),
+        user_home_dir=tmp_path,
+    )
+    assert cfg.profile_name == "openrouter"
+    assert cfg.provider == "openai"
+    assert cfg.base_url == "https://openrouter.ai/api/v1"
+    assert cfg.resolved_initial_model == "anthropic/claude-3.7-sonnet"
+    assert cfg.key_name == "OPENROUTER"
+
+    # 2. CLI 引数による一時上書き
+    cfg_override = AppConfig.from_namespace(
+        _ns(
+            tmp_path,
+            profile="openrouter",
+            model="openai/gpt-4.1",
+            key_name="work",
+            base_url="https://proxy.example.com/v1",
+        ),
+        user_home_dir=tmp_path,
+    )
+    assert cfg_override.profile_name == "openrouter"
+    assert cfg_override.resolved_initial_model == "openai/gpt-4.1"
+    assert cfg_override.key_name == "WORK"
+    assert cfg_override.api_key_env == "GEMIO_API_KEY_WORK"
+    assert cfg_override.base_url == "https://proxy.example.com/v1"
+
+    # 3. OpenAI プロファイル + --provider gemini の矛盾
+    with pytest.raises(AppStartupError):
+        AppConfig.from_namespace(
+            _ns(tmp_path, profile="openrouter", provider="gemini"),
+            user_home_dir=tmp_path,
+        )
+
+    # 4. 未定義プロファイル
+    with pytest.raises(AppStartupError) as exc_info:
+        AppConfig.from_namespace(
+            _ns(tmp_path, profile="unknown-profile"),
+            user_home_dir=tmp_path,
+        )
+    assert "openrouter" in str(exc_info.value)
+
+    # 4'. 設定ファイル不在
+    empty_home = tmp_path / "empty-home"
+    empty_home.mkdir()
+    with pytest.raises(AppStartupError):
+        AppConfig.from_namespace(
+            _ns(tmp_path, profile="openrouter"),
+            user_home_dir=empty_home,
+        )
+
+
+def test_app_config_default_profile_application_and_suppression(tmp_path, monkeypatch):
+    """
+    1. --profile / --provider / --base-url 未指定時に default_profile が自動適用されること
+    2. CLI -m で default_profile のモデルを上書きできること
+    3. --provider / --base-url を明示指定したときは default_profile を適用しないこと
+    """
+    monkeypatch.setenv("GEMIO_API_KEY_OPENROUTER", DUMMY_KEY_VALUE)
+    _write_profiles(tmp_path)
+
+    # 1. default_profile の自動適用
+    cfg = AppConfig.from_namespace(_ns(tmp_path), user_home_dir=tmp_path)
+    assert cfg.profile_name == "openrouter"
+    assert cfg.provider == "openai"
+    assert cfg.resolved_initial_model == "anthropic/claude-3.7-sonnet"
+
+    # 2. CLI -m による上書き
+    cfg_override = AppConfig.from_namespace(
+        _ns(tmp_path, model="openai/gpt-4.1"),
+        user_home_dir=tmp_path,
+    )
+    assert cfg_override.profile_name == "openrouter"
+    assert cfg_override.resolved_initial_model == "openai/gpt-4.1"
+
+    # 3. --provider 明示時は default_profile を適用しない
+    cfg_provider = AppConfig.from_namespace(
+        _ns(tmp_path, provider="gemini"),
+        user_home_dir=tmp_path,
+    )
+    assert cfg_provider.profile_name is None
+    assert cfg_provider.provider == "gemini"
+    assert cfg_provider.resolved_initial_model == "gemini-4-neon"
+
+    # 3'. --base-url 明示時も default_profile を適用しない
+    cfg_base_url = AppConfig.from_namespace(
+        _ns(tmp_path, base_url="http://localhost:11434/v1", model="my-model"),
+        user_home_dir=tmp_path,
+    )
+    assert cfg_base_url.profile_name is None
+    assert cfg_base_url.provider == "openai"
+    assert cfg_base_url.base_url == "http://localhost:11434/v1"
+
+
+def test_controller_passes_key_name_to_both_clients_and_snapshot_fields(tmp_path):
+    """
+    1. OpenAICompatClient / GenAIClient の双方へ key_name が引き渡されること
+    2. get_snapshot() に profile_name / key_name / api_key_env が反映され、生キーを含まないこと
+    """
+    cfg_openai = AppConfig(
+        project_path=tmp_path,
+        provider="openai",
+        base_url="http://localhost:11434/v1",
+        initial_model="default",
+        profile_name="openrouter",
+        key_name="OPENROUTER",
+    )
+    fake_openai = FakeLLMClient(model_name="default", provider="openai")
+    with patch(
+        "gemio.app.controller.OpenAICompatClient",
+        return_value=fake_openai,
+    ) as mock_openai_cls:
+        ctrl_openai = GemioController(cfg_openai, api_key="test-key")
+        mock_openai_cls.assert_called_once_with(
+            model_name="default",
+            api_key="test-key",
+            base_url="http://localhost:11434/v1",
+            key_name="OPENROUTER",
+            token_tracker=ctrl_openai.token_tracker,
+        )
+
+    snap = ctrl_openai.get_snapshot()
+    assert snap.profile_name == "openrouter"
+    assert snap.key_name == "OPENROUTER"
+    assert snap.api_key_env == "GEMIO_API_KEY_OPENROUTER"
+    assert "test-key" not in repr(snap)
+
+    cfg_gemini = AppConfig(
+        project_path=tmp_path,
+        provider="gemini",
+        initial_model="default",
+        key_name="GEMINI_WORK",
+    )
+    fake_gemini = FakeLLMClient(model_name="default", provider="gemini")
+    with patch(
+        "gemio.app.controller.GenAIClient",
+        return_value=fake_gemini,
+    ) as mock_gemini_cls:
+        ctrl_gemini = GemioController(cfg_gemini, api_key="test-key")
+        mock_gemini_cls.assert_called_once_with(
+            model_name="gemini-4-neon",
+            api_key="test-key",
+            key_name="GEMINI_WORK",
+            token_tracker=ctrl_gemini.token_tracker,
+        )
+
+    gemini_snap = ctrl_gemini.get_snapshot()
+    assert gemini_snap.profile_name is None
+    assert gemini_snap.key_name == "GEMINI_WORK"
+    assert gemini_snap.api_key_env == "GEMIO_API_KEY_GEMINI_WORK"
+
+    # key_name 未指定時は api_key_env も None であること
+    plain_snap = GemioController(
+        AppConfig(project_path=tmp_path),
+        client_factory=FakeLLMClient.make_factory(),
+    ).get_snapshot()
+    assert plain_snap.key_name is None
+    assert plain_snap.api_key_env is None
+    assert plain_snap.profile_name is None
+
+
+def test_controller_warns_on_non_loopback_plaintext_http_with_real_key(
+    tmp_path,
+    monkeypatch,
+):
+    """
+    1. 非ループバック平文 http:// + 実キー使用時に startup_warnings へ警告が追加されること
+    2. ループバック先 http://localhost:... では警告されないこと
+    3. 実キーが一切ない（ダミーキーへフォールバックする）場合は警告されないこと
+    4. 警告メッセージにキーの値を含めないこと
+    """
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+
+    def _make_cfg(base_url: str, key_name: str | None = None) -> AppConfig:
+        return AppConfig(
+            project_path=tmp_path,
+            provider="openai",
+            base_url=base_url,
+            initial_model="default",
+            key_name=key_name,
+        )
+
+    # 1. 非ループバック + 明示キー
+    ctrl_remote = GemioController(
+        _make_cfg("http://203.0.113.10:8080/v1"),
+        api_key="sk-real-secret-value",
+        client_factory=FakeLLMClient.make_factory(provider="openai"),
+    )
+    assert any("http://" in w for w in ctrl_remote.startup_warnings)
+    assert any("平文" in w for w in ctrl_remote.startup_warnings)
+    assert all("sk-real-secret-value" not in w for w in ctrl_remote.startup_warnings)
+
+    # 1'. 非ループバック + key_name 指定
+    ctrl_key_name = GemioController(
+        _make_cfg("http://203.0.113.10:8080/v1", key_name="OPENROUTER"),
+        client_factory=FakeLLMClient.make_factory(provider="openai"),
+    )
+    assert any("平文" in w for w in ctrl_key_name.startup_warnings)
+
+    # 2. ループバック先は警告しない
+    ctrl_local = GemioController(
+        _make_cfg("http://localhost:11434/v1"),
+        api_key="sk-real-secret-value",
+        client_factory=FakeLLMClient.make_factory(provider="openai"),
+    )
+    assert not any("平文" in w for w in ctrl_local.startup_warnings)
+
+    # 3. 実キーなし（ダミーキー）は警告しない
+    ctrl_dummy = GemioController(
+        _make_cfg("http://203.0.113.10:8080/v1"),
+        client_factory=FakeLLMClient.make_factory(provider="openai"),
+    )
+    assert not any("平文" in w for w in ctrl_dummy.startup_warnings)
+
+    # 4. Gemini プロバイダでは警告しない
+    ctrl_gemini = GemioController(
+        AppConfig(project_path=tmp_path, provider="gemini"),
+        api_key="sk-real-secret-value",
+        client_factory=FakeLLMClient.make_factory(),
+    )
+    assert not any("平文" in w for w in ctrl_gemini.startup_warnings)
