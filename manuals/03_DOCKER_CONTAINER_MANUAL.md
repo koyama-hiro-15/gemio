@@ -1,9 +1,9 @@
 # 🐳 Gemio向け Docker サンドボックスコンテナ作成マニュアル
 
 **作成日:** 2026年11月03日  
-**最終更新日:** 2026年12月07日  
+**最終更新日:** 2026年12月12日  
 **ステータス:** 運用中  
-**対象システム:** Gemio 開発者モード (`compose.yaml`, `Dockerfile`, `.dockerignore`, `manuals/04_SANDBOX_PROTECTION_GUIDELINE.md`, `src/gemio/project/developer.py`, `src/gemio/project/base.py`)  
+**対象システム:** Gemio 開発者モード (`compose.yaml`, `compose.worktree.yaml`, `Dockerfile`, `.dockerignore`, `manuals/04_SANDBOX_PROTECTION_GUIDELINE.md`, `src/gemio/project/developer.py`, `src/gemio/project/base.py`)  
 
 ### 【要約】
 本マニュアルは、Gemioの「開発者モード（`--dev`）」および「トラストモード（`--trust`）」で安全・高速にコード検証やテスト（`run_sandbox_command`）を実行するためのDockerコンテナおよびDev Container環境を構築するガイドです。Gemioのセーフティゲート（安全基準）を満たす堅牢化設定、`04_SANDBOX_PROTECTION_GUIDELINE.md` に基づく4分類のファイル・フォルダ保護（設定・Git領域の `:ro` 化、仮想環境 `.venv` の隔離、機密ファイルのマスク）、コンテナ内APIキー・機密環境変数診断（強い警告通知）、多言語（Node.js/TypeScript, Go, Rust等）への応用ポイント、およびトラブルシューティングを網羅しています。
@@ -72,13 +72,14 @@ GemioはホストOS側でGemini APIと通信し、コマンド実行のみをプ
    * `src/`、`tests/`、`docs/`、`*.md` などのコードやドキュメント類。万一壊れても `git reset` 等で即座に復元できる成果物領域です。
 2. **② 人間が管理する設定・管理領域（`:ro`：読み取り専用でオーバーレイ保護）**:
    * **Git管理領域**: `.git/`、`.gitignore`（Gitフックや履歴の改ざん防止）
-   * **Docker・サンドボックス・Gemio拡張設定**: `Dockerfile`、`compose.yaml`、`.dockerignore`、`.devcontainer/`、`.gemio/`（安全の壁やカスタムツールの改ざん防止）
+   * **Docker・サンドボックス・Gemio拡張設定**: `Dockerfile`、`compose.yaml`、`compose.worktree.yaml`、`.dockerignore`、`.devcontainer/`、`.gemio/`（安全の壁やカスタムツールの改ざん防止）
    * **パッケージ・ビルド定義**: `requirements.txt`、`pyproject.toml`（無断でのパッケージ変更や設定改ざん防止）
    * ※これらを `:ro` にしておいても、AIは中身を参照でき、また人間が承認プロンプトで `y` を押せばホスト側のGemioツール（`write_file` 等）経由で編集を手伝わせることも可能です。
 3. **③ ホスト側と混ぜない仮想環境領域（匿名ボリュームで隔離）**:
    * `.venv/`（Node.jsなら `node_modules/`）。`-v /app/.venv`（Composeでは `- /app/.venv`）のように匿名ボリュームを被せることで、ホストOS（Windows/Mac等）の仮想環境とコンテナ（Linux）の環境が混ざって壊れるのを防ぎます。
 4. **④ AIに見せない機密・個人領域（`/dev/null` マスク または配置しない）**:
    * **環境変数・秘密鍵**: コンテナ起動時に `-e` や `env_file` で本番シークレットを渡さないでください。また、ホスト側に `.env` が存在する場合は **`-v /dev/null:/app/.env:ro`** を指定し、コンテナ内から `.env` の中身を空（`/dev/null`）にマスクしてください。
+   * **Git ワークツリーの `.git` ファイル**: `git worktree` で作成した作業ツリーでは `.git` が通常ファイルとなり、参照元のホスト側フルパス（`gitdir: ...`）が平文で記載されます。ワークツリーからコンテナを起動する場合は、同梱の `compose.worktree.yaml` を併用して **`- /dev/null:/app/.git:ro`** でマスクしてください（詳細は [4.2節](#42-起動停止gemioからの接続) を参照）。
 
 ---
 
@@ -214,6 +215,7 @@ CMD ["sleep", "infinity"]
 Dockerfile
 .dockerignore
 compose.yaml
+compose.worktree.yaml
 .gitignore
 .devcontainer
 
@@ -362,6 +364,7 @@ services:
       - ./.gitignore:/app/.gitignore:ro
       - ./Dockerfile:/app/Dockerfile:ro
       - ./compose.yaml:/app/compose.yaml:ro
+      - ./compose.worktree.yaml:/app/compose.worktree.yaml:ro
       - ./.dockerignore:/app/.dockerignore:ro
       - ./requirements.txt:/app/requirements.txt:ro
       - ./pyproject.toml:/app/pyproject.toml:ro
@@ -378,16 +381,49 @@ services:
 ```
 
 ### 4.2 起動・停止・Gemioからの接続
+
+#### メインリポジトリから起動する場合（通常）
 ```bash
 # 起動（バックグラウンド / Docker Compose v2 推奨）
 docker compose up -d
 
 # Gemioを起動して接続（--container 省略でもマウント元から自動検出されます）
-python -m gemio . --dev --container gemio-sandbox
+python -m gemio . --dev
 
 # 作業終了時の停止・削除
 docker compose down
 ```
+
+#### Git ワークツリーから起動する場合（`compose.worktree.yaml` の併用）
+`git worktree add` で作成したワークツリー直下には、参照元のホスト側フルパス（`gitdir: /path/to/main-repo/.git/worktrees/...`）が記載された `.git` **ファイル**が生成されます。ワークツリーからコンテナを起動する際は、同梱の **`compose.worktree.yaml`** をオーバーライド指定して `/app/.git` を `/dev/null` でマスクすることで、コンテナ内からの読み取り（ホスト側フルパス露出）と改ざんの両方を OS レベルで遮断できます。
+
+```yaml
+# compose.worktree.yaml（リポジトリ同梱）
+services:
+  sandbox:
+    volumes:
+      # compose.yaml の ./.git:/app/.git:ro を上書きして /dev/null でマスク
+      - /dev/null:/app/.git:ro
+```
+
+```bash
+# 1. （初回確認）展開後のマウント先が /dev/null になっていることを確認
+docker compose -f compose.yaml -f compose.worktree.yaml config
+
+# 2. ワークツリー用オーバーライドを適用して起動
+docker compose -f compose.yaml -f compose.worktree.yaml up -d
+
+# 3. Gemioを起動して接続（ワークツリーのマウント元から対象コンテナを自動検出）
+python -m gemio . --dev
+
+# 4. 作業終了時の停止・削除
+docker compose -f compose.yaml -f compose.worktree.yaml down
+```
+
+> **補足（ワークツリー運用時の注意点）**
+> * `compose.worktree.yaml` は Docker Compose の自動読み込み対象外のため、メインリポジトリで `docker compose up -d` を実行しても影響しません（メインリポジトリでは `.git` がディレクトリのため、誤って適用するとマウントエラーになります）。
+> * メインリポジトリとワークツリーでコンテナを同時起動する場合は、プロジェクト名の衝突を防ぐためワークツリーのフォルダ名をメインリポジトリと別名にしてください（`compose.yaml` で `container_name` を固定しない構成が前提）。
+> * `compose.worktree.yaml` は Linux / macOS / WSL2 環境向けです。Windows（PowerShell / コマンドプロンプト）から直接 Docker Desktop を実行して `/dev/null` マウントがエラーになる場合は、WSL2 経由で実行するか、ワークツリー外に作成した 0 バイトの空ファイルを `:ro` マウントしてください。
 
 ---
 
@@ -592,7 +628,8 @@ python -m gemio . --dev --container gemio-sandbox --trust
 - [ ] ホストのルートディレクトリ（`/` や `C:\`）をマウントしていないか？
 - [ ] 非特権ユーザー（`-u 1000:1000` または `user: "1000:1000"` / `USER` 命令）で起動しているか？
 - [ ] コンテナ起動時（`-e` や `env_file`）に本番APIキーやシークレットを渡していないか？
-- [ ] [`04_SANDBOX_PROTECTION_GUIDELINE.md`](./04_SANDBOX_PROTECTION_GUIDELINE.md) に従い、`.git` やDocker設定・ビルド定義ファイル（`Dockerfile`, `compose.yaml`, `requirements.txt`, `pyproject.toml` 等）を `:ro`（読み取り専用）で保護し、`.venv` を隔離し、`.env` を `/dev/null` でマスクしているか？
+- [ ] [`04_SANDBOX_PROTECTION_GUIDELINE.md`](./04_SANDBOX_PROTECTION_GUIDELINE.md) に従い、`.git` やDocker設定・ビルド定義ファイル（`Dockerfile`, `compose.yaml`, `compose.worktree.yaml`, `requirements.txt`, `pyproject.toml` 等）を `:ro`（読み取り専用）で保護し、`.venv` を隔離し、`.env` を `/dev/null` でマスクしているか？
+- [ ] Git ワークツリー環境から起動する場合、`compose.worktree.yaml`（`-f compose.yaml -f compose.worktree.yaml`）を併用して `.git` ファイルを `/dev/null` でマスクしているか？
 - [ ] `.dockerignore` に機密ディレクトリ（`.ssh`, `.aws` 等）・秘密鍵・認証情報・`.env*`・個人フォルダ（`memo`）を記載し、イメージへの焼き込みを防いでいるか？
 - [ ] コンテナが `sleep infinity` 等でバックグラウンド常駐しているか？
 
@@ -639,3 +676,4 @@ python -m gemio . --dev --container gemio-sandbox --trust
 | 2026-11-24 | AI Agent | 運用中 | 6.3節を人間介在型 Web 検索支援（`#017`：`UserSearchModal`・`/web`・`/materials`）に合わせて更新。 |
 | 2026-11-24 | AI Agent | 運用中 | Web検索支援機能の全面廃止（`#018`）に伴い、6.3節を `/materials` 手動資料登録との連携手順へ更新。 |
 | 2026-12-07 | AI Agent | 運用中 | `#022`（`in_container` モード廃止）に伴い、Dev Container 利用時の起動手順をホストOS側ターミナルからの `docker exec` 委譲へ一本化。 |
+| 2026-12-12 | AI Agent | 運用中 | Git ワークツリー環境向けのオーバーライド設定 `compose.worktree.yaml`（`/dev/null:/app/.git:ro` マスク）の併用手順・注意点、および `compose.yaml` / `.dockerignore` への `compose.worktree.yaml` 保護設定を追記。 |

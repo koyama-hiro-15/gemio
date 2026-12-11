@@ -1,0 +1,15 @@
+# Git ワークツリー環境専用の Docker Compose オーバーライド設定
+# メインリポジトリ起動: docker compose up -d
+# ワークツリー起動:     docker compose -f compose.yaml -f compose.worktree.yaml up -d
+# ワークツリー停止:     docker compose -f compose.yaml -f compose.worktree.yaml down
+#
+# ※ Linux / macOS / WSL2 環境向けです。
+#    Windows (PowerShell / コマンドプロンプト) から直接 Docker Desktop を実行する場合は
+#    /dev/null マウントが動作しないことがあるため、WSL2 経由での実行または空ファイルでの
+#    マウント代替を検討してください。
+services:
+  sandbox:
+    volumes:
+      # ワークツリーの .git ファイル（参照元のホスト側フルパス記載）を /dev/null でマスクし、
+      # コンテナ内からの読み取り・改ざんの両方を OS レベルで遮断する
+      - /dev/null:/app/.git:ro

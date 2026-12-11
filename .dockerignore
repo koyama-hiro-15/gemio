@@ -2,6 +2,7 @@
 Dockerfile
 .dockerignore
 compose.yaml
+compose.worktree.yaml
 .gitignore
 .devcontainer
 .gemio

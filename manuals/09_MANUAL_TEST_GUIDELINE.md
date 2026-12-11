@@ -1,7 +1,7 @@
 # 📝 手動テスト（マニュアルテスト）ガイドライン
 
 **作成日:** 2026年10月28日  
-**最終更新日:** 2026年12月11日  
+**最終更新日:** 2026年12月12日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 全般 (`src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/core/`, `src/gemio/project/`)  
 
@@ -54,13 +54,19 @@ cd ../manual-test-env
 隔離されたワークツリー側で、次節のテストケースを実施します。
 不具合が見つかった場合はその場で修正し、コミットします。
 ```bash
-# CLIの起動・手動テストを実施
+# CLIの起動・手動テストを実施（通常モード）
 python -m gemio
+
+# 開発者モード (--dev) をワークツリー内で検証する場合
+# ※ワークツリーの .git ファイル（ホスト側フルパス記載）を /dev/null でマスクするため compose.worktree.yaml を併用
+docker compose -f compose.yaml -f compose.worktree.yaml up -d
+python -m gemio . --dev
 
 # 不具合を修正した場合、コミットを記録
 git add .
 git commit -m "fix: 手動テストで発見された〇〇の不具合を修正"
 ```
+> **Note**: ワークツリー側で Docker コンテナを起動した場合は、Step 5 でワークツリーを削除する前に必ず `docker compose -f compose.yaml -f compose.worktree.yaml down` でコンテナを停止・削除してください（詳細は [`03_DOCKER_CONTAINER_MANUAL.md`](./03_DOCKER_CONTAINER_MANUAL.md) を参照）。
 
 ### Step 4: 元のディレクトリへ戻り、元のブランチへマージ
 テストおよび修正が完了したら、元のディレクトリに戻り、作業ブランチへテスト結果（修正内容）を取り込みます。
@@ -149,7 +155,7 @@ git worktree prune
 
 | No. | テスト項目 | 操作手順 | 期待される結果 |
 | :--- | :--- | :--- | :--- |
-| E-1 | **開発者モード起動と `/sandbox` 診断** | `docker compose up -d` 後、`python -m gemio . --dev` で起動する（対話中にも `/sandbox` を実行）。 | 起動時および `/sandbox` 実行時にコンテナ基本設定・`ls -la` マウント保護診断テーブル（`ro` とシアン色分けの `作業対象 rw`）が表示されること。 |
+| E-1 | **開発者モード起動と `/sandbox` 診断** | `docker compose up -d`（ワークツリー環境の場合は `docker compose -f compose.yaml -f compose.worktree.yaml up -d`）後、`python -m gemio . --dev` で起動する（対話中にも `/sandbox` を実行）。 | 起動時および `/sandbox` 実行時にコンテナ基本設定・`ls -la` マウント保護診断テーブル（`ro` とシアン色分けの `作業対象 rw`）が表示されること。 |
 | E-2 | **`run_sandbox_command` の意図・全文表示と実行** | エディットモード等で「`pytest を実行して結果を確認して`」と指示する。 | 承認パネルに `説明: ...` と省略なしの実行コマンド全文が表示され、`y` 承認でコンテナ内の `pytest` が実行されること。 |
 | E-3 | **Skills 段階的開示と `--dynamic-tools`** | テスト用フォルダに `.gemio/skills/hello-rule/SKILL.md` を作成し、`python -m gemio <dir> --dynamic-tools` で起動して関連タスクを指示する。 | AIが `activate_skill` や `request_tools` を呼び出し、スキルの手順と要求ツールを有効化してタスクを完遂すること。 |
 | E-4 | **拡張ツールの TOFU 信頼検証・`/tools` 管理・ガバナンス連動** | テスト用フォルダに `.gemio/tools/sample_ext.py` を置いて起動し、初回はスキップ（または承認）して `/tools` で ON/OFF・上限変更・承認拒否後のサーキットブレーカー連動を確認する（変更を加えた後の再起動時も確認）。 | 初回・改変時に `ProjectToolsTrustModal` が開くこと、拒否後は `/tools` から読込可能なこと、`/tools` で有効化・回数上限設定が効くこと、拡張ツールの承認拒否後に連続変更操作がサーキットブレーカーで遮断されること。 |
@@ -186,7 +192,7 @@ git worktree prune
 ---
 
 ## 4. テスト実施後の確認事項
-- 手動テスト完了後は、テスト用に作成された不要なファイル・ディレクトリや稼働中の検証用Dockerコンテナ（`docker compose down`）が残っていないか確認し、クリーンアップを行ってください。
+- 手動テスト完了後は、テスト用に作成された不要なファイル・ディレクトリや稼働中の検証用Dockerコンテナ（メインリポジトリ: `docker compose down` / ワークツリー: `docker compose -f compose.yaml -f compose.worktree.yaml down`）が残っていないか確認し、クリーンアップを行ってください。
 
 ---
 
@@ -210,3 +216,4 @@ git worktree prune
 | 2026-11-25 | AI Agent | 運用中 | Tools ガバナンス基盤強化（`#019`）に伴い、テストグループEに TOFU 信頼検証・`/tools` 管理・拡張ツールガバナンス確認ケース（E-4）を追加。 |
 | 2026-12-09 | AI Agent | 運用中 | `#023`（OpenAI 互換クライアント MVP / `v0.5.0`）に伴い、テストグループ F（公式 OpenAI / ローカル互換サーバー手動疎通チェックリスト）を追加。 |
 | 2026-12-11 | AI Agent | 運用中 | `#024`（`--key-name` ＆ 接続先プロファイル設定）に伴い、テストグループ G（`--key-name` 正常起動・`KeyEnv` 表示・未設定時 Fail-Fast・非エコーバック、`profiles.toml` 作成と非 TTY `--list-profiles`、`-p` 起動と CLI 一時上書き、`default_profile` 適用/非適用、平文 `api_key` 拒否、`base_url` の `userinfo`/クエリ拒否、非ループバック平文 HTTP 警告）を追加。 |
+| 2026-12-12 | AI Agent | 運用中 | ワークツリー手順（2章 Step 3）・テストグループ E（E-1）・テスト後確認事項に、`compose.worktree.yaml` を併用した開発者モード（`--dev`）コンテナ起動・停止手順を追記。 |

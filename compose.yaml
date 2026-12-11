@@ -44,6 +44,7 @@ services:
       - ./.gitignore:/app/.gitignore:ro
       - ./Dockerfile:/app/Dockerfile:ro
       - ./compose.yaml:/app/compose.yaml:ro
+      - ./compose.worktree.yaml:/app/compose.worktree.yaml:ro
       - ./.dockerignore:/app/.dockerignore:ro
       - ./requirements.txt:/app/requirements.txt:ro
       - ./pyproject.toml:/app/pyproject.toml:ro

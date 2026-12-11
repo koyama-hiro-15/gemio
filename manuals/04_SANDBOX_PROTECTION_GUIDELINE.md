@@ -1,9 +1,9 @@
 # 🛡️ AIエージェント編集範囲・サンドボックス保護ガイドライン
 
 **作成日:** 2026年11月05日  
-**最終更新日:** 2026年11月14日  
+**最終更新日:** 2026年12月12日  
 **ステータス:** 運用中  
-**対象システム:** `compose.yaml`, `Dockerfile`, `.dockerignore`, `src/gemio/project/base.py`, `src/gemio/project/developer.py`  
+**対象システム:** `compose.yaml`, `compose.worktree.yaml`, `Dockerfile`, `.dockerignore`, `src/gemio/project/base.py`, `src/gemio/project/developer.py`  
 
 ### 【要約】
 本ガイドラインは、Gemioの開発者モード（`--dev`）やトラストモード（`--trust`）において、「どこまでをAIに自由に編集させ、どこからを人間が管理・保護すべきか」の判断基準と、それに基づくDockerサンドボックス（`compose.yaml` / `.dockerignore` / `Dockerfile`）の具体的な保護設定ルールを定めます。
@@ -28,7 +28,7 @@ Dockerサンドボックスは、AIエージェントに与える**「安全な�
   * **対象**: プログラムのソースコード（`src/`）、テストコード（`tests/`）、設計書・ドキュメント（`docs/`, `*.md`）
   * **理由**: 万が一AIが誤ったコードを書いても、`git diff` で差分を確認でき、`git checkout` や `git reset` で**即座に元の状態へ巻き戻せるため**です。
 * **🔒 人間が管理し、保護すべきもの（＝部屋の壁・鍵・タイムマシン）**
-  * **部屋の壁とエージェント規則（サンドボックス・拡張設定）**: `Dockerfile`, `compose.yaml`, `.dockerignore`, `.devcontainer/`, `.gemio/`
+  * **部屋の壁とエージェント規則（サンドボックス・拡張設定）**: `Dockerfile`, `compose.yaml`, `compose.worktree.yaml`, `.dockerignore`, `.devcontainer/`, `.gemio/`
   * **持ち込む道具の許可リスト**: `requirements.txt`, `pyproject.toml`（他言語では `package.json`, `Cargo.toml`, `go.mod` 等）
   * **タイムマシン（履歴と巻き戻し機能）**: `.git/`, `.gitignore`
   * **金庫の鍵（機密情報・個人メモ）**: `.env`, 秘密鍵, クラウド認証情報, `memo/`
@@ -61,9 +61,9 @@ GemioをホストOS側で起動してDockerコンテナに接続している場�
 | 分類 | 対象ファイル・フォルダ | コンテナ内での権限 | 設定方法（`compose.yaml` 等） | 保護の目的 |
 | :--- | :--- | :---: | :--- | :--- |
 | **① AIの作業領域** | `src/`<br>`tests/`<br>`docs/`<br>`*.md` | **読み書き可 (`rw`)** | `- .:/app`（ベースマウントのまま） | AIが日常的にコード実装・テスト作成・ドキュメント更新を行う領域。 |
-| **② 人間が管理する設定・管理領域** | `.git/`<br>`.gitignore`<br>`Dockerfile`<br>`compose.yaml`<br>`.dockerignore`<br>`.devcontainer/`<br>`.gemio/`<br>`requirements.txt`<br>`pyproject.toml` | **読み取り専用 (`ro`)** | 個別に `:ro` でオーバーレイマウント<br>例: `- ./Dockerfile:/app/Dockerfile:ro` | AIが設定を参照することは許可しつつ、シェルやスクリプトからの改ざんをOSレベルで禁止。 |
+| **② 人間が管理する設定・管理領域** | `.git/`<br>`.gitignore`<br>`Dockerfile`<br>`compose.yaml`<br>`compose.worktree.yaml`<br>`.dockerignore`<br>`.devcontainer/`<br>`.gemio/`<br>`requirements.txt`<br>`pyproject.toml` | **読み取り専用 (`ro`)** | 個別に `:ro` でオーバーレイマウント<br>例: `- ./Dockerfile:/app/Dockerfile:ro` | AIが設定を参照することは許可しつつ、シェルやスクリプトからの改ざんをOSレベルで禁止。 |
 | **③ ホストと混ぜない環境領域** | `.venv/`<br>（他言語の `node_modules/` 等） | **隔離（匿名ボリューム / 専用Volume）** | `- /app/.venv` | ホストOS側の仮想環境とコンテナ内のLinux環境が混ざって壊れる（バイナリ競合・汚染）のを防止。 |
-| **④ AIに見せない機密・個人領域** | `.env`, `.env.*`<br>秘密鍵・認証情報<br>`memo/`（個人メモ） | **完全遮断（マスク）** | ファイル: `- /dev/null:/app/.env:ro`<br>フォルダ: `tmpfs` マスク または配置しない | 書き換えだけでなく、コンテナ内から**中身を読み取られること自体**を物理的に防止。 |
+| **④ AIに見せない機密・個人領域** | `.env`, `.env.*`<br>秘密鍵・認証情報<br>`memo/`（個人メモ）<br>ワークツリーの `.git` ファイル | **完全遮断（マスク）** | ファイル: `- /dev/null:/app/.env:ro`<br>ワークツリー `.git`: `compose.worktree.yaml` で `- /dev/null:/app/.git:ro`<br>フォルダ: `tmpfs` マスク または配置しない | 書き換えだけでなく、コンテナ内から**中身（機密情報・ホスト側フルパス等）を読み取られること自体**を物理的に防止。 |
 
 *(※公開・共有用のテンプレートである `.env.example`, `.env.sample`, `.env.template`, `.env.dist` は機密を含まないため対象外です)*
 
@@ -101,6 +101,7 @@ GemioをホストOS側で起動してDockerコンテナに接続している場�
       - ./.gitignore:/app/.gitignore:ro
       - ./Dockerfile:/app/Dockerfile:ro
       - ./compose.yaml:/app/compose.yaml:ro
+      - ./compose.worktree.yaml:/app/compose.worktree.yaml:ro
       - ./.dockerignore:/app/.dockerignore:ro
       - ./requirements.txt:/app/requirements.txt:ro
       - ./pyproject.toml:/app/pyproject.toml:ro
@@ -112,6 +113,15 @@ GemioをホストOS側で起動してDockerコンテナに接続している場�
 
       # ④ AIに見せない機密領域（ホスト側に .env がある場合はコメントを外す）
       # - /dev/null:/app/.env:ro
+```
+
+#### Git ワークツリー用オーバーライド（`compose.worktree.yaml`）
+`git worktree` 環境では `.git` が通常ファイルとなり参照元のホスト側フルパスが記載されるため、`docker compose -f compose.yaml -f compose.worktree.yaml up -d` で以下を重ねて `/dev/null` マスクします。
+```yaml
+services:
+  sandbox:
+    volumes:
+      - /dev/null:/app/.git:ro
 ```
 
 ### 5.2 `Dockerfile`（パッケージ・設定ファイルの所有者保護）
@@ -129,3 +139,4 @@ GemioをホストOS側で起動してDockerコンテナに接続している場�
 | :--- | :--- | :--- | :--- |
 | 2026-11-05 | AI Agent | 運用中 | 初版作成。AIの編集範囲と人間の管理領域を分ける基本原則、4分類の仕分け基準、判断ルール、および標準Docker設定を策定。 |
 | 2026-11-14 | AI Agent | 運用中 | ②人間が管理する保護領域に `.gemio/`（Skills・カスタムツール管理領域）を追加し、`compose.yaml` テンプレートへ反映。 |
+| 2026-12-12 | AI Agent | 運用中 | ②保護領域へ `compose.worktree.yaml` を追加し、④完全遮断領域へ Git ワークツリーの `.git` ファイル（`compose.worktree.yaml` による `/dev/null` マスク）の基準およびテンプレートを追記。 |
