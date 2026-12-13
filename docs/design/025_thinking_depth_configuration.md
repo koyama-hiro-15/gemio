@@ -1,0 +1,327 @@
+# #025 思考の深度（Thinking Depth）設定機能 設計書
+
+**作成日:** 2026年12月14日  
+**最終更新日:** 2026年12月14日  
+**ステータス:** 設計完了（実装準備中）  
+**対象システム:** `src/gemio/core/{models,llm_types,llm_client,client,openai_client,agent,context/compactor,__init__}.py`, `src/gemio/__init__.py`, `src/gemio/app/{profiles,config,commands,state,controller,__init__}.py`, `src/gemio/cli/main.py`, `src/gemio/tui/{app,commands_palette,widgets/header,widgets/welcome,screens/model,screens/help,styles/app.tcss}.py`, `tests/`  
+
+### 【要約】
+Gemini（`ThinkingConfig.thinking_level`）および OpenAI 互換（`reasoning_effort`）の双方において、AI の推論深度をプリセット（`auto` / `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`、数値指定は非対応）で設定できる機能を追加します。起動引数（`--thinking`）、`~/.gemio/profiles.toml`（`thinking` キー）、対話コマンド（`/thinking` / `/think`）、コマンドパレット（`Ctrl+P`）、および `ModelSelectModal` 内の統合 UI を通じて設定可能とし、明示指定時の API エラー非フォールバック（即時中断）と Gemini 非対応モデル時の安全な `auto` リセットを両立します。
+
+---
+
+## 1. 背景と設計判断の経緯（ADR）
+
+### 1.1 現状の課題
+* `#015` により Thinking 対応モデルでの `ThinkingConfig(include_thoughts=True)` 自動付与および思考ログの `ActivityGroup` 表示は実装済みだが、推論の深さ（思考トークン量・推論時間）をユーザーが制御する手段が存在しない。
+* `#023`（OpenAI 互換 MVP）では `OpenAICompatClient` の `reasoning_effort` 送信が未対応のまま残っていた。
+* 一方で、モデル・プロバイダごとにサポートされる深度プリセットが異なるため、非対応値によるエラー時の振る舞いや Thinking 非対応モデル切替時の整合性を明確に定義する必要がある。
+
+### 1.2 採用した設計方針
+1. **抽象プリセットへの統一（数値バジェット非対応）**:
+   * Gemio 内部および UI/CLI 共通のプリセットとして `auto`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` の 8 種を定義する。
+   * 数値トークンバジェット（例: `thinking_budget` の数値直接指定）は Gemini 3/4 系で非推奨・`thinking_level` との併用不可であるため非対応とする。
+2. **Gemini・OpenAI 互換の両対応と境界局所化**:
+   * Gemini API では `types.ThinkingConfig(thinking_level=...)`、OpenAI Chat Completions API では `reasoning_effort=...` へ各境界モジュール（`core/client.py` / `core/openai_client.py`）内で変換する。
+   * OpenAI 互換クライアントの動的モデルメタデータ取得（`supports_thinking` の事前判定）までは拡張せず、OpenAI 時は指定値をそのまま送信してサーバー側の判定（エラー時中断）に委ねることで小さな工数で両対応を実現する。
+3. **プロバイダ別制約と「自動解決なしの中断」原則**:
+   * Gemini の `thinking_level` 仕様上存在しない **`none` および `max` は Gemini プロバイダでは選択不可** とする。
+   * ユーザーが `auto` 以外を明示指定して送信した結果、モデル固有の非対応エラー（例: あるモデルで `xhigh` や `minimal` が未サポート等）が返った場合は、**別レベルへの自動解決や `thinking_config` の自動解除を行わず、即座にエラーとして中断する**。
+4. **`ModelSelectModal` への統合と `StatusHeader` の省スペース併記**:
+   * 最小 `80×24` 端末レイアウトを維持するため、独立した思考深度モーダルや新規ヘッダーバッジは増やさず、`ModelSelectModal` 内に思考深度選択 UI を統合し、`StatusHeader` ではモデル名バッジへ `auto` 以外のときのみ `model (level)` 形式で併記する。
+
+---
+
+## 2. 確定仕様
+
+### 2.1 プリセット定義・プロバイダ別マッピング・制約
+
+| プリセット値 | 意味 | Gemini (`provider="gemini"`) | OpenAI 互換 (`provider="openai"`) |
+| :--- | :--- | :--- | :--- |
+| **`auto`** *(既定)* | モデル/サーバーの既定動作に委ねる | **選択可**（`thinking_level` 未設定） | **選択可**（`reasoning_effort` 未送信） |
+| **`none`** | 思考を無効化 | **選択不可**（CLI/プロファイル/UI で拒否） | **選択可**（`reasoning_effort="none"`） |
+| **`minimal`** | 最小限の思考 | **選択可**（`thinking_level="minimal"`） | **選択可**（`reasoning_effort="minimal"`） |
+| **`low`** | 浅い思考（低遅延・低コスト） | **選択可**（`thinking_level="low"`） | **選択可**（`reasoning_effort="low"`） |
+| **`medium`** | 中程度の思考（バランス） | **選択可**（`thinking_level="medium"`） | **選択可**（`reasoning_effort="medium"`） |
+| **`high`** | 深い思考 | **選択可**（`thinking_level="high"`） | **選択可**（`reasoning_effort="high"`） |
+| **`xhigh`** | 非常に深い思考 | **選択可**（`thinking_level="xhigh"`） | **選択可**（`reasoning_effort="xhigh"`） |
+| **`max`** | 最大限の思考 | **選択不可**（CLI/プロファイル/UI で拒否） | **選択可**（`reasoning_effort="max"`） |
+
+* 入力文字列は前後空白を除去し小文字正規化する（例: `"HIGH"` ➔ `"high"`）。
+* プリセット以外の文字列や数値文字列が指定された場合は不正値として拒否する。
+
+---
+
+### 2.2 思考ログ出力（`include_thoughts`）および要約圧縮との関係
+
+1. **通常対話時（`ChatAgent._build_generation_config`）**:
+   * **思考ログの抽出・表示は常に有効**とする：
+     * Gemini では `supports_thinking()` が `True` のモデルに対し、深度に関わらず引き続き `include_thoughts=True` を送信して思考パートを取得・表示する。
+     * OpenAI 互換では API 応答に `reasoning_content` / `reasoning` が含まれている場合、深度（`none` を含む）に関わらず既存の抽出処理により `thoughts` として表示する。
+2. **コンテキスト要約圧縮時（`ContextCompactor.compact`）**:
+   * 従来どおり **`include_thoughts=False` かつ `thinking_level="auto"`（深度指定なし）** 固定とする。セッションで設定中の思考深度は引き継がない。
+
+---
+
+### 2.3 エラー時の中断・フォールバック切り分けと非対応モデル時の挙動
+
+#### A. API エラー時のフォールバック vs 中断ルール
+| プロバイダ | 設定中の深度 | API エラー発生時の動作 |
+| :--- | :--- | :--- |
+| **Gemini** | **`auto`** | 従来通り（`#015` 互換）。`ThinkingConfig(include_thoughts=True)` が 400 系 Thinking エラーで拒否された場合のみ、`_thinking_disabled_models` に記録して `thinking_config` を外して自動リトライする。 |
+| **Gemini** | **`auto` 以外（明示指定）** | `is_thinking_unsupported_error(err)` に該当する 400 系エラーを含め、**自動フォールバック（`thinking_config` 除去・別レベルへの自動解決）を一切行わず、`_thinking_disabled_models` にも登録せず、即座にエラー送出 ➔ `ChatAgent` が処理を中断**する（直前までに実行済みのツール結果は保持し、`AgentLogCategory.WARNING` で詳細通知）。 |
+| **OpenAI 互換** | **`auto` 以外（明示指定）** | `reasoning_effort` 未対応モデル・未対応サーバーにより 400 等のエラーが返った場合、**自動フォールバックや再送を行わず、即座にエラー送出 ➔ `ChatAgent` が処理を中断**する。 |
+
+#### B. Thinking 非対応モデルにおける警告・`auto` リセットルール（Gemini）
+OpenAI 互換クライアントは事前モデルメタデータ取得を行わない（`supports_thinking()` は `False` 固定）ため、以下の事前判定・`auto` リセットルールは **Gemini プロバイダ時のみ** 適用します（OpenAI 時は常に設定値を維持・送信する）。
+
+1. **ケース A（起動時: `--thinking <val>` または `profiles.toml` で `auto` 以外を指定し、選択モデルが Thinking 非対応）**:
+   * 起動エラーにはせず、思考深度を `"auto"` へリセットし、`GemioController.startup_warnings` に警告メッセージを追加する（TUI 起動直後に警告通知表示）。
+   * ※ 補足：`thinking_level == "auto"` のときは起動時に不要な `models.get()` 同期通信を行わない（`thinking_level != "auto"` の場合のみ `supports_thinking()` を検証する）。
+2. **ケース B（対話中: Thinking 非対応モデル使用中に `/thinking <val>` や `ModelSelectModal` で `auto` 以外を指定）**:
+   * 設定値は `"auto"` のまま維持（変更しない）し、「現在のモデル `<model>` は Thinking 非対応のため思考深度を設定できません（`auto` を維持します）。」と警告通知を表示する。
+3. **ケース C（モデル切替時: `auto` 以外を設定した状態で `/model` や `ModelSelectModal` により Thinking 非対応モデルへ切替）**:
+   * 思考深度を `"auto"` に自動リセットし、「Thinking 非対応モデル `<model>` へ切り替えたため思考深度を `auto` にリセットしました。」と警告通知を表示する。
+4. **セッションリセット時（`/clear`, `/clear --all`）**:
+   * 選択中のモデルと同様に、**思考深度の設定値はセッションリセット後も維持**する。
+
+---
+
+### 2.4 設定・変更できる導線（CLI / プロファイル / コマンド / TUI）
+
+| 導線 | 仕様 |
+| :--- | :--- |
+| **CLI 起動引数** | `--thinking LEVEL`（`src/gemio/cli/main.py`）。不正値・Gemini での `none`/`max` は起動エラー（終了コード `1`）。 |
+| **接続先プロファイル**<br>(`~/.gemio/profiles.toml`) | `[profiles.<name>]` に `thinking = "<level>"` キーを追加（`ALLOWED_PROFILE_FIELDS`）。<br>マージ優先順位: **CLI `--thinking` > プロファイル `thinking` > 既定値 `"auto"`**。<br>`--list-profiles` 出力にも `thinking=<level>` を表示。 |
+| **スラッシュコマンド** | **`/thinking [level]`** および短縮エイリアス **`/think [level]`**：<br>・引数あり: 指定した深度を適用（不正値や Gemini での `none`/`max` はエラー通知、非対応モデル時は `auto` 維持＋警告通知）。<br>・引数なし: `ModelSelectModal` を**思考深度セレクタに初期フォーカスを当てた状態**で開く。 |
+| **コマンドパレット (`Ctrl+P`)** | ・`Thinking: 思考の深度を設定 (/thinking)` ➔ 思考深度フォーカスで `ModelSelectModal` を開く。<br>・現在プロバイダで選択可能な各プリセットへの即時切替項目（例: `Thinking Level: high`）。 |
+| **`ModelSelectModal`**<br>(`/model`, `F2`, `/thinking`) | ・モデル一覧（＋直接入力欄）に加えて、**思考深度選択 UI** を同一モーダル内に配置する。<br>・Gemini 時は `none` / `max` を非表示または選択不可とする。<br>・思考深度選択 UI の近くに **「※ モデルが非対応の深度を指定するとAPIエラーで処理が中断されます」** の注記を常時表示する。<br>・モデルを変えずに深度だけ変更して確定すること、モデルと深度を同時に変更して確定することの双方に対応する。 |
+| **`StatusHeader`** | `#hdr-model` バッジに思考深度を併記する：<br>・`thinking_level == "auto"` 時: `<current_model>`（併記省略）<br>・`thinking_level != "auto"` 時: `<current_model> (<thinking_level>)`（例: `gemini-4-neon (high)`） |
+| **`WelcomeBanner`** | `Model` 行の直後（または併記）に `Thinking: <level>`（`auto` 以外のとき表示、または `(thinking: <level>)` 併記）を表示する。 |
+| **ファンクションキー** | 新規ファンクションキーは割り当てない。 |
+
+---
+
+## 3. モジュール別詳細設計
+
+### 3.1 `gemio.core` 層
+
+#### 1. `src/gemio/core/models.py`（外部 SDK 非依存）
+* 定数追加:
+  * `DEFAULT_THINKING_LEVEL = "auto"`
+  * `VALID_THINKING_LEVELS: tuple[str, ...] = ("auto", "none", "minimal", "low", "medium", "high", "xhigh", "max")`
+  * `GEMINI_THINKING_LEVELS: tuple[str, ...] = ("auto", "minimal", "low", "medium", "high", "xhigh")`
+  * `OPENAI_THINKING_LEVELS: tuple[str, ...] = VALID_THINKING_LEVELS`
+* ヘルパー関数追加:
+  * `get_supported_thinking_levels(provider: str = "gemini") -> tuple[str, ...]`
+    * `provider == "gemini"` の場合は `GEMINI_THINKING_LEVELS`、それ以外（`"openai"` 等）は `OPENAI_THINKING_LEVELS` を返す。
+  * `normalize_thinking_level(raw_level: str | None, *, provider: str = "gemini") -> str`
+    * `None` の場合は `DEFAULT_THINKING_LEVEL` (`"auto"`) を返す。
+    * 文字列以外・空文字・`VALID_THINKING_LEVELS` 外は `ValueError`（数値指定不可・許可値一覧を含む明確なメッセージ）。
+    * `provider == "gemini"` で `"none"` または `"max"` が指定された場合は、「Gemini プロバイダでは `none` / `max` は指定できません（指定可能: auto, minimal, low, medium, high, xhigh）。`minimal` の利用等を検討してください。」といった明確な `ValueError` を送出する。
+
+#### 2. `src/gemio/core/llm_types.py`（外部 SDK 非依存）
+* `GenerationConfig` にフィールドを追加:
+  ```python
+  thinking_level: str = DEFAULT_THINKING_LEVEL
+  ```
+  * `__post_init__` 等では既存の不変性維持のため `thinking_level` をそのまま保持する（正規化は境界・設定層で実施）。
+
+#### 3. `src/gemio/core/client.py`（`GenAIClient`）
+* `_to_genai_config(self, config: GenerationConfig | None, *, model: str) -> dict[str, Any] | None`:
+  * `raw_level = (config.thinking_level or "auto").strip().lower()` を参照する。
+  * `if raw_level in ("none", "max"):` は念のため `ValueError` 送出（防御的境界チェック）。
+  * `thinking_kwargs: dict[str, Any] = {}` を構築：
+    * `config.include_thoughts` かつ `model not in self._thinking_disabled_models` のとき `thinking_kwargs["include_thoughts"] = True`
+    * `raw_level != "auto"` のとき `thinking_kwargs["thinking_level"] = raw_level`
+    * `thinking_kwargs` が空でなければ `sdk_cfg["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)` を設定する。
+* `generate(...)` のエラーハンドリング分岐:
+  * `has_explicit_thinking_level = config is not None and (config.thinking_level or "auto").strip().lower() != "auto"`
+  * 400 フォールバック判定条件を以下に厳格化：
+    ```python
+    if (
+        not has_explicit_thinking_level
+        and isinstance(active_config, dict)
+        and "thinking_config" in active_config
+        and self.is_thinking_unsupported_error(err)
+    ):
+        # 従来通り _thinking_disabled_models へ登録して thinking_config 除去リトライ
+    ```
+  * **`has_explicit_thinking_level` が `True` の場合はフォールバックせずそのまま `raise`** する。これにより `ChatAgent` 側が即座に処理を中断する。
+
+#### 4. `src/gemio/core/openai_client.py`（`OpenAICompatClient`）
+* `_to_openai_kwargs(cls, messages, config, *, model)`:
+  * `raw_level = (config.thinking_level or "auto").strip().lower()`
+  * `if raw_level != "auto": kwargs["reasoning_effort"] = raw_level`
+* `supports_thinking()` は引き続き `False`（MVP 仕様通り事前モデル判定を行わない）。
+* `generate()` はリトライ対象外の 400 系エラー（`openai.BadRequestError` 等）発生時、既存通りリトライせず即座に例外を送出し、`ChatAgent` 側で中断される。
+
+#### 5. `src/gemio/core/agent.py`（`ChatAgent`）
+* `ChatAgent.__init__` に `thinking_level: str = DEFAULT_THINKING_LEVEL` 引数を追加（および `self.thinking_level` 属性・`set_thinking_level(level: str)` メソッドを用意）。
+* `_build_generation_config(self) -> GenerationConfig`:
+  ```python
+  return GenerationConfig(
+      system_instruction=self.prompt_composer.compose(),
+      tools=tuple(self.tool_provider.get_active_tools()),
+      temperature=0.0,
+      response_mime_type="text/plain",
+      include_thoughts=self.client.supports_thinking(),
+      thinking_level=self.thinking_level,
+      disable_automatic_function_calling=True,
+  )
+  ```
+* `ContextCompactor.compact()` (`src/gemio/core/context/compactor.py`):
+  * `GenerationConfig(..., include_thoughts=False, thinking_level=DEFAULT_THINKING_LEVEL)` を明示し、圧縮リクエストに深度設定が乗らないことを保証する。
+
+---
+
+### 3.2 `gemio.app` 層
+
+#### 1. `src/gemio/app/profiles.py`
+* `ALLOWED_PROFILE_FIELDS` に `"thinking"` を追加：
+  `frozenset({"provider", "base_url", "model", "key_name", "thinking", "description"})`
+* `ConnectionProfile` に `thinking: str | None = None` を追加。
+* `_parse_profile(name, raw_body)`:
+  * `raw_thinking = _get_str_field(raw_body, "thinking", name)`
+  * 非空の場合、`effective_provider`（`provider or ("openai" if base_url else "gemini")`）に対して `normalize_thinking_level(raw_thinking, provider=effective_provider)` を実行し、違反時は `ProfileConfigError` を送出する。
+* `format_profiles_listing()`:
+  * `profile.thinking` が設定されている場合、詳細行に `thinking={profile.thinking}` を含める。
+
+#### 2. `src/gemio/app/config.py`
+* `AppConfig` に `thinking_level: str = DEFAULT_THINKING_LEVEL` を追加。
+* `AppConfig.from_namespace()`:
+  * `cli_thinking` を取得し（未指定時は `None`）、プロファイルから `profile_thinking` を取得。
+  * マージ: `raw_thinking = cli_thinking if cli_thinking is not None else profile_thinking`
+  * 決定した `provider` に対して `normalize_thinking_level(raw_thinking, provider=provider)` で最終検証（CLI で `--base-url` と `--thinking none` を同時指定した場合は `provider="openai"` になるため正しく受理され、Gemini で `--thinking none` の場合は `AppStartupError` となる）。
+
+#### 3. `src/gemio/app/commands.py`
+* コマンドデータクラス追加:
+  ```python
+  @dataclass(frozen=True)
+  class ThinkingCommand:
+      """思考の深度設定コマンド (/thinking, /think [level])。level=None は選択UI表示を表す。"""
+      level: str | None = None
+  ```
+* `ParsedInput` ユニオンに追加。
+* `parse_slash_command()`:
+  * `lower in {"/thinking", "/think"}` または `lower.startswith(("/thinking ", "/think "))` を解析し、`parts = stripped.split(maxsplit=1)` で引数ありなら `ThinkingCommand(level=parts[1].strip())`、引数なしなら `ThinkingCommand(level=None)` を返す。
+
+#### 4. `src/gemio/app/state.py`
+* `SessionSnapshot` に `thinking_level: str = DEFAULT_THINKING_LEVEL` を追加。
+
+#### 5. `src/gemio/app/controller.py`
+* `GemioController`:
+  * `self.thinking_level: str = config.thinking_level` を保持。
+  * **起動時整合チェック (`_validate_initial_thinking_level`)**:
+    * `_init_ai_agents()` 完了後、`self.config.provider == "gemini"` かつ `self.thinking_level != DEFAULT_THINKING_LEVEL` の場合のみ `self.ai_client.supports_thinking(self.current_model)` を検査する。
+    * `False` だった場合は `self.thinking_level = DEFAULT_THINKING_LEVEL` にリセットし、`self.chat_agent.set_thinking_level(DEFAULT_THINKING_LEVEL)` を同期し、`self.startup_warnings` に警告メッセージを追加する（ケース A）。
+  * **対話中の思考深度変更 API**:
+    * `set_thinking_level(self, raw_level: str) -> tuple[str, bool, str | None]`
+      * 戻り値: `(確定した thinking_level, 変更されたか, 警告またはエラーメッセージ)`（あるいは不正値時は `ValueError` を送出し、非対応モデル時は `("auto", changed, warning_msg)` を返す設計）。
+      * 仕様統一のため、不正値・Gemini での `none`/`max` は `ValueError` を送出、有効値かつ `provider == "gemini"` かつ `raw != "auto"` で `not self.ai_client.supports_thinking(self.current_model)` の場合は値を変更せず（`auto` 維持）警告メッセージを返却する（ケース B）。
+      * 有効で適用できた場合は `self.thinking_level = normalized` および `self.chat_agent.set_thinking_level(normalized)` を更新する。
+  * **モデル切替 API (`set_model`) の拡張**:
+    * `set_model(self, model_name_or_alias: str) -> str` の既存シグネチャ・戻り値を壊さず互換維持しつつ、内部（または新しい詳細版メソッド `switch_model(model_name_or_alias: str) -> tuple[str, bool]` 等）で以下を処理する：
+      * モデル切替後、`self.config.provider == "gemini"` かつ `self.thinking_level != "auto"` かつ `not self.ai_client.supports_thinking(self.current_model)` の場合、自動で `self.thinking_level = "auto"` と `self.chat_agent.set_thinking_level("auto")` へリセットする（ケース C）。
+      * 呼び出し元（`GemioApp`）がリセット発生を検知してユーザーへ警告通知できるよう、リセット有無を返す新メソッド（例: `set_model_and_sync_thinking(...) -> tuple[str, bool]`）を用意するか、`set_model` 内で状態更新しつつヘルパーで判定する。
+  * `get_snapshot()` に `thinking_level=self.thinking_level` を含める。
+
+---
+
+### 3.3 `gemio.cli` 層
+
+* `src/gemio/cli/main.py` (`parse_args`):
+  ```python
+  parser.add_argument(
+      "--thinking",
+      metavar="LEVEL",
+      default=None,
+      help=(
+          "思考の深度プリセットを指定します "
+          "(共通: auto, minimal, low, medium, high, xhigh / openai のみ追加で none, max)"
+      ),
+  )
+  ```
+
+---
+
+### 3.4 `gemio.tui` 層
+
+#### 1. `src/gemio/tui/widgets/header.py` ＆ `welcome.py`
+* `StatusHeader._apply_snapshot(self, snap: SessionSnapshot)`:
+  ```python
+  model_label = snap.current_model
+  if snap.thinking_level and snap.thinking_level != "auto":
+      model_label = f"{snap.current_model} ({snap.thinking_level})"
+  model_w.update(model_label)
+  ```
+* `WelcomeBanner.update_snapshot(self, snap: SessionSnapshot)`:
+  * `Model` 行に `snap.thinking_level != "auto"` のとき `  [thinking: {snap.thinking_level}]` 等を併記（または `Thinking: {snap.thinking_level}` 行を表示）。
+
+#### 2. `src/gemio/tui/screens/model.py` (`ModelSelectModal`)
+* 従来の戻り値型 `ModalScreen[str | None]` を拡張し、データクラスまたはタプル（例: `ModelSelectResult(model_id: str | None, thinking_level: str | None)`）を返すようにする（`model_id` が現在と同じでも `thinking_level` だけ変えて確定可能にするため）。
+* **追加コンストラクタ引数**:
+  * `current_thinking: str = "auto"`
+  * `initial_focus: Literal["model", "thinking"] = "model"`
+* **UI 構成（最小 `80×24` 端末対応）**:
+  1. タイトル: `AIモデル & 思考深度設定 (現在: <model> / <thinking>)`
+  2. モデル一覧 `OptionList`（高さは `1fr` で既存通り）
+  3. モデル直接入力 `Input`
+  4. **思考深度選択セクション**:
+     * ラベル: `思考の深度 (Thinking):`
+     * プリセット選択ボタン群または `OptionList` / 横並びセレクタ：
+       * `get_supported_thinking_levels(self.provider_name)` を用いて表示項目を構築（Gemini では `none` / `max` を除外した 6 項目、OpenAI では全 8 項目）。
+       * 現在選択中プリセットをハイライト表示し、ボタン押下・Enter・矢印キー等でモーダル内の一時選択状態 `_selected_thinking` を更新する。
+     * **注記テキスト（選択 UI の直下に常時配置）**:
+       `※ 非対応の値を指定するとAPIエラーとなり処理が中断されます`（`classes="modal-hint"` 等）
+  5. ボタン行:
+     * `[一覧更新 (R)]`（Gemini のみ）・`[設定を適用]`・`[キャンセル (Esc)]`
+* **操作フローの配慮**:
+  * `OptionList`（モデル）で項目を選択（Enter / ダブルクリック）または数字キー `1`〜`9` を押した場合は、「そのモデル＋現在モーダル内で選択中の `_selected_thinking`」を即時返却して確定する（従来の `/model` からの素早いモデル選択体験を維持）。
+  * 思考深度だけ変更して `[設定を適用]` を押した場合は、「現在モデル（変更なし）＋新しい `_selected_thinking`」を返却する。
+  * `/thinking`（引数なし）から開いた場合は `initial_focus="thinking"` として思考深度選択ウィジェットに初期フォーカスを当てる。
+
+#### 3. `src/gemio/tui/app.py` ＆ `commands_palette.py` ＆ `screens/help.py`
+* `GemioApp.on_prompt_submitted`:
+  * `isinstance(parsed, ThinkingCommand)`:
+    * `parsed.level` がある場合 ➔ `_apply_thinking_level(parsed.level)`
+    * `parsed.level` が `None` の場合 ➔ `self.action_select_model(initial_focus="thinking")`
+* `GemioApp.action_select_model(self, initial_focus: Literal["model", "thinking"] = "model")`:
+  * `ModelSelectModal` を開き、返却された `(selected_model, selected_thinking)` について、それぞれ変更があれば `controller` へ反映し、警告（非対応モデルへの `auto` リセット等）があれば `self.notify(..., severity="warning")` を出し、`refresh_status_and_welcome()` を呼ぶ。
+* `GemioCommandProvider`:
+  * `Thinking: 思考の深度を設定 (/thinking)` および利用可能プリセット一覧（`Thinking Level: <level>`）を登録。
+* `HelpModal`:
+  * `_COMMANDS_MD` に `/thinking [深度]`（`/think`）の使い方を追記。
+
+---
+
+## 4. テスト計画
+
+| テストファイル | 追加・更新するテスト観点 |
+| :--- | :--- |
+| `tests/test_core_llm_types.py` | `GenerationConfig.thinking_level` の既定値（`"auto"`）・明示指定・不変性検証 |
+| `tests/test_core_client_and_models.py` | ・`normalize_thinking_level` / `get_supported_thinking_levels` のプロバイダ別検証（Gemini で `none`/`max` 拒否、数値拒否）<br>・`GenAIClient._to_genai_config()` の各プリセット変換と `include_thoughts=True` 常時維持<br>・`auto` 時の 400 フォールバック維持 vs 明示指定時の 400 エラー即時送出（`_thinking_disabled_models` 非汚染） |
+| `tests/test_core_openai_client.py` | ・`OpenAICompatClient._to_openai_kwargs()` で `auto` 時は `reasoning_effort` 未送信、`none`〜`max` 指定時はそのまま送信<br>・`400 BadRequestError` 発生時はリトライ・フォールバックせず即時送出 |
+| `tests/test_core_agent_chat.py` | `ChatAgent` からの `thinking_level` 伝播確認、明示指定エラー時の中断と実行済みツール結果保持、および `ContextCompactor` で `include_thoughts=False` / `thinking_level="auto"` が維持されること |
+| `tests/test_app_profiles.py` | `profiles.toml` の `thinking` フィールド読込・不正値拒否・Gemini での `none`/`max` 拒否、`--list-profiles` 出力 |
+| `tests/test_app_controller_and_commands.py` | `ThinkingCommand`（`/thinking`, `/think`）解析、`AppConfig` マージ優先順位、起動時ケース A（非対応モデル時 `auto` リセット＋警告）、対話中ケース B（`auto` 維持＋警告）、モデル切替ケース C（`auto` 自動リセット）、`/clear` 後の設定維持 |
+| `tests/test_cli_main.py` | `--thinking` 引数パースと不正指定時の終了コード 1 検証 |
+| `tests/test_tui_app.py` / `tests/test_tui_modals.py` | `80×24` 環境での `StatusHeader` 併記（`auto` 省略 / 非 `auto` 併記）、`WelcomeBanner` 表示、`/thinking` コマンド実行、`ModelSelectModal` の思考深度 UI（Gemini で `none`/`max` 非選択、OpenAI で全 8 種選択、注記表示、モデル非変更での深度のみ適用）、コマンドパレット操作 |
+| `tests/test_architecture_boundaries.py` | 既存 AST 境界ガード（`google` / `openai` 依存局所化・中立モジュール非依存・4 層単方向依存）の全パス確認 |
+
+---
+
+## 5. 段階的実装プラン
+
+1. **Stage 1（Core 層）**: `models.py`, `llm_types.py`, `client.py`, `openai_client.py`, `agent.py`, `context/compactor.py`, `__init__.py` ＋ Core 単体テスト
+2. **Stage 2（App / CLI 層）**: `profiles.py`, `config.py`, `commands.py`, `state.py`, `controller.py`, `cli/main.py` ＋ App/CLI 単体テスト
+3. **Stage 3（TUI 層）**: `widgets/{header,welcome}.py`, `screens/{model,help}.py`, `commands_palette.py`, `app.py`, `styles/app.tcss` ＋ TUI ヘッドレステスト
+4. **Stage 4（全体検証 & ドキュメント同期）**: 全テスト（`pytest`）実行、`docs/design/025_...` ステータス更新、`manuals/{01,07,08,09}`・`README.md`・`CHANGELOG.md`・`docs/PROJECT_SUMMARY.md` 同期
+
+---
+
+## 更新履歴
+
+| 日付 | 更新者 | ステータス | 変更内容の要約 |
+| :--- | :--- | :--- | :--- |
+| 2026-12-14 | AI Agent | 設計完了（実装準備中） | 初版作成。思考の深度（Thinking Depth）設定機能の全レイヤー設計・プロバイダ別仕様・UI統合・テスト計画を策定。 |
