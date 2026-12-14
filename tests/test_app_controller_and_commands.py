@@ -21,6 +21,7 @@ from gemio.app import (
     RedrawCommand,
     RewindCommand,
     SandboxCommand,
+    ThinkingCommand,
     TokensCommand,
     ToolsCommand,
     TrustModeCommand,
@@ -1172,3 +1173,339 @@ def test_controller_warns_on_non_loopback_plaintext_http_with_real_key(
         client_factory=FakeLLMClient.make_factory(),
     )
     assert not any("平文" in w for w in ctrl_gemini.startup_warnings)
+
+
+# =========================================================================
+# Stage 2: 思考の深度（Thinking Depth）設定機能の App 層テスト
+# =========================================================================
+
+
+def test_parse_slash_command_thinking_variants():
+    """/thinking および /think が引数あり/なし・前後空白・大文字小文字を問わず解析されること"""
+    assert parse_slash_command("/thinking") == ThinkingCommand(level=None)
+    assert parse_slash_command("/think") == ThinkingCommand(level=None)
+    assert parse_slash_command("/thinking high") == ThinkingCommand(level="high")
+    assert parse_slash_command("/think  HIGH  ") == ThinkingCommand(level="HIGH")
+    assert parse_slash_command("  /THINKING   minimal  ") == ThinkingCommand(
+        level="minimal"
+    )
+    assert parse_slash_command("/thinking   ") == ThinkingCommand(level=None)
+
+    # 前方一致するだけの通常プロンプトはコマンド扱いしないこと
+    assert parse_slash_command("/thinkingx high") == ChatPromptInput(
+        text="/thinkingx high"
+    )
+    assert parse_slash_command("/thinker") == ChatPromptInput(text="/thinker")
+
+
+def test_app_config_thinking_level_merge_priority(tmp_path, monkeypatch):
+    """
+    thinking_level のマージ優先順位（CLI --thinking > プロファイル thinking > 既定 "auto"）と
+    プロバイダ別の受理（OpenAI の none / max、--base-url 併用時の none）が正しいこと
+    """
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    _write_profiles(
+        tmp_path,
+        """
+        [profiles.gemini-high]
+        provider = "gemini"
+        model = "default"
+        thinking = "high"
+
+        [profiles.openai-none]
+        provider = "openai"
+        base_url = "http://localhost:11434/v1"
+        model = "qwen2.5-coder:14b"
+        thinking = "none"
+        """,
+    )
+
+    # 1. 既定値
+    cfg_default = AppConfig.from_namespace(_ns(tmp_path), user_home_dir=tmp_path)
+    assert cfg_default.thinking_level == "auto"
+
+    # 2. プロファイル値
+    cfg_profile = AppConfig.from_namespace(
+        _ns(tmp_path, profile="gemini-high"),
+        user_home_dir=tmp_path,
+    )
+    assert cfg_profile.thinking_level == "high"
+
+    # 3. CLI がプロファイルより優先される
+    cfg_cli = AppConfig.from_namespace(
+        _ns(tmp_path, profile="gemini-high", thinking="minimal"),
+        user_home_dir=tmp_path,
+    )
+    assert cfg_cli.thinking_level == "minimal"
+
+    # 4. 前後空白・大文字は正規化される
+    cfg_norm = AppConfig.from_namespace(
+        _ns(tmp_path, thinking="  XHIGH  "),
+        user_home_dir=tmp_path,
+    )
+    assert cfg_norm.thinking_level == "xhigh"
+
+    # 5. OpenAI プロファイルの none は受理される
+    cfg_openai = AppConfig.from_namespace(
+        _ns(tmp_path, profile="openai-none"),
+        user_home_dir=tmp_path,
+    )
+    assert cfg_openai.provider == "openai"
+    assert cfg_openai.thinking_level == "none"
+
+    # 6. --base-url + --thinking none は provider=openai として受理される
+    cfg_base = AppConfig.from_namespace(
+        _ns(
+            tmp_path,
+            base_url="http://localhost:11434/v1",
+            model="my-model",
+            thinking="none",
+        ),
+        user_home_dir=tmp_path,
+    )
+    assert cfg_base.provider == "openai"
+    assert cfg_base.thinking_level == "none"
+
+
+@pytest.mark.parametrize("bad_thinking", ["turbo", "1024", "", "   "])
+def test_app_config_invalid_thinking_level_raises_startup_error(
+    tmp_path,
+    bad_thinking,
+):
+    """不正値・数値文字列・空文字は AppStartupError となり、許可値一覧が案内されること"""
+    with pytest.raises(AppStartupError) as exc_info:
+        AppConfig.from_namespace(
+            _ns(tmp_path, thinking=bad_thinking),
+            user_home_dir=tmp_path,
+        )
+
+    message = str(exc_info.value)
+    assert "思考の深度" in message
+    assert "指定可能な値" in message
+
+
+@pytest.mark.parametrize("bad_thinking", ["none", "max"])
+def test_app_config_gemini_rejects_none_and_max(tmp_path, bad_thinking):
+    """Gemini プロバイダでは none / max が AppStartupError となり、minimal の利用が案内されること"""
+    with pytest.raises(AppStartupError) as exc_info:
+        AppConfig.from_namespace(
+            _ns(tmp_path, thinking=bad_thinking),
+            user_home_dir=tmp_path,
+        )
+
+    message = str(exc_info.value)
+    assert "Gemini" in message
+    assert "minimal" in message
+
+
+def test_app_config_non_string_thinking_is_rejected(tmp_path):
+    with pytest.raises(AppStartupError) as exc_info:
+        AppConfig.from_namespace(
+            _ns(tmp_path, thinking=3),
+            user_home_dir=tmp_path,
+        )
+
+    assert "文字列" in str(exc_info.value)
+
+
+def test_app_config_cli_empty_thinking_does_not_fall_back_to_profile(tmp_path):
+    """CLI で空文字を明示した場合はプロファイル値へフォールバックせず即エラーとなること"""
+    _write_profiles(
+        tmp_path,
+        """
+        [profiles.gemini-high]
+        provider = "gemini"
+        thinking = "high"
+        """,
+    )
+
+    with pytest.raises(AppStartupError):
+        AppConfig.from_namespace(
+            _ns(tmp_path, profile="gemini-high", thinking=""),
+            user_home_dir=tmp_path,
+        )
+
+
+def test_controller_startup_thinking_level_validation_case_a(tmp_path):
+    """
+    ケース A: 起動時の整合チェック
+    1. Gemini 非対応モデル + auto 以外 -> 起動エラーにせず auto へリセットし警告を追加
+    2. Gemini 対応モデル + auto 以外 -> 設定値を維持し ChatAgent へ伝播
+    3. auto 時は supports_thinking / get_model_info の同期通信を行わない
+    """
+    # 1. 非対応モデル -> auto リセット + 警告
+    ctrl_unsupported = GemioController(
+        AppConfig(project_path=tmp_path, initial_model="neon", thinking_level="high"),
+        client_factory=FakeLLMClient.make_factory(thinking_models=[]),
+    )
+    assert ctrl_unsupported.thinking_level == "auto"
+    assert ctrl_unsupported.chat_agent.thinking_level == "auto"
+    assert any("Thinking 非対応" in w for w in ctrl_unsupported.startup_warnings)
+
+    # 2. 対応モデル -> 維持
+    ctrl_supported = GemioController(
+        AppConfig(
+            project_path=tmp_path,
+            initial_model="carbon",
+            thinking_level="high",
+        ),
+        client_factory=FakeLLMClient.make_factory(
+            thinking_models=["gemini-4-carbon"]
+        ),
+    )
+    assert ctrl_supported.thinking_level == "high"
+    assert ctrl_supported.chat_agent.thinking_level == "high"
+    assert not any("Thinking 非対応" in w for w in ctrl_supported.startup_warnings)
+
+    # 3. auto 時は不要な同期通信を行わない
+    supports_calls: list[str | None] = []
+    info_calls: list[str | None] = []
+    orig_supports = FakeLLMClient.supports_thinking
+    orig_info = FakeLLMClient.get_model_info
+
+    def _spy_supports(self, model=None):
+        supports_calls.append(model)
+        return orig_supports(self, model)
+
+    def _spy_info(self, model=None, *, force_refresh=False):
+        info_calls.append(model)
+        return orig_info(self, model, force_refresh=force_refresh)
+
+    with patch.object(FakeLLMClient, "supports_thinking", _spy_supports), \
+         patch.object(FakeLLMClient, "get_model_info", _spy_info):
+        ctrl_auto = GemioController(
+            AppConfig(project_path=tmp_path),
+            client_factory=FakeLLMClient.make_factory(),
+        )
+
+    assert ctrl_auto.thinking_level == "auto"
+    assert supports_calls == []
+    assert info_calls == []
+
+
+def test_controller_set_thinking_level_case_b(tmp_path):
+    """
+    ケース B: 対話中の思考深度変更
+    1. Gemini 非対応モデルで auto 以外を指定 -> auto 維持 + 警告返却
+    2. 不正値・Gemini の none / max は ValueError
+    3. 対応モデルでは適用され ChatAgent へ伝播（同一値は changed=False）
+    4. OpenAI は supports_thinking()==False でも設定・反映される
+    """
+    ctrl = GemioController(
+        AppConfig(project_path=tmp_path),
+        client_factory=FakeLLMClient.make_factory(thinking_models=[]),
+    )
+    assert ctrl.thinking_level == "auto"
+
+    level, changed, warning = ctrl.set_thinking_level("high")
+    assert level == "auto"
+    assert changed is False
+    assert warning is not None and "Thinking 非対応" in warning
+    assert ctrl.thinking_level == "auto"
+    assert ctrl.chat_agent.thinking_level == "auto"
+
+    for bad in ("turbo", "1024", "none", "max", ""):
+        with pytest.raises(ValueError):
+            ctrl.set_thinking_level(bad)
+
+    # 3. 対応モデル
+    ctrl_ok = GemioController(
+        AppConfig(project_path=tmp_path, initial_model="carbon"),
+        client_factory=FakeLLMClient.make_factory(
+            thinking_models=["gemini-4-carbon"]
+        ),
+    )
+    assert ctrl_ok.set_thinking_level("  HIGH  ") == ("high", True, None)
+    assert ctrl_ok.thinking_level == "high"
+    assert ctrl_ok.chat_agent.thinking_level == "high"
+    assert ctrl_ok.set_thinking_level("high") == ("high", False, None)
+
+    # 4. OpenAI は supports_thinking() が False でも設定できる
+    ctrl_openai = GemioController(
+        AppConfig(project_path=tmp_path, provider="openai", initial_model="gpt-4o"),
+        client_factory=FakeLLMClient.make_factory(provider="openai"),
+    )
+    assert ctrl_openai.ai_client.supports_thinking() is False
+    assert ctrl_openai.set_thinking_level("none") == ("none", True, None)
+    assert ctrl_openai.thinking_level == "none"
+    assert ctrl_openai.chat_agent.thinking_level == "none"
+
+
+def test_controller_model_switch_resets_thinking_level_case_c(tmp_path):
+    """
+    ケース C: モデル切替時の自動リセット
+    1. 対応モデルへの切替では維持（reset=False）
+    2. Gemini 非対応モデルへの切替では auto へ自動リセット（reset=True）
+    3. 既存 set_model() も str を返しつつ内部でリセットが機能する
+    4. OpenAI ではモデル切替後も設定値が維持される
+    """
+    ctrl = GemioController(
+        AppConfig(
+            project_path=tmp_path,
+            initial_model="carbon",
+            thinking_level="high",
+        ),
+        client_factory=FakeLLMClient.make_factory(
+            thinking_models=["gemini-4-carbon", "gemini-4-neon"]
+        ),
+    )
+    assert ctrl.thinking_level == "high"
+
+    # 1. 対応モデルへの切替 -> 維持
+    new_model, reset = ctrl.set_model_and_sync_thinking("neon")
+    assert new_model == "gemini-4-neon"
+    assert reset is False
+    assert ctrl.thinking_level == "high"
+
+    # 2. 非対応モデルへの切替 -> auto リセット
+    new_model2, reset2 = ctrl.set_model_and_sync_thinking("3.8")
+    assert new_model2 == "gemini-3.8-flash"
+    assert reset2 is True
+    assert ctrl.thinking_level == "auto"
+    assert ctrl.chat_agent.thinking_level == "auto"
+
+    # 3. 既存 set_model() の後方互換（str 返却）とリセット動作
+    assert ctrl.set_model_and_sync_thinking("carbon") == ("gemini-4-carbon", False)
+    assert ctrl.set_thinking_level("low") == ("low", True, None)
+    assert ctrl.set_model("3.8") == "gemini-3.8-flash"
+    assert ctrl.thinking_level == "auto"
+
+    # 4. OpenAI では維持される
+    ctrl_openai = GemioController(
+        AppConfig(
+            project_path=tmp_path,
+            provider="openai",
+            initial_model="gpt-4o",
+            thinking_level="max",
+        ),
+        client_factory=FakeLLMClient.make_factory(provider="openai"),
+    )
+    assert ctrl_openai.thinking_level == "max"
+    assert ctrl_openai.set_model_and_sync_thinking("gpt-4o-mini") == (
+        "gpt-4o-mini",
+        False,
+    )
+    assert ctrl_openai.thinking_level == "max"
+
+
+def test_controller_snapshot_and_clear_session_keep_thinking_level(tmp_path):
+    """get_snapshot().thinking_level に反映され、clear_session() 後も設定値が維持されること"""
+    ctrl = GemioController(
+        AppConfig(
+            project_path=tmp_path,
+            initial_model="carbon",
+            thinking_level="medium",
+        ),
+        client_factory=FakeLLMClient.make_factory(
+            thinking_models=["gemini-4-carbon"]
+        ),
+    )
+    assert ctrl.get_snapshot().thinking_level == "medium"
+
+    ctrl.clear_session()
+    assert ctrl.thinking_level == "medium"
+    assert ctrl.chat_agent.thinking_level == "medium"
+    assert ctrl.get_snapshot().thinking_level == "medium"
+
+    ctrl.clear_session(clear_materials=True)
+    assert ctrl.get_snapshot().thinking_level == "medium"

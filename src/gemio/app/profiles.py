@@ -17,14 +17,14 @@ from gemio.core.llm_client import (
     normalize_api_key_name,
     validate_base_url,
 )
-from gemio.core.models import VALID_PROVIDERS
+from gemio.core.models import VALID_PROVIDERS, normalize_thinking_level
 
 PROFILES_FILENAME = "profiles.toml"
 PROFILE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 MAX_PROFILES_FILE_BYTES = 1024 * 1024
 ALLOWED_TOP_LEVEL_FIELDS = frozenset({"default_profile", "profiles"})
 ALLOWED_PROFILE_FIELDS = frozenset(
-    {"provider", "base_url", "model", "key_name", "description"}
+    {"provider", "base_url", "model", "key_name", "thinking", "description"}
 )
 FORBIDDEN_SECRET_FIELDS = frozenset(
     {
@@ -63,6 +63,7 @@ class ConnectionProfile:
     base_url: str | None = None
     model: str | None = None
     key_name: str | None = None
+    thinking: str | None = None
     description: str = ""
 
     @property
@@ -143,7 +144,8 @@ def _reject_unknown_profile_fields(name: str, body: dict[str, object]) -> None:
         raise ProfileConfigError(
             f"profiles.toml のプロファイル '{name}' に未知のキーが含まれています: "
             f"{', '.join(repr(key) for key in unknown)}。"
-            "指定可能なキーは provider, base_url, model, key_name, description です。"
+            "指定可能なキーは provider, base_url, model, key_name, thinking, "
+            "description です。"
         )
 
 
@@ -213,6 +215,21 @@ def _parse_profile(name: str, raw_body: object) -> ConnectionProfile:
     raw_model = _get_str_field(raw_body, "model", name)
     model = raw_model.strip() or None
 
+    # 思考の深度（Thinking Depth）: 実効プロバイダに応じてプリセットを検証する
+    raw_thinking = _get_str_field(raw_body, "thinking", name)
+    thinking: str | None = None
+    if raw_thinking.strip():
+        effective_provider = provider or ("openai" if base_url else "gemini")
+        try:
+            thinking = normalize_thinking_level(
+                raw_thinking,
+                provider=effective_provider,
+            )
+        except ValueError as err:
+            raise ProfileConfigError(
+                f"profiles.toml のプロファイル '{name}' の 'thinking' が不正です: {err}"
+            ) from None
+
     raw_description = _get_str_field(raw_body, "description", name)
 
     return ConnectionProfile(
@@ -221,6 +238,7 @@ def _parse_profile(name: str, raw_body: object) -> ConnectionProfile:
         base_url=base_url,
         model=model,
         key_name=key_name,
+        thinking=thinking,
         description=raw_description.strip(),
     )
 
@@ -422,6 +440,8 @@ def format_profiles_listing(catalog: ProfileCatalog) -> str:
         details = [f"[{profile.effective_provider}]"]
         if profile.model:
             details.append(f"model={profile.model}")
+        if profile.thinking:
+            details.append(f"thinking={profile.thinking}")
         if profile.base_url:
             details.append(f"url={profile.base_url}")
         env_var = profile.api_key_env

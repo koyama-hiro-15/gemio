@@ -12,6 +12,7 @@ from typing import Literal
 from gemio.core.models import (
     CONTEXT_TOKEN_DANGER_THRESHOLD,
     CONTEXT_TOKEN_WARNING_THRESHOLD,
+    DEFAULT_THINKING_LEVEL,
 )
 from gemio.project import (
     APPROVAL_MODE_EDIT,
@@ -45,6 +46,7 @@ class SessionSnapshot:
     profile_name: str | None = None
     key_name: str | None = None
     api_key_env: str | None = None
+    thinking_level: str = DEFAULT_THINKING_LEVEL
 
     @property
     def context_health(self) -> ContextHealth:

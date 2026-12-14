@@ -32,8 +32,10 @@ from gemio.core.context import (
     diagnose_user_pasted_text,
 )
 from gemio.core.models import (
+    DEFAULT_THINKING_LEVEL,
     ModelInfo,
     get_fallback_model_catalog,
+    normalize_thinking_level,
     resolve_model_name,
 )
 from gemio.core.prompts import SystemPromptComposer
@@ -87,6 +89,10 @@ class GemioController:
         self.config: AppConfig = config
         self.project_path = config.project_path
         self.current_model: str = config.resolved_initial_model
+        self.thinking_level: str = normalize_thinking_level(
+            config.thinking_level,
+            provider=config.provider,
+        )
         self._user_home_dir: Path | None = (
             Path(user_home_dir).resolve() if user_home_dir is not None else None
         )
@@ -295,6 +301,30 @@ class GemioController:
             on_iteration_limit=self.on_iteration_limit,
             on_prompt_start=self.project.on_prompt_start,
             on_prompt_end=self.project.on_prompt_end,
+            thinking_level=self.thinking_level,
+        )
+        self._validate_initial_thinking_level()
+
+    def _validate_initial_thinking_level(self) -> None:
+        """
+        起動時の思考深度と選択モデルの整合性を検証します（ケース A）。
+
+        Gemini プロバイダで `auto` 以外が指定されている場合のみ Thinking 対応を検査し、
+        非対応モデルであれば起動エラーにはせず `auto` へリセットして警告を記録します。
+        `auto` のときは不要な同期 API 通信（models.get 等）を行いません。
+        """
+        if self.config.provider != "gemini":
+            return
+        if self.thinking_level == DEFAULT_THINKING_LEVEL:
+            return
+        if self.ai_client.supports_thinking(self.current_model):
+            return
+
+        self.thinking_level = DEFAULT_THINKING_LEVEL
+        self.chat_agent.set_thinking_level(DEFAULT_THINKING_LEVEL)
+        self.startup_warnings.append(
+            f"[警告] 現在のモデル '{self.current_model}' は Thinking 非対応のため、"
+            f"思考深度を '{DEFAULT_THINKING_LEVEL}' にリセットしました。"
         )
 
     def _warn_on_plaintext_http_with_real_key(self, api_key: str | None = None) -> None:
@@ -634,6 +664,7 @@ class GemioController:
             profile_name=self.config.profile_name,
             key_name=self.config.key_name,
             api_key_env=self.config.api_key_env,
+            thinking_level=self.thinking_level,
         )
 
     def inspect_sandbox(self) -> dict[str, Any]:
@@ -722,15 +753,78 @@ class GemioController:
         """現在のAIモデルに関するキャッシュ済みスペック情報があれば返します。"""
         return self.ai_client.get_cached_model_info(self.current_model)
 
-    def set_model(self, model_name_or_alias: str) -> str:
-        """使用するAIモデルを切り替え、解決後のモデル名を返します。"""
+    def set_thinking_level(self, raw_level: str) -> tuple[str, bool, str | None]:
+        """
+        思考の深度（Thinking Depth）を設定し、`(確定値, 変更されたか, 警告メッセージ)` を返します。
+
+        Gemini プロバイダで現在のモデルが Thinking 非対応の場合（ケース B）は、
+        設定値を `auto` のまま維持し、警告メッセージを返します。
+
+        Args:
+            raw_level: 設定する深度プリセット（前後空白・大文字小文字は正規化されます）。
+
+        Returns:
+            `(確定した thinking_level, 変更されたか, 警告メッセージまたは None)`
+
+        Raises:
+            ValueError: プリセット外・数値文字列・空文字、または Gemini での
+                `none` / `max` 指定時。
+        """
+        normalized = normalize_thinking_level(
+            raw_level,
+            provider=self.config.provider,
+        )
+
+        if (
+            self.config.provider == "gemini"
+            and normalized != DEFAULT_THINKING_LEVEL
+            and not self.ai_client.supports_thinking(self.current_model)
+        ):
+            prev = self.thinking_level
+            self.thinking_level = DEFAULT_THINKING_LEVEL
+            self.chat_agent.set_thinking_level(DEFAULT_THINKING_LEVEL)
+            warning = (
+                f"現在のモデル '{self.current_model}' は Thinking 非対応のため"
+                f"思考深度を設定できません（{DEFAULT_THINKING_LEVEL} を維持します）。"
+            )
+            return DEFAULT_THINKING_LEVEL, prev != DEFAULT_THINKING_LEVEL, warning
+
+        prev = self.thinking_level
+        self.thinking_level = normalized
+        self.chat_agent.set_thinking_level(normalized)
+        return normalized, prev != normalized, None
+
+    def set_model_and_sync_thinking(
+        self,
+        model_name_or_alias: str,
+    ) -> tuple[str, bool]:
+        """
+        使用するAIモデルを切り替え、`(解決後のモデル名, 思考深度をautoへリセットしたか)` を返します。
+
+        Gemini プロバイダで `auto` 以外を設定中に Thinking 非対応モデルへ切り替えた場合は、
+        思考深度を `auto` へ自動リセットします（ケース C）。
+        """
         resolved = resolve_model_name(
             model_name_or_alias,
             provider=self.config.provider,
         )
         self.ai_client.set_model(resolved)
         self.current_model = self.ai_client.model_name
-        return self.current_model
+
+        if (
+            self.config.provider == "gemini"
+            and self.thinking_level != DEFAULT_THINKING_LEVEL
+            and not self.ai_client.supports_thinking(self.current_model)
+        ):
+            self.thinking_level = DEFAULT_THINKING_LEVEL
+            self.chat_agent.set_thinking_level(DEFAULT_THINKING_LEVEL)
+            return self.current_model, True
+        return self.current_model, False
+
+    def set_model(self, model_name_or_alias: str) -> str:
+        """使用するAIモデルを切り替え、解決後のモデル名を返します。"""
+        new_model, _ = self.set_model_and_sync_thinking(model_name_or_alias)
+        return new_model
 
     def list_materials(self) -> list[ReferenceMaterial]:
         """現在保持している作業前提資料のリスト（コピー）を返します。"""

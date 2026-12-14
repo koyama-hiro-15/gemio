@@ -28,7 +28,9 @@ from gemio.core.llm_client import (
 )
 from gemio.core.models import (
     DEFAULT_AI_MODEL_NAME,
+    DEFAULT_THINKING_LEVEL,
     VALID_PROVIDERS,
+    normalize_thinking_level,
     resolve_model_name,
 )
 from gemio.project import (
@@ -83,6 +85,7 @@ class AppConfig:
     max_iterations: int = APP_DEFAULT_MAX_ITERATIONS
     profile_name: str | None = None
     key_name: str | None = None
+    thinking_level: str = DEFAULT_THINKING_LEVEL
 
     @property
     def resolved_initial_model(self) -> str:
@@ -242,6 +245,23 @@ class AppConfig:
                 provider="gemini",
             )
 
+        # --- thinking_level 決定（CLI > プロファイル > 既定値） --------------
+        raw_cli_thinking = getattr(args, "thinking", None)
+        if raw_cli_thinking is not None:
+            # CLI 明示指定時は空文字・不正型もプロファイルへフォールバックせず即検証する
+            effective_raw_thinking = raw_cli_thinking
+        else:
+            effective_raw_thinking = (
+                selected_profile.thinking if selected_profile else None
+            )
+        try:
+            thinking_level = normalize_thinking_level(
+                effective_raw_thinking,
+                provider=provider,
+            )
+        except ValueError as err:
+            raise AppStartupError(f"エラー: {err}") from None
+
         return cls(
             project_path=validated_path,
             initial_model=resolved_initial,
@@ -254,6 +274,7 @@ class AppConfig:
             dynamic_tools=bool(getattr(args, "dynamic_tools", False)),
             profile_name=selected_profile.name if selected_profile else None,
             key_name=effective_key_name,
+            thinking_level=thinking_level,
         )
 
     @staticmethod

@@ -87,7 +87,7 @@ def test_module_constants():
     assert MAX_PROFILES_FILE_BYTES == 1024 * 1024
     assert ALLOWED_TOP_LEVEL_FIELDS == frozenset({"default_profile", "profiles"})
     assert ALLOWED_PROFILE_FIELDS == frozenset(
-        {"provider", "base_url", "model", "key_name", "description"}
+        {"provider", "base_url", "model", "key_name", "thinking", "description"}
     )
     assert FORBIDDEN_SECRET_FIELDS == frozenset(
         {
@@ -654,3 +654,153 @@ def test_format_listing_does_not_emit_env_values(tmp_path, monkeypatch):
 
     for line in listing.splitlines():
         assert DUMMY_SECRET_VALUE not in line
+
+
+# ---------------------------------------------------------------------------
+# 8. thinking（思考の深度）フィールド
+# ---------------------------------------------------------------------------
+
+
+def test_thinking_field_is_loaded_and_normalized(tmp_path):
+    """
+    `thinking` キーが読み込まれ、前後空白除去・小文字正規化され、
+    実効プロバイダ（provider 明示 / base_url からの推定）に応じて検証されること
+    """
+    catalog = _load(
+        """
+        [profiles.gemini-high]
+        provider = "gemini"
+        thinking = "  HIGH  "
+
+        [profiles.openai-none]
+        provider = "openai"
+        base_url = "https://example.com/v1"
+        thinking = "None"
+
+        [profiles.implicit-openai-max]
+        base_url = "https://example.com/v1"
+        thinking = "max"
+
+        [profiles.unset]
+        provider = "gemini"
+        """,
+        tmp_path,
+    )
+
+    assert catalog.profiles["gemini-high"].thinking == "high"
+    assert catalog.profiles["openai-none"].thinking == "none"
+    # provider 省略 + base_url あり -> 実効プロバイダ openai として max を受理
+    assert catalog.profiles["implicit-openai-max"].thinking == "max"
+    assert catalog.profiles["unset"].thinking is None
+
+
+def test_thinking_blank_is_treated_as_unset(tmp_path):
+    catalog = _load(
+        """
+        [profiles.blank]
+        provider = "gemini"
+        thinking = "   "
+        """,
+        tmp_path,
+    )
+
+    assert catalog.profiles["blank"].thinking is None
+
+
+@pytest.mark.parametrize(
+    "bad_thinking",
+    ["turbo", "1024", "0", "thinking_budget=1024", "high,low"],
+)
+def test_invalid_thinking_is_rejected(tmp_path, bad_thinking):
+    content = f"""
+    [profiles.bad]
+    provider = "gemini"
+    thinking = "{bad_thinking}"
+    """
+
+    message = _expect_error(content, tmp_path)
+
+    assert "thinking" in message
+    assert "指定可能な値" in message
+
+
+@pytest.mark.parametrize("bad_thinking", ["none", "max"])
+def test_gemini_thinking_none_and_max_are_rejected(tmp_path, bad_thinking):
+    """provider 省略（gemini 推定）・明示の双方で Gemini の none / max が拒否されること"""
+    implicit_message = _expect_error(
+        f"""
+        [profiles.implicit]
+        thinking = "{bad_thinking}"
+        """,
+        tmp_path,
+    )
+    assert "thinking" in implicit_message
+    assert "Gemini" in implicit_message
+    assert "minimal" in implicit_message
+
+    explicit_message = _expect_error(
+        f"""
+        [profiles.explicit]
+        provider = "gemini"
+        thinking = "{bad_thinking}"
+        """,
+        tmp_path,
+    )
+    assert "Gemini" in explicit_message
+    assert "minimal" in explicit_message
+
+
+def test_non_string_thinking_is_rejected(tmp_path):
+    message = _expect_error(
+        """
+        [profiles.bad]
+        provider = "gemini"
+        thinking = 3
+        """,
+        tmp_path,
+    )
+
+    assert "thinking" in message
+    assert "文字列" in message
+
+
+def test_unknown_profile_key_message_lists_thinking_as_allowed(tmp_path):
+    message = _expect_error(
+        """
+        [profiles.typo]
+        provider = "gemini"
+        thinkin = "high"
+        """,
+        tmp_path,
+    )
+
+    assert "未知のキー" in message
+    assert "thinkin" in message
+    assert "thinking" in message
+
+
+def test_format_listing_includes_thinking_only_when_set(tmp_path):
+    catalog = _load(
+        """
+        [profiles.with-thinking]
+        provider = "gemini"
+        model = "default"
+        thinking = "high"
+
+        [profiles.without-thinking]
+        provider = "gemini"
+        model = "default"
+        """,
+        tmp_path,
+    )
+
+    listing = format_profiles_listing(catalog)
+    with_line = next(
+        line for line in listing.splitlines() if "with-thinking" in line
+    )
+    without_line = next(
+        line for line in listing.splitlines() if "without-thinking" in line
+    )
+
+    assert "thinking=high" in with_line
+    assert "thinking=" not in without_line

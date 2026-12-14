@@ -70,6 +70,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="~/.gemio/profiles.toml の登録済みプロファイル一覧とキー設定状況を表示して終了します",
     )
     parser.add_argument(
+        "--thinking",
+        metavar="LEVEL",
+        default=None,
+        help=(
+            "思考の深度プリセットを指定します "
+            "(共通: auto, minimal, low, medium, high, xhigh / openai のみ追加で none, max)"
+        ),
+    )
+    parser.add_argument(
         "--dev",
         action="store_true",
         help="開発者モード（Dev Container / Dockerサンドボックス内でのシェルコマンド実行機能）を有効化します",

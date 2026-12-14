@@ -393,6 +393,94 @@ def test_cli_preflight_failures_for_key_name_and_profile(
     assert "GEMINI_API_KEY にAPIキーを設定してください" not in err_profile
 
 
+def test_parse_args_thinking_option():
+    """`--thinking` の既定値（None）と指定時の解析が正確であること"""
+    assert parse_args([]).thinking is None
+    assert parse_args(["--thinking", "high"]).thinking == "high"
+    assert parse_args(["--thinking", "none"]).thinking == "none"
+    assert parse_args(["--thinking", "  minimal  "]).thinking == "  minimal  "
+
+
+def test_cli_invalid_thinking_returns_exit_code_1(tmp_path, capsys):
+    """
+    不正な `--thinking`（プリセット外・数値文字列・空文字）および
+    Gemini での `none` / `max` 指定時に終了コード 1 とエラー案内を返すこと
+    """
+    for bad_args in (
+        ["--thinking", "turbo"],
+        ["--thinking", "1024"],
+        ["--thinking", ""],
+        ["--thinking", "none"],
+        ["--thinking", "max"],
+    ):
+        with patch("sys.stdin", _FakeTTYStream(True)), \
+             patch("sys.stdout", _FakeTTYStream(True)):
+            assert run_cli([str(tmp_path), *bad_args]) == 1
+        err_out = capsys.readouterr().err
+        assert "思考の深度" in err_out
+
+
+def test_cli_passes_thinking_level_to_controller_for_openai(tmp_path):
+    """OpenAI 互換（--base-url 併用）では none を含む指定が受理され controller へ引き渡されること"""
+    created: list[FakeLLMClient] = []
+    mock_app = MagicMock()
+    mock_app.run.return_value = 0
+    mock_app.return_code = 0
+
+    with patch("sys.stdin", _FakeTTYStream(True)), \
+         patch("sys.stdout", _FakeTTYStream(True)), \
+         _patch_cli_fake_controller(created), \
+         patch("gemio.tui.GemioApp", return_value=mock_app) as mock_app_cls:
+        code = run_cli(
+            [
+                str(tmp_path),
+                "--provider",
+                "openai",
+                "--base-url",
+                "http://localhost:11434/v1",
+                "--model",
+                "qwen2.5-coder:14b",
+                "--thinking",
+                "none",
+            ]
+        )
+        assert code == 0
+        injected = mock_app_cls.call_args.args[0]
+        assert injected.config.provider == "openai"
+        assert injected.thinking_level == "none"
+        assert injected.chat_agent.thinking_level == "none"
+        assert injected.get_snapshot().thinking_level == "none"
+
+
+def test_cli_passes_thinking_level_to_controller_for_gemini_supported_model(tmp_path):
+    """Gemini の Thinking 対応モデルでは指定値が維持されたまま controller へ引き渡されること"""
+    created: list[FakeLLMClient] = []
+    factory = FakeLLMClient.make_factory(
+        created_clients=created,
+        thinking_models=["gemini-4-carbon"],
+    )
+    orig_ctrl_cls = GemioController
+
+    def _fake_ctrl(cfg, **kwargs):
+        kwargs.setdefault("client_factory", factory)
+        return orig_ctrl_cls(cfg, **kwargs)
+
+    mock_app = MagicMock()
+    mock_app.run.return_value = 0
+    mock_app.return_code = 0
+
+    with patch("sys.stdin", _FakeTTYStream(True)), \
+         patch("sys.stdout", _FakeTTYStream(True)), \
+         patch("gemio.cli.main.GemioController", side_effect=_fake_ctrl), \
+         patch("gemio.tui.GemioApp", return_value=mock_app) as mock_app_cls:
+        code = run_cli([str(tmp_path), "-m", "carbon", "--thinking", "high"])
+        assert code == 0
+        injected = mock_app_cls.call_args.args[0]
+        assert injected.current_model == "gemini-4-carbon"
+        assert injected.thinking_level == "high"
+        assert injected.chat_agent.thinking_level == "high"
+
+
 def test_cli_value_error_does_not_misguide_gemini_key_for_key_name_or_profile(
     tmp_path,
     capsys,

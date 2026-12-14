@@ -65,6 +65,13 @@ class ModelCommand:
 
 
 @dataclass(frozen=True)
+class ThinkingCommand:
+    """思考の深度設定コマンド (/thinking, /think [level])。level=None は選択UI表示を表す。"""
+
+    level: str | None = None
+
+
+@dataclass(frozen=True)
 class MaterialsCommand:
     """作業前提資料管理コマンド (/materials [clear | rm <id>])。"""
 
@@ -114,6 +121,7 @@ ParsedInput = Union[
     EditModeCommand,
     TrustModeCommand,
     ModelCommand,
+    ThinkingCommand,
     MaterialsCommand,
     CopyCommand,
     CompactCommand,
@@ -177,6 +185,14 @@ def parse_slash_command(raw_input: str) -> ParsedInput | None:
         if len(parts) > 1 and parts[1].strip():
             return ModelCommand(target_model=parts[1].strip())
         return ModelCommand(target_model=None)
+
+    if lower in {"/thinking", "/think"} or lower.startswith(
+        ("/thinking ", "/think ")
+    ):
+        parts = stripped.split(maxsplit=1)
+        if len(parts) > 1 and parts[1].strip():
+            return ThinkingCommand(level=parts[1].strip())
+        return ThinkingCommand(level=None)
 
     if lower in {"/materials", "/mat", "/mats"} or lower.startswith(
         ("/materials ", "/mat ", "/mats ")
@@ -243,6 +259,7 @@ __all__ = [
     "RedrawCommand",
     "RewindCommand",
     "SandboxCommand",
+    "ThinkingCommand",
     "TokensCommand",
     "ToolsCommand",
     "TrustModeCommand",
