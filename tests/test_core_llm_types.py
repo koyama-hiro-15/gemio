@@ -241,3 +241,34 @@ def test_fake_llm_client_scripting_recording_and_factory():
     assert built.model_name == "gemini-3.8-flash"
     assert built.init_api_key == "DUMMY_KEY"
     assert built.generate([ChatMessage.user("hi")]).text == "from_factory"
+
+
+def test_generation_config_thinking_level_default_explicit_and_frozen():
+    """
+    GenerationConfig.thinking_level が既定値 "auto" を持ち、明示指定でき、
+    既存フィールドの既定値を壊さず frozen（不変）であること
+    """
+    from dataclasses import FrozenInstanceError
+
+    from gemio.core.models import DEFAULT_THINKING_LEVEL
+
+    assert DEFAULT_THINKING_LEVEL == "auto"
+
+    default_cfg = GenerationConfig()
+    assert default_cfg.thinking_level == "auto"
+    # 既存フィールドの既定値が維持されていること
+    assert default_cfg.system_instruction == ""
+    assert default_cfg.tools == ()
+    assert default_cfg.temperature == 0.0
+    assert default_cfg.response_mime_type == "text/plain"
+    assert default_cfg.include_thoughts is False
+    assert default_cfg.disable_automatic_function_calling is True
+    assert default_cfg.max_output_tokens is None
+
+    explicit_cfg = GenerationConfig(include_thoughts=True, thinking_level="high")
+    assert explicit_cfg.thinking_level == "high"
+    assert explicit_cfg.include_thoughts is True
+
+    # frozen=True のため属性再代入は FrozenInstanceError となること
+    with pytest.raises(FrozenInstanceError):
+        explicit_cfg.thinking_level = "low"  # type: ignore[misc]

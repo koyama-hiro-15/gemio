@@ -6,6 +6,8 @@
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Literal, Sequence
 
+from gemio.core.models import DEFAULT_THINKING_LEVEL
+
 MessageRole = Literal["user", "assistant", "tool"]
 
 
@@ -119,6 +121,7 @@ class GenerationConfig:
     temperature: float | None = 0.0
     response_mime_type: str | None = "text/plain"
     include_thoughts: bool = False
+    thinking_level: str = DEFAULT_THINKING_LEVEL
     disable_automatic_function_calling: bool = True
     max_output_tokens: int | None = None
 

@@ -11,6 +11,7 @@ from typing import Callable
 from gemio.core.context.history import ChatHistory, ChatTurn
 from gemio.core.llm_client import LLMClient
 from gemio.core.llm_types import ChatMessage, GenerationConfig
+from gemio.core.models import DEFAULT_THINKING_LEVEL
 
 MAX_TURN_TEXT_FOR_COMPACTION = 4_000
 
@@ -128,11 +129,13 @@ class ContextCompactor:
         )
 
         request_messages = [ChatMessage.user(prompt_text)]
+        # 要約圧縮リクエストにはセッションの思考深度を引き継がない（常に auto / 思考ログなし）
         config = GenerationConfig(
             system_instruction=self.compaction_instruction,
             temperature=0.0,
             response_mime_type="text/plain",
             include_thoughts=False,
+            thinking_level=DEFAULT_THINKING_LEVEL,
         )
 
         response = self.client.generate(

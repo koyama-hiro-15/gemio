@@ -12,7 +12,11 @@ from gemio.core.context.session import ChatSession
 from gemio.core.exceptions import AgentExecutionAborted
 from gemio.core.llm_client import LLMClient
 from gemio.core.llm_types import ChatMessage, GenerationConfig, LLMResponse
-from gemio.core.models import AgentLogCategory, get_now_time_text
+from gemio.core.models import (
+    DEFAULT_THINKING_LEVEL,
+    AgentLogCategory,
+    get_now_time_text,
+)
 from gemio.core.prompts import SystemPromptComposer
 from gemio.core.tools.context import (
     ToolRuntimeContext,
@@ -81,6 +85,7 @@ class ChatAgent:
         on_iteration_limit: Callable[[], tuple[bool, int]] | None = None,
         on_prompt_start: Callable[[], None] | None = None,
         on_prompt_end: Callable[[], None] | None = None,
+        thinking_level: str = DEFAULT_THINKING_LEVEL,
     ) -> None:
         self.client: LLMClient = client
         self.tool_provider: ToolProvider = tool_provider or StaticToolProvider.from_functions(
@@ -98,6 +103,27 @@ class ChatAgent:
         self.on_iteration_limit = on_iteration_limit
         self.on_prompt_start = on_prompt_start
         self.on_prompt_end = on_prompt_end
+        self.thinking_level: str = self._normalize_thinking_level(thinking_level)
+
+    @staticmethod
+    def _normalize_thinking_level(level: str | None) -> str:
+        """思考の深度指定値を前後空白除去・小文字化し、未指定時は既定値へフォールバックします。"""
+        if not isinstance(level, str):
+            return DEFAULT_THINKING_LEVEL
+        cleaned = level.strip().lower()
+        return cleaned or DEFAULT_THINKING_LEVEL
+
+    def set_thinking_level(self, level: str) -> None:
+        """
+        思考の深度（Thinking Depth）を設定します。
+
+        値の検証（プリセット外・プロバイダ非対応値の拒否）は設定層および境界クライアントで
+        行うため、ここでは前後空白除去・小文字化のみを行います。
+
+        Args:
+            level: 設定する深度プリセット（例: "high"）。`None` / 空文字は既定値 "auto" になります。
+        """
+        self.thinking_level = self._normalize_thinking_level(level)
 
     @property
     def tools(self) -> list[Callable]:
@@ -117,6 +143,7 @@ class ChatAgent:
             temperature=0.0,
             response_mime_type="text/plain",
             include_thoughts=self.client.supports_thinking(),
+            thinking_level=self.thinking_level,
             disable_automatic_function_calling=True,
         )
 

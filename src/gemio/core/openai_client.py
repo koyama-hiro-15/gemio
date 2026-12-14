@@ -33,7 +33,11 @@ from gemio.core.llm_types import (
     TokenUsage,
     ToolCall,
 )
-from gemio.core.models import ModelInfo
+from gemio.core.models import (
+    DEFAULT_THINKING_LEVEL,
+    ModelInfo,
+    normalize_thinking_level,
+)
 from gemio.core.tools.schema import callables_to_openai_tools
 
 DEFAULT_OPENAI_TIMEOUT = 120.0
@@ -405,6 +409,14 @@ class OpenAICompatClient(LLMClient):
             kwargs["response_format"] = {"type": "json_object"}
         if config.tools:
             kwargs["tools"] = callables_to_openai_tools(config.tools)
+
+        # 思考の深度（reasoning_effort）: "auto" 時はキー自体を送信しない
+        raw_level = normalize_thinking_level(
+            getattr(config, "thinking_level", DEFAULT_THINKING_LEVEL),
+            provider="openai",
+        )
+        if raw_level != "auto":
+            kwargs["reasoning_effort"] = raw_level
 
         return kwargs
 

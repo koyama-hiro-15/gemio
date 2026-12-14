@@ -13,15 +13,21 @@ from gemio.core.llm_types import (
 from gemio.core.models import (
     AgentLogCategory,
     DEFAULT_AI_MODEL_NAME,
+    DEFAULT_THINKING_LEVEL,
     EXCLUDED_MODEL_KEYWORDS,
+    GEMINI_THINKING_LEVELS,
     MODEL_PRESETS,
+    OPENAI_THINKING_LEVELS,
+    VALID_THINKING_LEVELS,
     ModelInfo,
     extract_model_version,
     get_fallback_model_catalog,
+    get_supported_thinking_levels,
     is_text_generation_model,
     is_thinking_supported,
     model_info_from_sdk,
     normalize_model_id,
+    normalize_thinking_level,
     resolve_model_name,
     sort_model_catalog,
 )
@@ -831,3 +837,212 @@ def test_genai_client_key_name_with_gemio_prefix_is_rejected_with_guidance(monke
         assert "除いた" in message
         assert "GEMIO_API_KEY_GEMINI_WORK" not in message
         mock_sdk_cls.assert_not_called()
+
+
+def test_thinking_level_presets_and_normalization():
+    """
+    1. プリセット定数（共通 / Gemini / OpenAI）と get_supported_thinking_levels のプロバイダ別返却
+    2. normalize_thinking_level の None -> "auto"、前後空白・大文字小文字正規化
+    3. 不正文字列・数値文字列・空文字・非文字列の拒否（数値指定不可と許可値一覧の案内）
+    4. Gemini プロバイダでの "none" / "max" 拒否（許可値一覧と minimal 案内）
+    """
+    assert DEFAULT_THINKING_LEVEL == "auto"
+    assert VALID_THINKING_LEVELS == (
+        "auto",
+        "none",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    )
+    assert GEMINI_THINKING_LEVELS == (
+        "auto",
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+    )
+    assert OPENAI_THINKING_LEVELS == VALID_THINKING_LEVELS
+
+    # 1. プロバイダ別の選択可能プリセット
+    assert get_supported_thinking_levels() == GEMINI_THINKING_LEVELS
+    assert get_supported_thinking_levels("gemini") == GEMINI_THINKING_LEVELS
+    assert get_supported_thinking_levels("openai") == OPENAI_THINKING_LEVELS
+    assert get_supported_thinking_levels("other-provider") == OPENAI_THINKING_LEVELS
+
+    # 2. None -> 既定値、前後空白除去・小文字正規化
+    assert normalize_thinking_level(None) == "auto"
+    assert normalize_thinking_level(None, provider="openai") == "auto"
+    assert normalize_thinking_level(" HIGH ") == "high"
+    assert normalize_thinking_level("Minimal") == "minimal"
+    assert normalize_thinking_level("  auto  ") == "auto"
+    assert normalize_thinking_level("XHIGH") == "xhigh"
+
+    # OpenAI 互換では none / max も受理されること
+    assert normalize_thinking_level("none", provider="openai") == "none"
+    assert normalize_thinking_level(" MAX ", provider="openai") == "max"
+
+    # 3. プリセット外・数値文字列は拒否（数値指定不可・許可値一覧を含む）
+    for bad in ("turbo", "1024", "0", "thinking_budget=1024", "high,low"):
+        with pytest.raises(ValueError) as exc_info:
+            normalize_thinking_level(bad)
+        message = str(exc_info.value)
+        assert "指定可能な値" in message
+        assert "数値" in message
+        assert "auto, none, minimal, low, medium, high, xhigh, max" in message
+
+    # 空文字・空白のみは拒否
+    for empty in ("", "   "):
+        with pytest.raises(ValueError, match="空"):
+            normalize_thinking_level(empty)
+
+    # 文字列以外は拒否
+    with pytest.raises(ValueError, match="文字列"):
+        normalize_thinking_level(1024)  # type: ignore[arg-type]
+
+    # 4. Gemini では none / max は選択不可（許可値一覧と minimal 案内を含む）
+    for bad in ("none", "max"):
+        with pytest.raises(ValueError) as exc_info:
+            normalize_thinking_level(bad, provider="gemini")
+        message = str(exc_info.value)
+        assert "Gemini" in message
+        assert bad in message
+        assert "minimal" in message
+        assert "auto, minimal, low, medium, high, xhigh" in message
+
+
+def _thinking_level_value(thinking_config) -> str | None:
+    """SDK の ThinkingConfig.thinking_level を比較用の小文字文字列へ正規化します。"""
+    raw = getattr(thinking_config, "thinking_level", None)
+    if raw is None:
+        return None
+    return str(getattr(raw, "value", raw)).strip().lower()
+
+
+def test_genai_client_to_genai_config_thinking_level_conversion():
+    """
+    GenAIClient._to_genai_config() が thinking_level を ThinkingConfig へ変換し、
+    auto 時は thinking_level を送らず、include_thoughts=False でも明示指定は送信し、
+    none / max / プリセット外は防御的に ValueError となること
+    """
+    from google.genai import types
+
+    with patch("google.genai.Client") as mock_sdk_cls:
+        mock_sdk_cls.return_value = MagicMock()
+        client = GenAIClient(model_name="gemini-4-carbon")
+
+        # 1. auto + include_thoughts=True -> thinking_level は未設定
+        cfg_auto = client._to_genai_config(
+            GenerationConfig(include_thoughts=True),
+            model="gemini-4-carbon",
+        )
+        assert isinstance(cfg_auto["thinking_config"], types.ThinkingConfig)
+        assert cfg_auto["thinking_config"].include_thoughts is True
+        assert _thinking_level_value(cfg_auto["thinking_config"]) is None
+
+        # 2. 各プリセット指定時は thinking_level と include_thoughts が併存する
+        for level in ("minimal", "low", "medium", "high", "xhigh"):
+            cfg = client._to_genai_config(
+                GenerationConfig(include_thoughts=True, thinking_level=level),
+                model="gemini-4-carbon",
+            )
+            thinking_config = cfg["thinking_config"]
+            assert isinstance(thinking_config, types.ThinkingConfig)
+            assert _thinking_level_value(thinking_config) == level
+            assert thinking_config.include_thoughts is True
+
+        # 3. include_thoughts=False でも明示 thinking_level は送信される
+        cfg_no_thoughts = client._to_genai_config(
+            GenerationConfig(include_thoughts=False, thinking_level="high"),
+            model="gemini-4-carbon",
+        )
+        thinking_config = cfg_no_thoughts["thinking_config"]
+        assert _thinking_level_value(thinking_config) == "high"
+        assert thinking_config.include_thoughts is None
+
+        # 4. auto + include_thoughts=False -> thinking_config 自体が付かない
+        cfg_plain = client._to_genai_config(
+            GenerationConfig(),
+            model="gemini-4-carbon",
+        )
+        assert "thinking_config" not in cfg_plain
+
+        # 5. 前後空白・大文字は正規化される
+        cfg_norm = client._to_genai_config(
+            GenerationConfig(thinking_level="  HIGH  "),
+            model="gemini-4-carbon",
+        )
+        assert _thinking_level_value(cfg_norm["thinking_config"]) == "high"
+
+        # 6. Gemini 非対応の none / max は防御的に ValueError
+        for bad in ("none", "max"):
+            with pytest.raises(ValueError, match="Gemini"):
+                client._to_genai_config(
+                    GenerationConfig(thinking_level=bad),
+                    model="gemini-4-carbon",
+                )
+
+        # 7. プリセット外・数値文字列も防御的に ValueError
+        for bad in ("turbo", "1024"):
+            with pytest.raises(ValueError, match="指定可能な値"):
+                client._to_genai_config(
+                    GenerationConfig(thinking_level=bad),
+                    model="gemini-4-carbon",
+                )
+
+        # 8. config=None は None を返す
+        assert client._to_genai_config(None, model="gemini-4-carbon") is None
+
+
+def test_genai_client_generate_explicit_thinking_level_skips_400_fallback():
+    """
+    generate() の Thinking 400 フォールバックが auto 時のみ働き、
+    明示指定時は is_thinking_unsupported_error に該当する 400 でも
+    フォールバックせず即座に送出し、_thinking_disabled_models を汚染しないこと
+    """
+    with patch("google.genai.Client") as mock_sdk_cls:
+        mock_sdk = MagicMock()
+        mock_sdk_cls.return_value = mock_sdk
+
+        ok_resp = MagicMock(
+            text="成功",
+            candidates=[],
+            function_calls=None,
+            usage_metadata=None,
+        )
+
+        # 1. auto（既定）時は従来通り 400 Thinking エラーで自動フォールバックする
+        client_auto = GenAIClient(model_name="gemini-4-carbon")
+        mock_sdk.models.generate_content.side_effect = [
+            Exception("400 INVALID_ARGUMENT: Thinking config is not supported"),
+            ok_resp,
+        ]
+        res_auto = client_auto.generate(
+            [ChatMessage.user("hi")],
+            config=GenerationConfig(include_thoughts=True),
+        )
+        assert res_auto.text == "成功"
+        assert mock_sdk.models.generate_content.call_count == 2
+        assert "gemini-4-carbon" in client_auto._thinking_disabled_models
+
+        # 2. 明示指定時はフォールバックせず即座に送出し、記録も汚染しない
+        client_explicit = GenAIClient(model_name="gemini-4-neon")
+        mock_sdk.models.generate_content.reset_mock()
+        mock_sdk.models.generate_content.side_effect = Exception(
+            "400 INVALID_ARGUMENT: thinking_level is not supported for this model"
+        )
+        with pytest.raises(Exception, match="thinking_level is not supported"):
+            client_explicit.generate(
+                [ChatMessage.user("hi")],
+                config=GenerationConfig(
+                    include_thoughts=True,
+                    thinking_level="xhigh",
+                ),
+            )
+        assert mock_sdk.models.generate_content.call_count == 1
+        assert client_explicit._thinking_disabled_models == set()
+        sent_cfg = mock_sdk.models.generate_content.call_args.kwargs["config"]
+        assert _thinking_level_value(sent_cfg["thinking_config"]) == "xhigh"

@@ -695,3 +695,81 @@ def test_openai_client_rejects_unsafe_base_url_without_echo(monkeypatch):
         message = str(exc_info.value)
         assert "secret" not in message
         mock_sdk_cls.assert_not_called()
+
+
+def test_openai_client_reasoning_effort_from_thinking_level():
+    """
+    _to_openai_kwargs() が thinking_level を reasoning_effort へ変換し、
+    auto 時はキー自体を送信せず、none 〜 max はそのまま送信し、
+    不正値・数値文字列は防御的に ValueError となること
+    """
+    messages = [ChatMessage.user("hello")]
+
+    # config 未指定 / auto 時は reasoning_effort キー自体を送らない
+    assert "reasoning_effort" not in OpenAICompatClient._to_openai_kwargs(
+        messages, None, model="gpt-4o"
+    )
+    assert "reasoning_effort" not in OpenAICompatClient._to_openai_kwargs(
+        messages, GenerationConfig(), model="gpt-4o"
+    )
+    assert "reasoning_effort" not in OpenAICompatClient._to_openai_kwargs(
+        messages, GenerationConfig(thinking_level="  AUTO  "), model="gpt-4o"
+    )
+
+    # none 〜 max はそのまま reasoning_effort として送信される
+    for level in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
+        kwargs = OpenAICompatClient._to_openai_kwargs(
+            messages,
+            GenerationConfig(thinking_level=level),
+            model="gpt-4o",
+        )
+        assert kwargs["reasoning_effort"] == level
+
+    # 前後空白・大文字は正規化される
+    kwargs_norm = OpenAICompatClient._to_openai_kwargs(
+        messages,
+        GenerationConfig(thinking_level="  HIGH  "),
+        model="gpt-4o",
+    )
+    assert kwargs_norm["reasoning_effort"] == "high"
+
+    # 不正値・数値文字列は防御的に ValueError
+    for bad in ("turbo", "1024"):
+        with pytest.raises(ValueError, match="指定可能な値"):
+            OpenAICompatClient._to_openai_kwargs(
+                messages,
+                GenerationConfig(thinking_level=bad),
+                model="gpt-4o",
+            )
+
+
+def test_openai_client_bad_request_error_is_raised_immediately_without_retry():
+    """
+    明示 thinking_level 指定時に 400 BadRequestError が返った場合、
+    リトライ・フォールバックせず即座に送出されること
+    """
+    err_400 = openai.BadRequestError(
+        "reasoning_effort is not supported for this model",
+        response=_make_httpx_response(400),
+        body=None,
+    )
+
+    with patch("openai.OpenAI") as mock_sdk_cls, patch("time.sleep") as mock_sleep:
+        mock_sdk = MagicMock()
+        mock_sdk_cls.return_value = mock_sdk
+        mock_sdk.chat.completions.create.side_effect = err_400
+
+        client = OpenAICompatClient(model_name="gpt-4o")
+        warnings: list[str] = []
+        with pytest.raises(openai.BadRequestError):
+            client.generate(
+                [ChatMessage.user("hello")],
+                config=GenerationConfig(thinking_level="high"),
+                on_retry_warning=warnings.append,
+            )
+
+        assert mock_sdk.chat.completions.create.call_count == 1
+        assert warnings == []
+        mock_sleep.assert_not_called()
+        sent_kwargs = mock_sdk.chat.completions.create.call_args.kwargs
+        assert sent_kwargs["reasoning_effort"] == "high"

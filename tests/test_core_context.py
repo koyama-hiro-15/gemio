@@ -246,6 +246,7 @@ def test_context_compactor_summarizes_old_turns_and_preserves_recent_turns():
     assert sent_call.usage_source == "compaction"
     assert sent_call.config is not None
     assert sent_call.config.include_thoughts is False
+    assert sent_call.config.thinking_level == "auto"
     sent_prompt = sent_call.messages[0].text
     assert "find_files" in sent_prompt
     assert "調査して" in sent_prompt and "設計して" in sent_prompt
@@ -381,3 +382,26 @@ def test_diagnose_user_pasted_text_blocks_secrets_warns_paths_and_sanitizes(tmp_
     assert caution_diag.size_level == "caution"
     warn_diag = diagnose_user_pasted_text("a" * DIAGNOSIS_WARNING_CHARS)
     assert warn_diag.size_level == "warning"
+
+
+def test_context_compactor_always_uses_auto_thinking_level():
+    """
+    ContextCompactor.compact() が要約圧縮リクエストに include_thoughts=False かつ
+    thinking_level="auto" を明示し、セッションの思考深度を引き継がないこと
+    """
+    client = FakeLLMClient()
+    session = ChatSession()
+    for i in range(1, 4):
+        session.history.append_turn(
+            _build_sample_turn(f"t{i}", f"質問 {i}", f"回答 {i}")
+        )
+
+    client.queue_response(LLMResponse(text="要約サマリ"))
+    res = ContextCompactor(client).compact(session.history, keep_recent_turns=1)
+
+    assert res.compacted is True
+    assert len(client.generate_calls) == 1
+    sent_cfg = client.generate_calls[0].config
+    assert sent_cfg is not None
+    assert sent_cfg.include_thoughts is False
+    assert sent_cfg.thinking_level == "auto"

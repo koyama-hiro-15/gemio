@@ -468,3 +468,95 @@ def test_agent_loop_recovers_from_tool_call_parse_error_without_executing_tool()
     assert contents[3].role == "tool"
     assert contents[3].tool_results[0].call_id == "call_ok_1"
     assert contents[3].tool_results[0].result == "hello world"
+
+
+def test_chat_agent_thinking_level_propagation_and_setter():
+    """
+    ChatAgent の初期 thinking_level および set_thinking_level() による変更が
+    GenerationConfig へ伝播すること（既定値は "auto"）
+    """
+    client = FakeLLMClient(
+        responses=[
+            LLMResponse(text="1回目"),
+            LLMResponse(text="2回目"),
+            LLMResponse(text="3回目"),
+        ]
+    )
+    agent = ChatAgent(client=client, tools=[], thinking_level="high")
+    assert agent.thinking_level == "high"
+
+    agent.process_prompt("1回目", on_log_append=lambda _: None)
+    assert client.generate_calls[0].config is not None
+    assert client.generate_calls[0].config.thinking_level == "high"
+
+    # 前後空白・大文字は正規化される
+    agent.set_thinking_level("  LOW  ")
+    assert agent.thinking_level == "low"
+    agent.process_prompt("2回目", on_log_append=lambda _: None)
+    assert client.generate_calls[1].config.thinking_level == "low"
+
+    # 空文字は既定値 auto へフォールバックする
+    agent.set_thinking_level("")
+    assert agent.thinking_level == "auto"
+    agent.process_prompt("3回目", on_log_append=lambda _: None)
+    assert client.generate_calls[2].config.thinking_level == "auto"
+
+    # 既定値は auto
+    assert ChatAgent(client=FakeLLMClient(), tools=[]).thinking_level == "auto"
+
+
+def test_chat_agent_aborts_on_explicit_thinking_level_api_error_preserving_tool_results():
+    """
+    明示 thinking_level 指定時の 400 API エラーで ChatAgent が処理を中断し、
+    実行済みツール結果を保持したまま AgentLogCategory.WARNING で警告ログを出力すること
+    """
+
+    def sample_tool(file_name: str) -> str:
+        return f"Created {file_name}"
+
+    client = FakeLLMClient(
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="sample_tool",
+                        arguments={"file_name": "example.txt"},
+                        id="call_1",
+                    )
+                ]
+            ),
+            ValueError("400 INVALID_ARGUMENT: thinking_level is not supported"),
+        ]
+    )
+    logs: list[tuple[str, str | None]] = []
+    agent = ChatAgent(client=client, tools=[sample_tool], thinking_level="xhigh")
+
+    res = agent.process_prompt(
+        "example.txt を作成して",
+        on_log_append=lambda msg, category=None: logs.append((msg, category)),
+    )
+
+    assert res.aborted is True
+    assert "APIリクエストエラーが発生したため、処理を一時中断しました。" in res.response_text
+    assert "thinking_level is not supported" in res.response_text
+    assert res.turn.tool_call_count == 1
+
+    # 実行済みツール結果が保持され、末尾が assistant の中断メッセージで閉じられること
+    flat = agent.session.history.to_contents()
+    assert len(flat) == 4
+    assert flat[2].role == "tool"
+    assert flat[2].tool_results[0].result == "Created example.txt"
+    assert flat[3].role == "assistant"
+    assert "一時中断しました" in flat[3].text
+
+    # 警告ログが出力されていること
+    warning_logs = [msg for msg, cat in logs if cat == AgentLogCategory.WARNING]
+    assert any(
+        "APIリクエストエラー" in msg and "thinking_level" in msg for msg in warning_logs
+    )
+
+    # 中断までの全 API 呼び出しで明示指定が維持されていること
+    assert [call.config.thinking_level for call in client.generate_calls] == [
+        "xhigh",
+        "xhigh",
+    ]

@@ -74,6 +74,37 @@ MODEL_ALIASES = {
 CONTEXT_TOKEN_WARNING_THRESHOLD = 50_000
 CONTEXT_TOKEN_DANGER_THRESHOLD = 150_000
 
+# =========================================================================
+# 思考の深度（Thinking Depth）プリセット定義
+# 数値トークンバジェット（thinking_budget の数値直接指定）は非対応です。
+# =========================================================================
+
+DEFAULT_THINKING_LEVEL = "auto"
+
+VALID_THINKING_LEVELS: tuple[str, ...] = (
+    "auto",
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)
+
+# Gemini の thinking_level 仕様には "none" / "max" が存在しないため除外します。
+GEMINI_THINKING_LEVELS: tuple[str, ...] = (
+    "auto",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+)
+
+# OpenAI 互換（reasoning_effort）は全プリセットを受理し、サーバー側判定に委ねます。
+OPENAI_THINKING_LEVELS: tuple[str, ...] = VALID_THINKING_LEVELS
+
 
 class AgentLogCategory:
     """
@@ -170,6 +201,83 @@ def resolve_model_name(input_name: str, *, provider: str = "gemini") -> str:
     lowered = cleaned.lower()
     if lowered in MODEL_ALIASES:
         return MODEL_ALIASES[lowered]
+    return cleaned
+
+
+def get_supported_thinking_levels(provider: str = "gemini") -> tuple[str, ...]:
+    """
+    指定プロバイダで選択可能な思考の深度（Thinking Depth）プリセット一覧を返します。
+
+    Args:
+        provider: プロバイダ識別子（"gemini" / "openai" 等）。
+
+    Returns:
+        `provider == "gemini"` の場合は `GEMINI_THINKING_LEVELS`、
+        それ以外（"openai" 等）の場合は `OPENAI_THINKING_LEVELS`。
+    """
+    if provider == "gemini":
+        return GEMINI_THINKING_LEVELS
+    return OPENAI_THINKING_LEVELS
+
+
+def normalize_thinking_level(raw_level: str | None, *, provider: str = "gemini") -> str:
+    """
+    思考の深度（Thinking Depth）指定値を検証し、正規化したプリセット値を返します。
+
+    正規化:
+        * `None` は既定値 `DEFAULT_THINKING_LEVEL`（"auto"）を返します。
+        * 前後空白を除去し小文字化します（例: " HIGH " -> "high"）。
+
+    検証:
+        * 文字列以外・空文字・`VALID_THINKING_LEVELS` 外（数値トークンバジェット文字列を含む）は
+          `ValueError` を送出します。
+        * `provider == "gemini"` で "none" / "max" が指定された場合は、Gemini では選択不可で
+          あること・許可値一覧・代替案内を含む `ValueError` を送出します。
+
+    Args:
+        raw_level: 検証対象の深度指定値（`None` 許容）。
+        provider: プロバイダ識別子（"gemini" / "openai" 等）。
+
+    Returns:
+        正規化されたプリセット値（例: "auto", "high"）。
+
+    Raises:
+        ValueError: 文字列以外、空文字、プリセット外の値、または Gemini 非対応値の場合。
+    """
+    allowed_text = ", ".join(VALID_THINKING_LEVELS)
+
+    if raw_level is None:
+        return DEFAULT_THINKING_LEVEL
+
+    if not isinstance(raw_level, str):
+        raise ValueError(
+            "思考の深度 (thinking_level) は文字列で指定してください。"
+            "数値によるトークンバジェット指定は非対応です。"
+            f"指定可能な値: {allowed_text}"
+        )
+
+    cleaned = raw_level.strip().lower()
+    if not cleaned:
+        raise ValueError(
+            "思考の深度 (thinking_level) を空にすることはできません。"
+            f"指定可能な値: {allowed_text}"
+        )
+
+    if cleaned not in VALID_THINKING_LEVELS:
+        raise ValueError(
+            "思考の深度 (thinking_level) の値が不正です。"
+            "数値によるトークンバジェット指定は非対応です。"
+            f"指定可能な値: {allowed_text}"
+        )
+
+    if provider == "gemini" and cleaned in ("none", "max"):
+        gemini_allowed_text = ", ".join(GEMINI_THINKING_LEVELS)
+        raise ValueError(
+            f"Gemini プロバイダでは思考の深度 '{cleaned}' は指定できません。"
+            f"指定可能な値: {gemini_allowed_text}。"
+            "'minimal' 等の利用を検討してください。"
+        )
+
     return cleaned
 
 
@@ -306,20 +414,26 @@ __all__ = [
     "CONTEXT_TOKEN_DANGER_THRESHOLD",
     "CONTEXT_TOKEN_WARNING_THRESHOLD",
     "DEFAULT_AI_MODEL_NAME",
+    "DEFAULT_THINKING_LEVEL",
     "EXCLUDED_MODEL_KEYWORDS",
+    "GEMINI_THINKING_LEVELS",
     "MIN_SUPPORTED_GEMINI_MAJOR",
     "MODEL_ALIASES",
     "MODEL_PRESETS",
     "ModelInfo",
+    "OPENAI_THINKING_LEVELS",
     "ProviderName",
     "VALID_PROVIDERS",
+    "VALID_THINKING_LEVELS",
     "extract_model_version",
     "get_fallback_model_catalog",
     "get_now_time_text",
+    "get_supported_thinking_levels",
     "is_text_generation_model",
     "is_thinking_supported",
     "model_info_from_sdk",
     "normalize_model_id",
+    "normalize_thinking_level",
     "resolve_model_name",
     "sort_model_catalog",
 ]

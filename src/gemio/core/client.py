@@ -33,10 +33,12 @@ from gemio.core.llm_types import (
 )
 from gemio.core.models import (
     DEFAULT_AI_MODEL_NAME,
+    DEFAULT_THINKING_LEVEL,
     ModelInfo,
     get_fallback_model_catalog,
     is_text_generation_model,
     model_info_from_sdk,
+    normalize_thinking_level,
     resolve_model_name,
     sort_model_catalog,
 )
@@ -358,11 +360,22 @@ class GenAIClient(LLMClient):
                     types.AutomaticFunctionCallingConfig(disable=True)
                 )
 
+        # 防御的境界チェック: 不正型・プリセット外・Gemini 非対応値（none / max）はここで拒否する
+        raw_level = normalize_thinking_level(
+            getattr(config, "thinking_level", DEFAULT_THINKING_LEVEL),
+            provider="gemini",
+        )
+
+        thinking_kwargs: dict[str, Any] = {}
         if config.include_thoughts:
             with self._cache_lock:
                 thinking_disabled = model in self._thinking_disabled_models
             if not thinking_disabled:
-                sdk_cfg["thinking_config"] = types.ThinkingConfig(include_thoughts=True)
+                thinking_kwargs["include_thoughts"] = True
+        if raw_level != "auto":
+            thinking_kwargs["thinking_level"] = raw_level
+        if thinking_kwargs:
+            sdk_cfg["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
 
         return sdk_cfg
 
@@ -494,6 +507,17 @@ class GenAIClient(LLMClient):
         sdk_contents = self._to_genai_contents(messages)
         active_config = self._to_genai_config(config, model=target_model)
 
+        # 明示的な思考深度指定時は、非対応エラーでも自動フォールバックせず即座に中断する
+        has_explicit_thinking_level = False
+        if config is not None:
+            raw_thinking = getattr(config, "thinking_level", DEFAULT_THINKING_LEVEL)
+            if not isinstance(raw_thinking, str):
+                has_explicit_thinking_level = True
+            else:
+                has_explicit_thinking_level = (
+                    (raw_thinking or DEFAULT_THINKING_LEVEL).strip().lower() != "auto"
+                )
+
         def _invoke() -> Any:
             nonlocal active_config
             try:
@@ -504,7 +528,8 @@ class GenAIClient(LLMClient):
                 )
             except Exception as err:
                 if (
-                    isinstance(active_config, dict)
+                    not has_explicit_thinking_level
+                    and isinstance(active_config, dict)
                     and "thinking_config" in active_config
                     and self.is_thinking_unsupported_error(err)
                 ):
