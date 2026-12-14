@@ -145,7 +145,14 @@ python -m gemio --base-url https://openrouter.ai/api/v1 --key-name openrouter -m
 # プロファイル（~/.gemio/profiles.toml）で接続先をワンコマンド切替
 python -m gemio -p openrouter
 python -m gemio --list-profiles
+
+# 思考の深度（Thinking Depth）を指定して起動（auto / minimal / low / medium / high / xhigh）
+python -m gemio --thinking high
+# OpenAI 互換のみ none / max も指定可（Gemini では起動エラーになります）
+python -m gemio --provider openai -m gpt-4o --thinking none
 ```
+
+> **💡 思考の深度（`--thinking`）**: AI の推論深度をプリセットで指定できます。既定値は `auto`（モデル／サーバー既定）で、`auto` 以外を明示指定した場合は非対応モデルで API エラーが返ると**自動フォールバックせず処理を中断**します。Gemini は `none` / `max` 非対応（`auto`, `minimal`, `low`, `medium`, `high`, `xhigh` の 6 種）、OpenAI 互換は全 8 種が指定可能です。対話中は `/thinking`（`/think`）でいつでも変更できます。
 
 #### パターン2：開発者モードで起動する（Dockerサンドボックス連携）
 本リポジトリには、セーフティゲートと4分類保護基準（設定ファイルの `:ro` 保護、`.venv` 隔離、`--network none` 等）を満たす `Dockerfile` と `compose.yaml` が同梱されています。
@@ -199,12 +206,14 @@ provider = "openai"
 base_url = "https://openrouter.ai/api/v1"
 model = "anthropic/claude-3.7-sonnet"
 key_name = "openrouter"                 # -> 環境変数 GEMIO_API_KEY_OPENROUTER を参照
+thinking = "high"                       # 任意: 思考の深度（auto/none/minimal/low/medium/high/xhigh/max）
 description = "OpenRouter 経由 Claude"
 
 [profiles.local-ollama]
 provider = "openai"
 base_url = "http://localhost:11434/v1"
 model = "qwen2.5-coder:14b"
+thinking = "auto"                       # 任意: 省略時は auto
 description = "ローカル Ollama"
 ```
 
@@ -219,6 +228,7 @@ python -m gemio --list-profiles        # 一覧とキー設定有無（値は非
 * **平文の `api_key` は記載できません**（`api_key` / `token` / `secret` 等のキーは明示的に拒否されます）。必ず `key_name` で環境変数を参照してください。
 * `--provider` または `--base-url` を明示指定した場合は、`default_profile` は自動適用されません（明示指定を優先）。
 * `--list-profiles` は TUI を起動せず、非 TTY 環境（CI やパイプ実行）でも一覧を表示できます。
+* **`thinking` キー**（任意）でプロファイルごとの思考深度を登録できます。優先順位は **CLI `--thinking` > プロファイル `thinking` > 既定値 `auto`** です。Gemini プロファイルでは `none` / `max` を指定できません（設定ファイル読込時にエラーとなります）。`--list-profiles` の詳細行には `thinking=<level>` が表示されます。
 
 👉 詳しい設定例・`WelcomeBanner` の `Profile` / `KeyEnv` 表示仕様・トラブルシューティングは **[`manuals/01_USER_MANUAL.md`](./manuals/01_USER_MANUAL.md)** を参照してください。
 
@@ -243,7 +253,8 @@ python -m gemio --list-profiles        # 一覧とキー設定有無（値は非
 | コマンド | 説明 |
 | :--- | :--- |
 | `/help` (`/h`) | キー操作・コマンド一覧・安全仕様のタブ切り替え式ヘルプモーダルを表示 |
-| `/model [名前]` | 使用するGeminiモデルを選択モーダルまたは直接指定で切り替え（例: `/model`, `/model lite`） |
+| `/model [名前]` | 使用するモデルを選択モーダルまたは直接指定で切り替え（例: `/model`, `/model lite`）。モーダル内で思考の深度も同時に設定できます |
+| `/thinking [深度]` (`/think`) | 思考の深度（Thinking Depth）を設定。引数なしで選択モーダルを思考深度セレクタにフォーカスした状態で表示（例: `/thinking high`, `/think auto`） |
 | `/tools` (`/tool`) | 登録済みツールセットの有効/無効切替・APIキー設定・回数上限の管理モーダルを表示 |
 | `/materials` (`/mat`) | 作業前提資料の一覧閲覧・手動追加・削除・クリアを行う管理モーダルを表示 |
 | `/edit [on\|off]` | **エディットモード**（作成・編集は自動承認、削除・コマンドは都度確認）の切り替え |
@@ -281,7 +292,7 @@ python -m gemio --list-profiles        # 一覧とキー設定有無（値は非
 
 ### 内部設計書・アーキテクチャ資料（[`docs/`](./docs/)）
 * 🗂️ **[`docs/README.md`](./docs/README.md)**: 設計書・技術ドキュメント一覧インデックス（ステータス・レイヤー別逆引き）
-* **[`docs/design/`](./docs/design/)**: 各機能・リファクタリングの設計書（`001_`〜`024_` 連番管理）
+* **[`docs/design/`](./docs/design/)**: 各機能・リファクタリングの設計書（`001_`〜`025_` 連番管理）
 * **[`docs/tech_docs/`](./docs/tech_docs/)**: 技術調査資料・セキュリティ責任分界点マトリクス
 * **[`docs/PROJECT_SUMMARY.md`](./docs/PROJECT_SUMMARY.md)**: プロジェクト改修作業の要約・開発履歴サマリー
 

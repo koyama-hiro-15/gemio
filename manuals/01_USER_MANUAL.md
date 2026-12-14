@@ -1,7 +1,7 @@
 # 📘 Gemio ユーザーズマニュアル
 
 **作成日:** 2026年11月02日  
-**最終更新日:** 2026年12月11日  
+**最終更新日:** 2026年12月14日  
 **ステータス:** 運用中  
 **対象システム:** Gemio パッケージ & TUI (`src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/core/`, `src/gemio/project/`)  
 
@@ -27,13 +27,14 @@
    - [6.1 ヘルプの表示 (`/help`)](#61-ヘルプの表示-help)
    - [6.2 サンドボックス環境・マウント保護状態の診断 (`/sandbox`, `/status`)](#62-サンドボックス環境マウント保護状態の診断-sandbox-status)
    - [6.3 AIモデルの切り替え (`/model`)](#63-aiモデルの切り替え-model)
-   - [6.4 作業前提資料の登録・管理 (`/materials`)](#64-作業前提資料の登録管理-materials)
-   - [6.5 エディットモード・トラストモードの切り替え (`/edit`, `/trust`)](#65-エディットモードトラストモードの切り替え-edit-trust)
-   - [6.6 トークン使用量・コンテキスト状態の診断 (`/tokens`, `/usage`)](#66-トークン使用量コンテキスト状態の診断-tokens-usage)
-   - [6.7 対話セッションのリセット・新規セッション開始 (`/clear`, `/reset`, `/new`)](#67-対話セッションのリセット新規セッション開始-clear-reset-new)
-   - [6.8 回答コピー・コンテキスト要約圧縮・巻き戻し (`/copy`, `/compact`, `/rewind`)](#68-回答コピーコンテキスト要約圧縮巻き戻し-copy-compact-rewind)
-   - [6.9 拡張ツールセットの管理 (`/tools`)](#69-拡張ツールセットの管理-tools)
-   - [6.10 セッションの終了 (`/exit`)](#610-セッションの終了-exit)
+   - [6.4 思考の深度（Thinking Depth）の設定 (`/thinking`, `/think`)](#64-思考の深度thinking-depthの設定-thinking-think)
+   - [6.5 作業前提資料の登録・管理 (`/materials`)](#65-作業前提資料の登録管理-materials)
+   - [6.6 エディットモード・トラストモードの切り替え (`/edit`, `/trust`)](#66-エディットモードトラストモードの切り替え-edit-trust)
+   - [6.7 トークン使用量・コンテキスト状態の診断 (`/tokens`, `/usage`)](#67-トークン使用量コンテキスト状態の診断-tokens-usage)
+   - [6.8 対話セッションのリセット・新規セッション開始 (`/clear`, `/reset`, `/new`)](#68-対話セッションのリセット新規セッション開始-clear-reset-new)
+   - [6.9 回答コピー・コンテキスト要約圧縮・巻き戻し (`/copy`, `/compact`, `/rewind`)](#69-回答コピーコンテキスト要約圧縮巻き戻し-copy-compact-rewind)
+   - [6.10 拡張ツールセットの管理 (`/tools`)](#610-拡張ツールセットの管理-tools)
+   - [6.11 セッションの終了 (`/exit`)](#611-セッションの終了-exit)
 7. [コマンドライン起動オプション一覧](#7-コマンドライン起動オプション一覧)
    - [7.1 起動オプション一覧](#71-起動オプション一覧)
    - [7.2 複数接続先・複数アカウントの切り替え](#72-複数接続先複数アカウントの切り替え)
@@ -266,7 +267,36 @@ Gemioは推測で無理な作業を強行せず、必要に応じて人間に判
 /model gpt-4o           # OpenAI互換時: 指定モデルIDへそのまま即時切り替え
 ```
 
-### 6.4 作業前提資料の登録・管理 (`/materials`)
+### 6.4 思考の深度（Thinking Depth）の設定 (`/thinking`, `/think`)
+AI の推論深度（思考トークン量・推論時間）をプリセットで指定できます。`/model` の選択モーダルにも思考深度セレクタが統合されており、モデルと深度を同時に、または深度だけを変更して確定できます。
+```text
+/thinking               # 選択モーダルを「思考の深度」セレクタに初期フォーカスした状態で開く
+/thinking high          # 思考の深度を high に即時設定
+/think auto             # 短縮エイリアス（auto に戻す）
+```
+
+**プリセット一覧（数値によるトークンバジェット指定は非対応）**
+
+| プリセット | 意味 | Gemini | OpenAI 互換 |
+| :--- | :--- | :---: | :---: |
+| **`auto`** *(既定)* | モデル／サーバーの既定動作に委ねる | ✅ | ✅ |
+| **`none`** | 思考を無効化 | ❌ 指定不可 | ✅ |
+| **`minimal`** | 最小限の思考 | ✅ | ✅ |
+| **`low`** | 浅い思考（低遅延・低コスト） | ✅ | ✅ |
+| **`medium`** | 中程度の思考（バランス） | ✅ | ✅ |
+| **`high`** | 深い思考 | ✅ | ✅ |
+| **`xhigh`** | 非常に深い思考 | ✅ | ✅ |
+| **`max`** | 最大限の思考 | ❌ 指定不可 | ✅ |
+
+* **Gemini の制約**: Gemini プロバイダでは `none` / `max` は指定できません（CLI・プロファイル・UI のいずれでも拒否されます）。`minimal` 等の利用を検討してください。
+* **明示指定時の中断原則（非フォールバック）**: `auto` 以外を明示指定した状態で、モデル固有の非対応などにより API エラー（400 系）が返った場合は、**別レベルへの自動解決や設定の自動解除を行わず、その場で処理を中断**します。直前までに実行されたツール結果（ファイルの作成・修正など）は保持されます。
+* **非対応モデル切替時の `auto` 自動リセット**: Gemini で `auto` 以外を設定中に Thinking 非対応モデルへ切り替えると、思考深度は自動的に `auto` へリセットされ警告が表示されます。起動時に非対応モデルが選択されていた場合も同様に `auto` へリセットして警告します（起動エラーにはなりません）。対話中に非対応モデルで `auto` 以外を指定した場合は `auto` を維持して警告します。
+* **`/clear` 後の維持**: `/clear`（`/reset`, `/new`）でセッションをリセットしても、選択中のモデルと同様に思考深度の設定値は維持されます。
+* **`ModelSelectModal` での操作**: `/model`（`F2`）または `/thinking`（引数なし）で開くモーダル内の「思考の深度 (Thinking):」セクションでプリセットを選択し、`[設定を適用]` で確定します。モデル一覧からモデルを選んだ場合は「そのモデル＋現在選択中の深度」で即時確定します。Gemini では 6 種、OpenAI 互換では 8 種が表示され、選択 UI の直下には「※ 非対応の値を指定するとAPIエラーとなり処理が中断されます」の注記が常時表示されます。
+* **表示仕様**: `StatusHeader` のモデルバッジは `auto` のときモデル名のみ、`auto` 以外のとき `モデル名 (深度)`（例: `gemini-4-neon (high)`）で併記されます。`WelcomeBanner` は `auto` 以外のときのみ `Thinking:` 行を表示します。
+* **コマンドパレット**: `Ctrl+P` から `Thinking: 思考の深度を設定 (/thinking)`（深度セレクタにフォーカスしてモーダルを開く）および `Thinking Level: <level>`（即時切替）を実行できます。
+
+### 6.5 作業前提資料の登録・管理 (`/materials`)
 Gemio本体にはWeb検索機能はありません。外部の最新仕様や参照ドキュメントをAIに踏まえて作業させたい場合は、`/materials`（またはプロンプト直接入力）から必要なテキストを手動登録できます。登録時にはリアルタイムの**入力テキスト診断**が働き、APIキーや秘密鍵等の機密誤ペーストをブロックし、不可視文字や制御トークンをワンクリックで無害化できます。登録した資料は対話履歴本体を肥大化させず、毎ターンのプロンプト先頭へ自動注入されます。
 ```text
 /materials          # 作業前提資料の一覧閲覧・手動追加・削除・全クリアを行う管理画面を開く（/mat も可）
@@ -274,7 +304,7 @@ Gemio本体にはWeb検索機能はありません。外部の最新仕様や参
 /materials clear    # 保持中のすべての作業前提資料を破棄
 ```
 
-### 6.5 エディットモード・トラストモードの切り替え (`/edit`, `/trust`)
+### 6.6 エディットモード・トラストモードの切り替え (`/edit`, `/trust`)
 ```text
 /edit         # エディットモード（編集自動 / 削除・コマンド確認）のON/OFFをトグル切り替え
 /edit on      # エディットモードを有効化（メッセージを表示して即時切替）
@@ -286,13 +316,13 @@ Gemio本体にはWeb検索機能はありません。外部の最新仕様や参
 ```
 *(※互換コマンドとして `/auto`, `/auto on`, `/auto off` も同様に動作します)*
 
-### 6.6 トークン使用量・コンテキスト状態の診断 (`/tokens`, `/usage`)
+### 6.7 トークン使用量・コンテキスト状態の診断 (`/tokens`, `/usage`)
 現在のコンテキスト量（新セッションへ切り替えるかの判断目安：🟢快適 `50,000` 未満 / 🟡やや大 `50,000` 以上 / 🔴肥大化 `150,000` 以上）と、セッション開始からの累積トークン消費量（入力・出力・思考・キャッシュ・APIリクエスト回数）の内訳を表示します。
 ```text
 /tokens   (または /usage, /token)
 ```
 
-### 6.7 対話セッションのリセット・新規セッション開始 (`/clear`, `/reset`, `/new`)
+### 6.8 対話セッションのリセット・新規セッション開始 (`/clear`, `/reset`, `/new`)
 CLIを終了・再起動することなく、現在の動作モード・承認モード・AIモデル設定を維持したまま、会話履歴・トークン統計・検索文脈・有効化中スキル等をリセットして新しい対話セッションを開始します。
 ```text
 /clear         # 会話履歴とトークン統計をリセット（※ /materials で保持している作業前提資料は維持）
@@ -300,7 +330,7 @@ CLIを終了・再起動することなく、現在の動作モード・承認�
 ```
 *(※エイリアスとして `/reset`, `/new` も同様に利用可能です)*
 
-### 6.8 回答コピー・コンテキスト要約圧縮・巻き戻し (`/copy`, `/compact`, `/rewind`)
+### 6.9 回答コピー・コンテキスト要約圧縮・巻き戻し (`/copy`, `/compact`, `/rewind`)
 ```text
 /copy         # 直近のAI回答テキストをクリップボードへコピー（短縮: /cp、各カードの [Copy] ボタンも可）
 /redraw       # 画面を再初期化・再描画して表示崩れを復旧（エイリアス: /refresh、AI処理中も実行可）
@@ -309,7 +339,7 @@ CLIを終了・再起動することなく、現在の動作モード・承認�
 ```
 * `/compact` を実行すると、タイムライン上の「要約したターンの直後（保持した直近ターンの直前）」の境界に折りたたみ式の **`Context Summary`** カードが挿入され、クリックまたは `Enter` / `Space` で展開して要約内容を確認したり、`[Copy]` ボタンでコピーしたりできます（挿入時にスクロール位置は移動せず、トースト通知で挿入をお知らせします）。
 
-### 6.9 拡張ツールセットの管理 (`/tools`)
+### 6.10 拡張ツールセットの管理 (`/tools`)
 登録されている標準・拡張ツールセットの有効/無効切り替え、必要な API キー（シークレット）のマスク設定・削除、呼び出し回数上限（クォータ）の上書き、および起動時に読み込みを見送ったプロジェクトツールの後から読み込みを行います。
 ```text
 /tools                  # 拡張ツール管理モーダルを開く（/tool も可）
@@ -317,7 +347,7 @@ CLIを終了・再起動することなく、現在の動作モード・承認�
 /tools disable <名前>   # 指定ツールセットを無効化
 ```
 
-### 6.10 セッションの終了 (`/exit`)
+### 6.11 セッションの終了 (`/exit`)
 ```text
 /exit   (または exit, quit、キー: Ctrl+Q)
 ```
@@ -342,6 +372,7 @@ python -m gemio [project_dir] [オプション]
 | **`--key-name <NAME>`** | なし | なし | API キー参照用の識別子。環境変数 **`GEMIO_API_KEY_<大文字NAME>`** を参照します（全プロバイダ共通・未設定時は Fail-Fast）。 |
 | **`--profile <NAME>`** | **`-p`** | なし | `~/.gemio/profiles.toml` に定義した接続先プロファイルを読み込んで起動します。 |
 | **`--list-profiles`** | なし | 無効 | `~/.gemio/profiles.toml` の登録プロファイル一覧とキー設定有無（値は非表示）を表示して終了します（非 TTY でも実行可）。 |
+| **`--thinking <LEVEL>`** | なし | `auto` | 思考の深度（Thinking Depth）プリセットを指定します（共通: `auto`, `minimal`, `low`, `medium`, `high`, `xhigh` / OpenAI 互換のみ追加で `none`, `max`）。不正値・Gemini での `none`/`max` は起動エラー（終了コード `1`）。 |
 | **`--dev`** | なし | 無効 (基本モード) | **開発者モード**を有効化し、Dockerサンドボックス内でのシェルコマンド実行を許可します。 |
 | **`--container <名前>`** | なし | 自動検出 | ホストOSから `--dev` で起動する際、接続先のDockerコンテナ名またはIDを明示指定します。 |
 | **`--edit`** | なし | 無効 (通常承認) | **エディットモード（ファイル作成・編集は自動承認、削除とコマンド実行は都度確認）**で起動します。 |
@@ -394,22 +425,26 @@ python -m gemio --key-name gemini_work
   base_url = "https://openrouter.ai/api/v1"
   model = "anthropic/claude-3.7-sonnet"   # 任意: openai で CLI -m も未指定なら必須
   key_name = "openrouter"                 # 任意: 環境変数 GEMIO_API_KEY_OPENROUTER を参照
+  thinking = "high"                       # 任意: 思考の深度（auto/none/minimal/low/medium/high/xhigh/max）
   description = "OpenRouter 経由 Claude" # 任意: --list-profiles 表示用の短い説明
 
   [profiles.local-ollama]
   provider = "openai"
   base_url = "http://localhost:11434/v1"
   model = "qwen2.5-coder:14b"
+  thinking = "auto"                       # 任意: 省略時は auto
   description = "ローカル Ollama"
 
   [profiles.gemini-work]
   provider = "gemini"
   model = "default"
   key_name = "gemini_work"                # -> 環境変数 GEMIO_API_KEY_GEMINI_WORK を参照
+  thinking = "medium"                     # 任意: Gemini では none / max は指定不可
   description = "業務用 Gemini"
   ```
 * **平文 `api_key` の記載は禁止**: `api_key` / `apikey` / `api_token` / `token` / `secret` / `password` / `authorization` 等のキーが含まれている場合は明示的に拒否され、`key_name` ＋ 環境変数 `GEMIO_API_KEY_<NAME>` の利用が案内されます。未知のキー（タイポ）やシンボリックリンク、1 MiB 超のファイルも拒否されます。
-* **CLI 引数による一時上書き**: プロファイルの値を基準に、`--provider` / `--base-url` / `-m` / `--key-name` を明示指定すると、その項目だけが上書きされます（優先順位: **CLI 明示引数 > 適用プロファイル > 環境変数フォールバック > 組み込み既定値**）。
+* **CLI 引数による一時上書き**: プロファイルの値を基準に、`--provider` / `--base-url` / `-m` / `--key-name` / `--thinking` を明示指定すると、その項目だけが上書きされます（優先順位: **CLI 明示引数 > 適用プロファイル > 環境変数フォールバック > 組み込み既定値**）。
+* **`thinking` キー（思考の深度）**: プロファイルごとの既定の思考深度を登録できます。マージ優先順位は **CLI `--thinking` > プロファイル `thinking` > 既定値 `auto`** です。Gemini プロファイルで `none` / `max` を指定すると設定ファイル読込時にエラーとなります（`minimal` 等を利用してください）。`--list-profiles` の詳細行には `thinking=<level>` が表示されます。
 * **`default_profile` の適用条件**: `-p` / `--profile` も `--provider` / `--base-url` も指定せずに起動した場合のみ適用されます。`--provider` または `--base-url` を明示指定した場合は、意図しないプロファイル混入を防ぐため `default_profile` は適用されません。
 * **`--list-profiles` による確認**: 登録プロファイル名（`default_profile` には `(default)` 印）、`provider`、`model`、`base_url`、参照先環境変数名と設定有無（`設定済` / `未設定`）、`description` を表示して終了します。**環境変数の値は絶対に表示されません**。TUI を起動しないため、非 TTY 環境（CI・パイプ実行）でも利用できます。
   ```bash
@@ -423,10 +458,12 @@ python -m gemio --key-name gemini_work
   Profile : openrouter
   Model   : anthropic/claude-3.7-sonnet (openai)
   BaseURL : https://openrouter.ai/api/v1
+  Thinking: high
   KeyEnv  : GEMIO_API_KEY_OPENROUTER
 ```
 
 * `Profile` は適用プロファイル名、`KeyEnv` は参照先の環境変数名のみを表示します。未指定の項目は行ごと省略されます。
+* `Thinking` 行は思考の深度が `auto` 以外のときのみ表示されます（`auto` 時は行ごと省略）。`StatusHeader` のモデルバッジも同様に `auto` 以外のとき `モデル名 (深度)` で併記されます。
 
 ---
 
@@ -488,3 +525,4 @@ python -m gemio --key-name gemini_work
 | 2026-11-30 | AI Agent | 運用中 | `/compact` 実行時にタイムライン境界へ初期折りたたみ式の `Context Summary` カードを挿入する仕様を 6.8 節に追記。 |
 | 2026-12-09 | AI Agent | 運用中 | `#023`（OpenAI 互換クライアント MVP / `v0.5.0`）に伴い、`--provider` / `--base-url` / `--model` オプション、`OPENAI_API_KEY` 省略可、および `/model` の OpenAI 直接入力仕様を追記。 |
 | 2026-12-11 | AI Agent | 運用中 | `#024`（`--key-name` ＆ 接続先プロファイル設定）に伴い、起動オプション一覧へ `--key-name` / `-p`（`--profile`）/ `--list-profiles` を追加し、7.2 節「複数接続先・複数アカウントの切り替え」（`GEMIO_API_KEY_<NAME>` の設定方法・許容文字・Fail-Fast 仕様、`~/.gemio/profiles.toml` の配置場所と TOML 例・平文キー禁止・4 層マージ・`default_profile` 適用条件・`--list-profiles`、`WelcomeBanner` の `Profile` / `KeyEnv` 表示）を追記。 |
+| 2026-12-14 | AI Agent | 運用中 | `#025`（思考の深度設定機能）に伴い、6.4 節「思考の深度（Thinking Depth）の設定 (`/thinking`, `/think`)」（プリセット一覧表・Gemini の `none`/`max` 制約・明示指定エラー時の中断原則・非対応モデル切替時の `auto` 自動リセット・`/clear` 後の維持・`ModelSelectModal` 統合操作・`StatusHeader` / `WelcomeBanner` 表示仕様）を新設し、以降の節番号を繰り下げ。7.1 節へ `--thinking <LEVEL>`、7.2 節の `profiles.toml` 例・説明へ `thinking` キーとマージ優先順位、`WelcomeBanner` の `Thinking` 行を追記。 |

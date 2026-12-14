@@ -1,7 +1,7 @@
 # 📝 手動テスト（マニュアルテスト）ガイドライン
 
 **作成日:** 2026年10月28日  
-**最終更新日:** 2026年12月12日  
+**最終更新日:** 2026年12月14日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 全般 (`src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/core/`, `src/gemio/project/`)  
 
@@ -191,6 +191,25 @@ git worktree prune
 
 ---
 
+### 🟢 テストグループ H: 思考の深度（Thinking Depth）設定 手動チェックリスト（`#025`）
+**目的**: 思考の深度プリセット（`auto` / `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`）が、CLI・プロファイル・スラッシュコマンド・コマンドパレット・`ModelSelectModal` の各導線から正しく設定でき、プロバイダ別制約・非フォールバック原則・非対応モデル時の `auto` リセットが仕様どおりに動作するか確認する。
+
+| No. | テスト項目 | 操作手順 | 期待される結果 |
+| :--- | :--- | :--- | :--- |
+| H-1 | **`--thinking` 正常値での起動** | `python -m gemio --thinking high`（Gemini）および `python -m gemio --provider openai -m <モデル名> --thinking none` で起動する。 | いずれも起動に成功し、`WelcomeBanner` に `Thinking: high` / `Thinking: none` 行が表示され、`StatusHeader` のモデルバッジが `モデル名 (high)` / `モデル名 (none)` 形式で併記されること。 |
+| H-2 | **`--thinking` 不正値・プロバイダ非対応値のエラー終了** | ① `python -m gemio --thinking ultra`（プリセット外）<br>② `python -m gemio --thinking 4096`（数値バジェット）<br>③ `python -m gemio --thinking none`（Gemini）<br>④ `python -m gemio --thinking max`（Gemini） | いずれも起動エラーとなり終了コード `1` で終了すること。③④ では「Gemini プロバイダでは `none` / `max` は指定できません」旨と指定可能値一覧（`auto`, `minimal`, `low`, `medium`, `high`, `xhigh`）が案内されること。 |
+| H-3 | **`profiles.toml` の `thinking` キーと CLI 上書き** | `~/.gemio/profiles.toml` のプロファイルに `thinking = "medium"` を追記し、① `python -m gemio -p <name>`、② `python -m gemio -p <name> --thinking low`、③ `python -m gemio --list-profiles` を実行する。 | ① `Thinking: medium` が表示されること。<br>② CLI 明示が優先され `Thinking: low` になること。<br>③ 一覧の詳細行に `thinking=medium` が表示されること。Gemini プロファイルに `thinking = "none"` を書いた場合は設定読込エラーで終了コード `1` になること。 |
+| H-4 | **`/thinking [level]` / `/think` と引数なし起動時の初期フォーカス** | ① `/thinking high` を送信する。<br>② `/think auto` を送信する。<br>③ `/thinking`（引数なし）を送信する。<br>④ `/thinking ultra` を送信する。 | ① 深度が `high` になり成功通知が出て `StatusHeader` / `WelcomeBanner` が更新されること。<br>② `auto` に戻り、`StatusHeader` の併記と `WelcomeBanner` の `Thinking` 行が消えること。<br>③ `ModelSelectModal` が開き、**思考深度セレクタに初期フォーカス**が当たっていること。<br>④ 不正値としてエラー通知され、設定が変わらないこと。 |
+| H-5 | **`Ctrl+P` コマンドパレット項目** | `Ctrl+P` を押し、`Thinking` で検索する。 | `Thinking: 思考の深度を設定 (/thinking)` と、現在プロバイダで選択可能な `Thinking Level: <level>` の各項目が表示され、実行すると深度セレクタ付きモーダル表示または即時切替が行われること。 |
+| H-6 | **`ModelSelectModal` のプロバイダ別プリセット表示・注記** | ① Gemini で `/model`（または `F2`）を開く。<br>② OpenAI 互換で `/model` を開く。 | ① 思考深度ボタンが **6 種**（`auto`, `minimal`, `low`, `medium`, `high`, `xhigh`）のみ表示され、`none` / `max` は表示されないこと。<br>② **8 種すべて**表示されること。いずれも選択 UI 直下に「※ 非対応の値を指定するとAPIエラーとなり処理が中断されます」の注記が常時表示されること。 |
+| H-7 | **深度のみ変更の適用とモデル同時変更** | ① `ModelSelectModal` でモデルを変更せず深度だけ変更して `[設定を適用]` を押す。<br>② モデル一覧から別モデルを選択（Enter / 数字キー）する。 | ① モデルは変わらず深度のみが適用され、`StatusHeader` / `WelcomeBanner` が更新されること。<br>② 「選択したモデル＋現在選択中の深度」で確定されること。 |
+| H-8 | **非対応モデル切替時の `auto` リセット** | Gemini で `--thinking high` を設定した状態から、Thinking 非対応モデル（`[Think]` 表示のないモデル）へ `/model` または `ModelSelectModal` で切り替える。 | 思考深度が自動的に `auto` へリセットされ、「Thinking 非対応モデル '<model>' へ切り替えたため思考深度を 'auto' にリセットしました。」旨の警告が表示されること。`StatusHeader` の併記と `WelcomeBanner` の `Thinking` 行が消えること。 |
+| H-9 | **起動時・対話中の非対応モデル挙動** | ① Thinking 非対応モデルを `-m` で指定し `--thinking high` を付けて起動する。<br>② Thinking 非対応モデル使用中に `/thinking high` を送信する。 | ① 起動は成功し、`auto` へリセットされた旨の警告が起動直後に表示されること（起動エラーにならない）。<br>② 設定値は `auto` のまま維持され、「現在のモデル '<model>' は Thinking 非対応のため思考深度を設定できません（auto を維持します）。」旨の警告が表示されること。 |
+| H-10 | **`/clear` 後の維持と `/compact` の固定** | `--thinking high` で起動し、数ターン対話後に `/clear` を実行、続けて `/compact` を実行する。 | `/clear` 後も思考深度 `high` が維持され `StatusHeader` / `WelcomeBanner` の表示が変わらないこと。`/compact` の要約リクエストには深度設定が引き継がれず（`include_thoughts=False` / `thinking_level="auto"` 固定）、要約カードが正常に挿入されること。 |
+| H-11 | **（任意・実 API 環境）非対応深度指定時のエラー中断** | 実 API 環境で、モデルが未サポートの深度（例: 一部モデルでの `xhigh` / `minimal`）を `/thinking` で明示指定して送信する。 | 別レベルへの自動解決や設定の自動解除が行われず、API エラーとして処理が中断されること。中断メッセージに「直前までに実行されたツール結果は保持されています」旨が表示され、以降のターンで同じ深度を再指定しても自動フォールバックしないこと。 |
+
+---
+
 ## 4. テスト実施後の確認事項
 - 手動テスト完了後は、テスト用に作成された不要なファイル・ディレクトリや稼働中の検証用Dockerコンテナ（メインリポジトリ: `docker compose down` / ワークツリー: `docker compose -f compose.yaml -f compose.worktree.yaml down`）が残っていないか確認し、クリーンアップを行ってください。
 
@@ -217,3 +236,4 @@ git worktree prune
 | 2026-12-09 | AI Agent | 運用中 | `#023`（OpenAI 互換クライアント MVP / `v0.5.0`）に伴い、テストグループ F（公式 OpenAI / ローカル互換サーバー手動疎通チェックリスト）を追加。 |
 | 2026-12-11 | AI Agent | 運用中 | `#024`（`--key-name` ＆ 接続先プロファイル設定）に伴い、テストグループ G（`--key-name` 正常起動・`KeyEnv` 表示・未設定時 Fail-Fast・非エコーバック、`profiles.toml` 作成と非 TTY `--list-profiles`、`-p` 起動と CLI 一時上書き、`default_profile` 適用/非適用、平文 `api_key` 拒否、`base_url` の `userinfo`/クエリ拒否、非ループバック平文 HTTP 警告）を追加。 |
 | 2026-12-12 | AI Agent | 運用中 | ワークツリー手順（2章 Step 3）・テストグループ E（E-1）・テスト後確認事項に、`compose.worktree.yaml` を併用した開発者モード（`--dev`）コンテナ起動・停止手順を追記。 |
+| 2026-12-14 | AI Agent | 運用中 | `#025`（思考の深度設定機能）に伴い、テストグループ H（`--thinking` 正常値・不正値/プロバイダ非対応値のエラー終了、`profiles.toml` の `thinking` キーと CLI 上書き・`--list-profiles` 表示、`/thinking` / `/think` と引数なし時の初期フォーカス、`StatusHeader` / `WelcomeBanner` 表示、`Ctrl+P` コマンドパレット、`ModelSelectModal` のプロバイダ別プリセット表示・注記・深度のみ適用・非対応モデル切替時 `auto` リセット、非対応モデル使用時の挙動、`/clear` 後の維持と `/compact` 固定、実 API 環境でのエラー中断確認）を追加。 |

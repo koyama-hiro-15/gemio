@@ -10,9 +10,16 @@
 
 ## [Unreleased]
 
-OpenAI 互換サーバーや複数アカウント環境の切り替えを安全かつ簡単にするため、**プレフィックス固定キー識別子（`--key-name`）** と **接続先プロファイル設定（`~/.gemio/profiles.toml`）** を導入しました（`#024`）。
+OpenAI 互換サーバーや複数アカウント環境の切り替えを安全かつ簡単にするため、**プレフィックス固定キー識別子（`--key-name`）** と **接続先プロファイル設定（`~/.gemio/profiles.toml`）** を導入しました（`#024`）。あわせて、Gemini / OpenAI 互換の双方で AI の推論深度を制御できる **思考の深度（Thinking Depth）設定機能** を追加しました（`#025`）。
 
 ### Added（追加）
+- **思考の深度（Thinking Depth）設定機能 (`#025`)**:
+  - 共通プリセット **8 種**（`auto`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`）を追加しました。数値トークンバジェット（`thinking_budget` の数値直接指定）は非対応です。
+  - プロバイダ別に対応値が異なります。**Gemini** は `ThinkingConfig.thinking_level` へ変換し `none` / `max` は指定不可（`auto`, `minimal`, `low`, `medium`, `high`, `xhigh` の 6 種）、**OpenAI 互換** は `reasoning_effort` へ変換し全 8 種が指定可能です（`auto` 時はキー自体を送信しません）。
+  - **明示指定時の非フォールバック**: `auto` 以外を明示指定して API エラー（400 系の Thinking 非対応等）が返った場合は、別レベルへの自動解決や `thinking_config` の自動解除を行わず**即座にエラーとして処理を中断**します（実行済みツール結果は保持）。
+  - **安全な `auto` リセット**: Gemini で Thinking 非対応モデルへ切り替えた場合（`/model`・`ModelSelectModal`）および起動時に非対応モデルが選択されていた場合は、起動エラーにせず思考深度を `auto` へリセットして警告通知します。対話中に非対応モデルで `auto` 以外を指定した場合は `auto` を維持して警告します。
+  - **要約圧縮時の固定**: `/compact`（`ContextCompactor`）は `include_thoughts=False` / `thinking_level="auto"` 固定とし、セッションの深度設定を引き継ぎません。`/clear` 後は思考深度の設定値を維持します。
+  - **設定導線**: CLI `--thinking <LEVEL>`、`~/.gemio/profiles.toml` の `thinking` キー（優先順位: CLI `--thinking` > プロファイル `thinking` > 既定値 `auto`、`--list-profiles` に `thinking=<level>` 表示）、スラッシュコマンド `/thinking [深度]`（`/think`）、コマンドパレット（`Ctrl+P`）の `Thinking: 思考の深度を設定 (/thinking)` と `Thinking Level: <level>`、`ModelSelectModal` 統合 UI（注記常時表示・モデル非変更での深度のみ適用可・Gemini 6 種 / OpenAI 8 種表示）、`StatusHeader` の `#hdr-model` 併記（`auto` 以外で `model (level)`・`max-width: 28` 制御）および `WelcomeBanner` の `Thinking:` 行。
 - **プレフィックス固定キー識別子 (`--key-name` / `key_name`) (`#024`)**:
   - CLI オプション `--key-name <NAME>` を追加しました。環境変数 **`GEMIO_API_KEY_<大文字NAME>`** を参照し、Gemini / OpenAI 互換の全プロバイダで共通利用できます（例: `--key-name openrouter` ➔ `GEMIO_API_KEY_OPENROUTER`）。
   - 許容形式は先頭英数字・英数字と `_` のみ・最大 32 文字（`^[A-Za-z0-9][A-Za-z0-9_]{0,31}$`）に限定し、`GEMIO_API_KEY_` プレフィックスの重複指定や生キー誤入力は分かりやすくエラー案内します（エラーメッセージに入力生値は含めません）。

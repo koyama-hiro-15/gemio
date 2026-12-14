@@ -2,8 +2,8 @@
 
 **作成日:** 2026年12月14日  
 **最終更新日:** 2026年12月14日  
-**ステータス:** 設計完了（実装準備中）  
-**対象システム:** `src/gemio/core/{models,llm_types,llm_client,client,openai_client,agent,context/compactor,__init__}.py`, `src/gemio/__init__.py`, `src/gemio/app/{profiles,config,commands,state,controller,__init__}.py`, `src/gemio/cli/main.py`, `src/gemio/tui/{app,commands_palette,widgets/header,widgets/welcome,screens/model,screens/help,styles/app.tcss}.py`, `tests/`  
+**ステータス:** 実装完了（現行）  
+**対象システム:** `src/gemio/core/{models,llm_types,llm_client,client,openai_client,agent,context/compactor,__init__}.py`, `src/gemio/__init__.py`, `src/gemio/app/{profiles,config,commands,state,controller,__init__}.py`, `src/gemio/cli/main.py`, `src/gemio/tui/{app,commands_palette,widgets/header,widgets/welcome,screens/model,screens/help}.py`, `src/gemio/tui/styles/app.tcss`, `tests/`  
 
 ### 【要約】
 Gemini（`ThinkingConfig.thinking_level`）および OpenAI 互換（`reasoning_effort`）の双方において、AI の推論深度をプリセット（`auto` / `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`、数値指定は非対応）で設定できる機能を追加します。起動引数（`--thinking`）、`~/.gemio/profiles.toml`（`thinking` キー）、対話コマンド（`/thinking` / `/think`）、コマンドパレット（`Ctrl+P`）、および `ModelSelectModal` 内の統合 UI を通じて設定可能とし、明示指定時の API エラー非フォールバック（即時中断）と Gemini 非対応モデル時の安全な `auto` リセットを両立します。
@@ -129,14 +129,14 @@ OpenAI 互換クライアントは事前モデルメタデータ取得を行わ�
 
 #### 3. `src/gemio/core/client.py`（`GenAIClient`）
 * `_to_genai_config(self, config: GenerationConfig | None, *, model: str) -> dict[str, Any] | None`:
-  * `raw_level = (config.thinking_level or "auto").strip().lower()` を参照する。
-  * `if raw_level in ("none", "max"):` は念のため `ValueError` 送出（防御的境界チェック）。
+  * `raw_level = normalize_thinking_level(getattr(config, "thinking_level", DEFAULT_THINKING_LEVEL), provider="gemini")` で参照する（実装では単純な `strip().lower()` ではなく、中立ヘルパーによる防御的境界チェックを採用）。
+  * 上記ヘルパーが文字列以外・空文字・プリセット外（数値文字列含む）・Gemini 非対応値（`none` / `max`）を `ValueError` として拒否する（防御的境界チェック）。
   * `thinking_kwargs: dict[str, Any] = {}` を構築：
     * `config.include_thoughts` かつ `model not in self._thinking_disabled_models` のとき `thinking_kwargs["include_thoughts"] = True`
     * `raw_level != "auto"` のとき `thinking_kwargs["thinking_level"] = raw_level`
     * `thinking_kwargs` が空でなければ `sdk_cfg["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)` を設定する。
 * `generate(...)` のエラーハンドリング分岐:
-  * `has_explicit_thinking_level = config is not None and (config.thinking_level or "auto").strip().lower() != "auto"`
+  * `has_explicit_thinking_level` は `config is not None` かつ `thinking_level` が文字列以外、または `(thinking_level or "auto").strip().lower() != "auto"` のとき `True`（実装では非文字列も「明示指定」として安全側に倒しフォールバックを禁止）。
   * 400 フォールバック判定条件を以下に厳格化：
     ```python
     if (
@@ -151,13 +151,14 @@ OpenAI 互換クライアントは事前モデルメタデータ取得を行わ�
 
 #### 4. `src/gemio/core/openai_client.py`（`OpenAICompatClient`）
 * `_to_openai_kwargs(cls, messages, config, *, model)`:
-  * `raw_level = (config.thinking_level or "auto").strip().lower()`
-  * `if raw_level != "auto": kwargs["reasoning_effort"] = raw_level`
+  * `raw_level = normalize_thinking_level(getattr(config, "thinking_level", DEFAULT_THINKING_LEVEL), provider="openai")` で検証・正規化する（実装では中立ヘルパーを採用し、全 8 種を受理）。
+  * `if raw_level != "auto": kwargs["reasoning_effort"] = raw_level`（`auto` 時はキー自体を送信しない）
 * `supports_thinking()` は引き続き `False`（MVP 仕様通り事前モデル判定を行わない）。
 * `generate()` はリトライ対象外の 400 系エラー（`openai.BadRequestError` 等）発生時、既存通りリトライせず即座に例外を送出し、`ChatAgent` 側で中断される。
 
 #### 5. `src/gemio/core/agent.py`（`ChatAgent`）
 * `ChatAgent.__init__` に `thinking_level: str = DEFAULT_THINKING_LEVEL` 引数を追加（および `self.thinking_level` 属性・`set_thinking_level(level: str)` メソッドを用意）。
+  * 実装では前後空白除去・小文字化・未指定時 `auto` フォールバックのみを行う静的ヘルパー `_normalize_thinking_level()` を併設し、プリセット検証は設定層（`normalize_thinking_level()`）と境界クライアントに委ねる。
 * `_build_generation_config(self) -> GenerationConfig`:
   ```python
   return GenerationConfig(
@@ -223,7 +224,7 @@ OpenAI 互換クライアントは事前モデルメタデータ取得を行わ�
   * **モデル切替 API (`set_model`) の拡張**:
     * `set_model(self, model_name_or_alias: str) -> str` の既存シグネチャ・戻り値を壊さず互換維持しつつ、内部（または新しい詳細版メソッド `switch_model(model_name_or_alias: str) -> tuple[str, bool]` 等）で以下を処理する：
       * モデル切替後、`self.config.provider == "gemini"` かつ `self.thinking_level != "auto"` かつ `not self.ai_client.supports_thinking(self.current_model)` の場合、自動で `self.thinking_level = "auto"` と `self.chat_agent.set_thinking_level("auto")` へリセットする（ケース C）。
-      * 呼び出し元（`GemioApp`）がリセット発生を検知してユーザーへ警告通知できるよう、リセット有無を返す新メソッド（例: `set_model_and_sync_thinking(...) -> tuple[str, bool]`）を用意するか、`set_model` 内で状態更新しつつヘルパーで判定する。
+      * 呼び出し元（`GemioApp`）がリセット発生を検知してユーザーへ警告通知できるよう、リセット有無を返す新メソッド **`set_model_and_sync_thinking(model_name_or_alias) -> tuple[str, bool]`** を実装し、既存 `set_model()` はその後方互換ラッパー（`new_model, _ = self.set_model_and_sync_thinking(...)`）として維持する。
   * `get_snapshot()` に `thinking_level=self.thinking_level` を含める。
 
 ---
@@ -255,11 +256,12 @@ OpenAI 互換クライアントは事前モデルメタデータ取得を行わ�
       model_label = f"{snap.current_model} ({snap.thinking_level})"
   model_w.update(model_label)
   ```
+* `styles/app.tcss` の `#hdr-model` に **`max-width: 28`**（`text-wrap: nowrap` / `text-overflow: ellipsis` / `overflow: hidden`）を設定し、`model (level)` 併記で横幅が伸びても `#hdr-tokens` を押し出さないようにする（最小 `80×24` レイアウト維持）。
 * `WelcomeBanner.update_snapshot(self, snap: SessionSnapshot)`:
   * `Model` 行に `snap.thinking_level != "auto"` のとき `  [thinking: {snap.thinking_level}]` 等を併記（または `Thinking: {snap.thinking_level}` 行を表示）。
 
 #### 2. `src/gemio/tui/screens/model.py` (`ModelSelectModal`)
-* 従来の戻り値型 `ModalScreen[str | None]` を拡張し、データクラスまたはタプル（例: `ModelSelectResult(model_id: str | None, thinking_level: str | None)`）を返すようにする（`model_id` が現在と同じでも `thinking_level` だけ変えて確定可能にするため）。
+* 従来の戻り値型 `ModalScreen[str | None]` を拡張し、不変データクラス **`ModelSelectResult(model_id: str | None = None, thinking_level: str | None = None)`** を返すようにする（`model_id` が現在と同じでも `thinking_level` だけ変えて確定可能にするため）。`ModelSelectResult` は `src/gemio/tui/__init__.py` から公開する。
 * **追加コンストラクタ引数**:
   * `current_thinking: str = "auto"`
   * `initial_focus: Literal["model", "thinking"] = "model"`
@@ -313,10 +315,10 @@ OpenAI 互換クライアントは事前モデルメタデータ取得を行わ�
 
 ## 5. 段階的実装プラン
 
-1. **Stage 1（Core 層）**: `models.py`, `llm_types.py`, `client.py`, `openai_client.py`, `agent.py`, `context/compactor.py`, `__init__.py` ＋ Core 単体テスト
-2. **Stage 2（App / CLI 層）**: `profiles.py`, `config.py`, `commands.py`, `state.py`, `controller.py`, `cli/main.py` ＋ App/CLI 単体テスト
-3. **Stage 3（TUI 層）**: `widgets/{header,welcome}.py`, `screens/{model,help}.py`, `commands_palette.py`, `app.py`, `styles/app.tcss` ＋ TUI ヘッドレステスト
-4. **Stage 4（全体検証 & ドキュメント同期）**: 全テスト（`pytest`）実行、`docs/design/025_...` ステータス更新、`manuals/{01,07,08,09}`・`README.md`・`CHANGELOG.md`・`docs/PROJECT_SUMMARY.md` 同期
+1. **Stage 1（Core 層）**: `models.py`, `llm_types.py`, `client.py`, `openai_client.py`, `agent.py`, `context/compactor.py`, `__init__.py` ＋ Core 単体テスト — ✅ **完了**
+2. **Stage 2（App / CLI 層）**: `profiles.py`, `config.py`, `commands.py`, `state.py`, `controller.py`, `cli/main.py` ＋ App/CLI 単体テスト — ✅ **完了**
+3. **Stage 3（TUI 層）**: `widgets/{header,welcome}.py`, `screens/{model,help}.py`, `commands_palette.py`, `app.py`, `styles/app.tcss` ＋ TUI ヘッドレステスト — ✅ **完了**
+4. **Stage 4（全体検証 & ドキュメント同期）**: 全テスト（`pytest`）実行、`docs/design/025_...` ステータス更新、`manuals/{01,07,08,09}`・`README.md`・`CHANGELOG.md`・`docs/PROJECT_SUMMARY.md` 同期 — ✅ **完了**（全 312 テスト PASS・失敗 0・警告 0）
 
 ---
 
@@ -325,3 +327,4 @@ OpenAI 互換クライアントは事前モデルメタデータ取得を行わ�
 | 日付 | 更新者 | ステータス | 変更内容の要約 |
 | :--- | :--- | :--- | :--- |
 | 2026-12-14 | AI Agent | 設計完了（実装準備中） | 初版作成。思考の深度（Thinking Depth）設定機能の全レイヤー設計・プロバイダ別仕様・UI統合・テスト計画を策定。 |
+| 2026-12-14 | AI Agent | 実装完了（現行） | Stage 1〜4 完了。実装結果（`ModelSelectResult`、`set_model_and_sync_thinking()`、`#hdr-model` の `max-width: 28` 制御、`_to_genai_config()` の `normalize_thinking_level()` による防御的境界チェック、`ChatAgent._normalize_thinking_level()`）に合わせて本文を整合し、ステータスを `実装完了（現行）` へ更新。全 312 テスト PASS（失敗 0・警告 0）を確認し、`docs/README.md`・`docs/PROJECT_SUMMARY.md`・`README.md`・`CHANGELOG.md`・`manuals/{01,07,08,09}` を同期。 |
