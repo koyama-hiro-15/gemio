@@ -125,7 +125,10 @@ class StatusHeader(Widget):
             "badge-approval-trust",
         )
 
-        model_w.update(snap.current_model)
+        model_label = snap.current_model
+        if snap.thinking_level and snap.thinking_level != "auto":
+            model_label = f"{snap.current_model} ({snap.thinking_level})"
+        model_w.update(model_label)
 
         ctx_str = format_compact_tokens(snap.context_tokens)
         tok_text = f"Ctx:{ctx_str} M:{snap.materials_count}"

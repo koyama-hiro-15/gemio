@@ -9,7 +9,7 @@ from gemio.tui.screens.help import HelpModal
 from gemio.tui.screens.iteration import IterationLimitModal
 from gemio.tui.screens.link_action import FilePreviewModal, LinkActionModal
 from gemio.tui.screens.materials import MaterialsModal
-from gemio.tui.screens.model import ModelSelectModal
+from gemio.tui.screens.model import ModelSelectModal, ModelSelectResult
 from gemio.tui.screens.project_tools_trust import ProjectToolsTrustModal
 from gemio.tui.screens.sandbox import SandboxStatusModal
 from gemio.tui.screens.secret_input import SecretInputModal
@@ -26,6 +26,7 @@ __all__ = [
     "LinkActionModal",
     "MaterialsModal",
     "ModelSelectModal",
+    "ModelSelectResult",
     "ProjectToolsTrustModal",
     "SandboxStatusModal",
     "SecretInputModal",

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Callable
 
 from textual.command import DiscoveryHit, Hit, Hits, Provider
 
-
+from gemio.core.models import get_supported_thinking_levels
 
 if TYPE_CHECKING:
     from gemio.tui.app import GemioApp
@@ -31,6 +31,11 @@ class GemioCommandProvider(Provider):
                 "Model: AIモデルを選択して切り替え (/model)",
                 "プリセット一覧またはカスタム指定でAIモデルを変更します",
                 app.action_select_model,
+            ),
+            (
+                "Thinking: 思考の深度を設定 (/thinking)",
+                "AIの推論深度（Thinking Depth）プリセットを選択・変更します",
+                lambda: app.action_select_model(initial_focus="thinking"),
             ),
             (
                 "Sandbox: サンドボックス・マウント保護診断 (/sandbox)",
@@ -122,6 +127,15 @@ class GemioCommandProvider(Provider):
                     f"Model Switch: {info.model_id}",
                     f"AIモデルを {info.model_id} ({tag_prefix}{info.summary_label()}) に即時変更します",
                     partial(app._switch_model_directly, info.model_id),
+                )
+            )
+
+        for level in get_supported_thinking_levels(app.controller.config.provider):
+            items.append(
+                (
+                    f"Thinking Level: {level}",
+                    f"思考の深度を {level} に即時変更します",
+                    partial(app._apply_thinking_level, level),
                 )
             )
 

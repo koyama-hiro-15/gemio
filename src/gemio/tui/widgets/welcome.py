@@ -59,6 +59,10 @@ class WelcomeBanner(Static):
                 body.append("  BaseURL : ", style="bold cyan")
                 body.append(f"{snap.base_url}\n")
 
+        if snap.thinking_level and snap.thinking_level != "auto":
+            body.append("  Thinking: ", style="bold cyan")
+            body.append(f"{snap.thinking_level}\n")
+
         if snap.api_key_env:
             body.append("  KeyEnv  : ", style="bold cyan")
             body.append(f"{snap.api_key_env}\n")

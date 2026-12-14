@@ -77,6 +77,14 @@ StatusHeader Horizontal {
     color: $accent;
 }
 
+/* 思考深度併記（model (level)）で横幅が伸びても #hdr-tokens を押し出さないよう上限を設ける */
+#hdr-model {
+    max-width: 28;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+
 .badge-ctx-normal {
     color: $success;
 }
@@ -611,6 +619,37 @@ AskUserModal .modal-option-list {
     width: 100%;
     height: 1fr;
     margin-bottom: 1;
+}
+
+/* ModelSelectModal 内の思考深度（Thinking Depth）選択セクション */
+.thinking-section-label {
+    width: 100%;
+    height: 1;
+    color: $accent;
+    text-style: bold;
+    margin-top: 1;
+}
+
+#thinking-preset-row {
+    width: 100%;
+    height: 1;
+    align: left middle;
+}
+
+#thinking-preset-row Button {
+    min-width: 0;
+    height: 1;
+    margin: 0;
+    padding: 0 1;
+}
+
+.thinking-modal-note {
+    width: 100%;
+    height: 1;
+    color: $text-muted;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
 }
 
 .modal-data-table {

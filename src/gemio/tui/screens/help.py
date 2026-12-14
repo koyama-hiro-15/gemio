@@ -34,6 +34,7 @@ _COMMANDS_MD = """\
 
 * **`/help`** (`/h`, `help`, `/info`) — このヘルプ画面を表示します。
 * **`/model [名前]`** — AIモデルを選択画面または直接指定（例: `/model neon`, `/model carbon`, `/model hydrogen`, `/model 3.8`）で切り替えます。
+* **`/thinking [深度]`** (`/think`) — 思考の深度（Thinking Depth）を設定します。引数なしで設定モーダルを思考深度セレクタにフォーカスした状態で開きます。指定可能: `auto`, `minimal`, `low`, `medium`, `high`, `xhigh`（OpenAI 互換では `none` / `max` も指定可）。
 * **`/edit [on|off]`** — エディットモード（作成・編集は自動承認、削除とコマンド実行は都度確認）を切り替えます。
 * **`/trust [on|off]`** (`/auto`) — トラストモード（事前同意の上で変更操作を自動承認）を切り替えます。
 * **`/sandbox`** (`/status`, `/container`) — サンドボックス環境設定およびマウント保護状態（`ls -la` 相当）を診断します。

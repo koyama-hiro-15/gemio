@@ -908,3 +908,290 @@ async def test_welcome_banner_shows_profile_base_url_and_key_env_without_secret_
         assert "Profile" not in plain_text
         assert "KeyEnv" not in plain_text
         assert "  Model   : gemini-4-neon\n" in plain_text
+
+
+# =========================================================================
+# 思考の深度（Thinking Depth）設定機能 - ModelSelectModal / コマンドパレット
+# =========================================================================
+
+_THINKING_NOTE = "※ 非対応の値を指定するとAPIエラーとなり処理が中断されます"
+
+
+def _notify_records(spy) -> list[tuple[str, str]]:
+    """`app.notify` スパイから `(メッセージ, severity)` の一覧を取り出します。"""
+    records: list[tuple[str, str]] = []
+    for call in spy.call_args_list:
+        if not call.args:
+            continue
+        records.append(
+            (str(call.args[0]), str(call.kwargs.get("severity", "information")))
+        )
+    return records
+
+
+async def test_model_select_modal_gemini_thinking_presets_note_and_apply_only_thinking(
+    tmp_path,
+):
+    """
+    1. Gemini プロバイダでは none / max を除く 6 種の思考深度ボタンのみ表示されること
+    2. 注記テキストが常時表示されていること
+    3. 思考深度ボタン押下では即座に閉じず、選択状態とハイライトのみ更新されること
+    4. モデルを変更せず思考深度だけ変更して [設定を適用] で確定でき、
+       controller.thinking_level と StatusHeader が更新されること
+    """
+    from textual.widgets import Button, Static
+
+    cfg = AppConfig(project_path=tmp_path)
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(thinking_models=["gemini-4-neon"]),
+    )
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        app.composer.editor.insert("/thinking")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert isinstance(app.screen, ModelSelectModal)
+        modal = app.screen
+
+        preset_ids = [b.id for b in modal.query("#thinking-preset-row Button")]
+        assert preset_ids == [
+            "btn-think-auto",
+            "btn-think-minimal",
+            "btn-think-low",
+            "btn-think-medium",
+            "btn-think-high",
+            "btn-think-xhigh",
+        ]
+        assert len(modal.query("#btn-think-none")) == 0
+        assert len(modal.query("#btn-think-max")) == 0
+
+        note = modal.query_one("#thinking-modal-note", Static)
+        assert str(note.render()) == _THINKING_NOTE
+        assert note.region.height == 1
+
+        # 思考深度ボタン押下では即座に閉じないこと
+        await pilot.click("#btn-think-high")
+        await pilot.pause()
+        assert isinstance(app.screen, ModelSelectModal)
+        assert modal._selected_thinking == "high"
+        assert modal.query_one("#btn-think-high", Button).variant == "primary"
+        assert modal.query_one("#btn-think-auto", Button).variant == "default"
+
+        # 左右矢印キーでボタン間のフォーカスを移動できること
+        modal.query_one("#btn-think-high", Button).focus()
+        await pilot.pause()
+        await pilot.press("right")
+        await pilot.pause()
+        assert modal.focused is modal.query_one("#btn-think-xhigh", Button)
+        await pilot.press("left")
+        await pilot.pause()
+        assert modal.focused is modal.query_one("#btn-think-high", Button)
+
+        # モデルを変更せず深度だけ変更して確定
+        await pilot.click("#btn-apply-custom")
+        await pilot.pause()
+        assert not isinstance(app.screen, ModelSelectModal)
+        assert ctrl.current_model == "gemini-4-neon"
+        assert ctrl.thinking_level == "high"
+        assert ctrl.chat_agent.thinking_level == "high"
+        assert str(app.status_header.query_one("#hdr-model", Static).render()) == (
+            "gemini-4-neon (high)"
+        )
+
+
+async def test_model_select_modal_openai_shows_all_eight_thinking_presets(tmp_path):
+    """
+    OpenAI 互換プロバイダでは none / max を含む全 8 種の思考深度ボタンが
+    80x24 のダイアログ内に収まって表示され、none を選択して確定できること
+    """
+    from textual.widgets import Button
+
+    cfg = AppConfig(
+        project_path=tmp_path,
+        provider="openai",
+        base_url="http://localhost:11434/v1",
+        initial_model="default",
+    )
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(provider="openai"),
+    )
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("f2")
+        await pilot.pause()
+        assert isinstance(app.screen, ModelSelectModal)
+        modal = app.screen
+
+        preset_ids = [b.id for b in modal.query("#thinking-preset-row Button")]
+        assert preset_ids == [
+            "btn-think-auto",
+            "btn-think-none",
+            "btn-think-minimal",
+            "btn-think-low",
+            "btn-think-medium",
+            "btn-think-high",
+            "btn-think-xhigh",
+            "btn-think-max",
+        ]
+
+        row = modal.query_one("#thinking-preset-row")
+        dlg = modal.query_one("#model-select-dialog")
+        for btn in row.query(Button):
+            assert row.region.contains_region(btn.region), (
+                f"{btn.id} が思考深度選択行からはみ出しています"
+            )
+            assert dlg.region.contains_region(btn.region)
+
+        await pilot.click("#btn-think-none")
+        await pilot.pause()
+        assert modal._selected_thinking == "none"
+        await pilot.click("#btn-apply-custom")
+        await pilot.pause()
+        assert ctrl.thinking_level == "none"
+        assert ctrl.chat_agent.thinking_level == "none"
+
+
+async def test_model_select_modal_applies_model_and_thinking_together(tmp_path):
+    """
+    モデル一覧の選択（数字キー）と思考深度の同時変更が 1 回の確定で反映されること
+    """
+    from textual.widgets import Static
+
+    cfg = AppConfig(project_path=tmp_path)
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(
+            thinking_models=["gemini-4-neon", "gemini-4-carbon"]
+        ),
+    )
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(100, 40)) as pilot:
+        await pilot.press("f2")
+        await pilot.pause()
+        assert isinstance(app.screen, ModelSelectModal)
+        modal = app.screen
+
+        await pilot.click("#btn-think-medium")
+        await pilot.pause()
+        assert modal._selected_thinking == "medium"
+
+        # 数字キー '2' で gemini-4-carbon を選択（深度も同時に確定）
+        await pilot.press("2")
+        await pilot.pause()
+
+        assert not isinstance(app.screen, ModelSelectModal)
+        assert ctrl.current_model == "gemini-4-carbon"
+        assert ctrl.thinking_level == "medium"
+        assert str(app.status_header.query_one("#hdr-model", Static).render()) == (
+            "gemini-4-carbon (medium)"
+        )
+
+
+async def test_model_select_modal_resets_thinking_on_unsupported_model_switch(tmp_path):
+    """
+    Gemini で high 設定中に Thinking 非対応モデルへ切り替えると
+    思考深度が auto にリセットされ、警告通知が表示されること
+    """
+    from textual.widgets import Static
+
+    cfg = AppConfig(project_path=tmp_path, thinking_level="high")
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(thinking_models=["gemini-4-neon"]),
+    )
+    assert ctrl.thinking_level == "high"
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(100, 40)) as pilot:
+        with patch.object(app, "notify", wraps=app.notify) as spy:
+            await pilot.press("f2")
+            await pilot.pause()
+            assert isinstance(app.screen, ModelSelectModal)
+            # 5 番目 = gemini-3.8-flash (Thinking 非対応)
+            await pilot.press("5")
+            await pilot.pause()
+
+        assert ctrl.current_model == "gemini-3.8-flash"
+        assert ctrl.thinking_level == "auto"
+        assert ctrl.chat_agent.thinking_level == "auto"
+        records = _notify_records(spy)
+        assert any(
+            sev == "warning" and "リセットしました" in msg for msg, sev in records
+        )
+        assert str(app.status_header.query_one("#hdr-model", Static).render()) == (
+            "gemini-3.8-flash"
+        )
+
+
+async def test_command_palette_registers_and_runs_thinking_entries(tmp_path):
+    """
+    Ctrl+P コマンドパレットのプロバイダに
+    `Thinking: 思考の深度を設定 (/thinking)` とプロバイダ別の `Thinking Level: <level>` が
+    登録され、実行できること
+    """
+    from textual.widgets import Button
+
+    from gemio.tui.commands_palette import GemioCommandProvider
+
+    cfg = AppConfig(project_path=tmp_path)
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(thinking_models=["gemini-4-neon"]),
+    )
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        provider = GemioCommandProvider(app.screen)
+        commands = provider._collect_commands()
+        titles = [title for title, _, _ in commands]
+
+        assert "Thinking: 思考の深度を設定 (/thinking)" in titles
+        for level in ("auto", "minimal", "low", "medium", "high", "xhigh"):
+            assert f"Thinking Level: {level}" in titles
+        assert "Thinking Level: none" not in titles
+        assert "Thinking Level: max" not in titles
+
+        # 即時切替項目の実行
+        level_cb = next(
+            cb for title, _, cb in commands if title == "Thinking Level: high"
+        )
+        level_cb()
+        await pilot.pause()
+        assert ctrl.thinking_level == "high"
+
+        # 設定モーダルを思考深度フォーカスで開く項目の実行
+        open_cb = next(
+            cb
+            for title, _, cb in commands
+            if title == "Thinking: 思考の深度を設定 (/thinking)"
+        )
+        open_cb()
+        await pilot.pause()
+        assert isinstance(app.screen, ModelSelectModal)
+        focused = app.screen.focused
+        assert isinstance(focused, Button)
+        assert focused.id == "btn-think-high"
+        await pilot.press("escape")
+        await pilot.pause()
+
+    # OpenAI プロバイダでは none / max も登録されること
+    openai_ctrl = GemioController(
+        AppConfig(
+            project_path=tmp_path,
+            provider="openai",
+            base_url="http://localhost:11434/v1",
+            initial_model="default",
+        ),
+        client_factory=FakeLLMClient.make_factory(provider="openai"),
+    )
+    openai_app = GemioApp(openai_ctrl)
+    async with openai_app.run_test(size=(80, 24)) as pilot:
+        provider = GemioCommandProvider(openai_app.screen)
+        titles = [title for title, _, _ in provider._collect_commands()]
+        for level in ("auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"):
+            assert f"Thinking Level: {level}" in titles

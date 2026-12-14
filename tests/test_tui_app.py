@@ -777,3 +777,287 @@ async def test_compact_summary_card_insertion_collapsed_lazy_load_copy_and_no_sc
         children_after_zero = list(app.timeline.children)
         assert isinstance(children_after_zero[-1], SummaryCard)
         assert len(list(app.timeline.query(SummaryCard))) == 2
+
+
+# =========================================================================
+# 思考の深度（Thinking Depth）設定機能 - TUI ヘッドレステスト
+# =========================================================================
+
+
+def _notify_records(spy) -> list[tuple[str, str]]:
+    """`app.notify` スパイから `(メッセージ, severity)` の一覧を取り出します。"""
+    records: list[tuple[str, str]] = []
+    for call in spy.call_args_list:
+        if not call.args:
+            continue
+        records.append(
+            (str(call.args[0]), str(call.kwargs.get("severity", "information")))
+        )
+    return records
+
+
+async def test_status_header_and_welcome_banner_reflect_thinking_level_at_80x24(
+    tmp_path,
+):
+    """
+    1. 80x24 環境で `#hdr-model` が `model (level)` 形式で思考深度を併記し、
+       全バッジがヘッダー領域内に収まること
+    2. WelcomeBanner の Model 行直後に `Thinking: <level>` 行が表示されること
+    3. `auto` へ戻すとヘッダーの併記とバナー行がともに消えること
+    """
+    from gemio.tui.widgets import WelcomeBanner
+
+    cfg = AppConfig(project_path=tmp_path, thinking_level="high")
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(thinking_models=["gemini-4-neon"]),
+    )
+    assert ctrl.thinking_level == "high"
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+
+        hdr = app.status_header
+        model_badge = hdr.query_one("#hdr-model", Static)
+        assert str(model_badge.render()) == "gemini-4-neon (high)"
+        for wid in (
+            "#hdr-project",
+            "#hdr-mode",
+            "#hdr-approval",
+            "#hdr-model",
+            "#hdr-tokens",
+        ):
+            badge = hdr.query_one(wid)
+            assert badge.region.width > 0
+            assert hdr.region.contains_region(badge.region), (
+                f"{wid} がヘッダー外にはみ出しています"
+            )
+
+        welcome_text = str(app.query_one(WelcomeBanner).content)
+        assert "  Model   : gemini-4-neon\n" in welcome_text
+        assert "  Thinking: high\n" in welcome_text
+
+        # auto へ戻すと併記・バナー行がともに消えること
+        app.composer.editor.insert("/thinking auto")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+
+        assert ctrl.thinking_level == "auto"
+        assert str(model_badge.render()) == "gemini-4-neon"
+        welcome_text_auto = str(app.query_one(WelcomeBanner).content)
+        assert "Thinking:" not in welcome_text_auto
+        assert "  Model   : gemini-4-neon\n" in welcome_text_auto
+
+
+async def test_thinking_command_immediate_update_invalid_value_and_unsupported_model(
+    tmp_path,
+):
+    """
+    1. `/thinking <level>` / `/think <level>` で即時更新され、ヘッダー・バナーへ反映されること
+    2. 同一値の再指定では「すでに設定済み」通知になること
+    3. 不正値・Gemini 非対応値（none/max）はエラー通知のみで設定が変わらないこと
+    4. Gemini の Thinking 非対応モデル使用中は `auto` を維持し警告通知が出ること
+    """
+    from gemio.tui.widgets import WelcomeBanner
+
+    cfg = AppConfig(project_path=tmp_path)
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(thinking_models=["gemini-4-neon"]),
+    )
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        with patch.object(app, "notify", wraps=app.notify) as spy:
+            app.composer.editor.insert("/thinking high")
+            await pilot.press("ctrl+j")
+            await pilot.pause()
+        assert ctrl.thinking_level == "high"
+        assert ctrl.chat_agent.thinking_level == "high"
+        assert (
+            "思考の深度を 'high' に設定しました。",
+            "information",
+        ) in _notify_records(spy)
+        assert str(app.status_header.query_one("#hdr-model", Static).render()) == (
+            "gemini-4-neon (high)"
+        )
+        assert "  Thinking: high\n" in str(app.query_one(WelcomeBanner).content)
+
+        # /think エイリアスでも即時更新されること
+        with patch.object(app, "notify", wraps=app.notify) as spy:
+            app.composer.editor.insert("/think low")
+            await pilot.press("ctrl+j")
+            await pilot.pause()
+        assert ctrl.thinking_level == "low"
+        assert (
+            "思考の深度を 'low' に設定しました。",
+            "information",
+        ) in _notify_records(spy)
+
+        # 同一値の再指定は「すでに設定済み」通知
+        with patch.object(app, "notify", wraps=app.notify) as spy:
+            app.composer.editor.insert("/thinking low")
+            await pilot.press("ctrl+j")
+            await pilot.pause()
+        assert ctrl.thinking_level == "low"
+        assert (
+            "思考の深度はすでに 'low' です。",
+            "information",
+        ) in _notify_records(spy)
+
+        # 不正値はエラー通知のみで設定は変わらないこと
+        with patch.object(app, "notify", wraps=app.notify) as spy:
+            app.composer.editor.insert("/thinking turbo")
+            await pilot.press("ctrl+j")
+            await pilot.pause()
+        assert ctrl.thinking_level == "low"
+        records = _notify_records(spy)
+        assert any(sev == "error" for _, sev in records)
+        assert any("思考の深度" in msg for msg, sev in records if sev == "error")
+
+        # Gemini では none / max が拒否されること
+        with patch.object(app, "notify", wraps=app.notify) as spy:
+            app.composer.editor.insert("/thinking none")
+            await pilot.press("ctrl+j")
+            await pilot.pause()
+        assert ctrl.thinking_level == "low"
+        assert any(sev == "error" for _, sev in _notify_records(spy))
+
+    # 4. Thinking 非対応モデル使用中は auto を維持し警告通知が出ること
+    unsupported_ctrl = GemioController(
+        AppConfig(project_path=tmp_path),
+        client_factory=FakeLLMClient.make_factory(thinking_models=[]),
+    )
+    unsupported_app = GemioApp(unsupported_ctrl)
+    async with unsupported_app.run_test(size=(80, 24)) as pilot:
+        with patch.object(
+            unsupported_app, "notify", wraps=unsupported_app.notify
+        ) as spy:
+            unsupported_app.composer.editor.insert("/thinking high")
+            await pilot.press("ctrl+j")
+            await pilot.pause()
+        assert unsupported_ctrl.thinking_level == "auto"
+        assert unsupported_ctrl.chat_agent.thinking_level == "auto"
+        records = _notify_records(spy)
+        assert any(
+            sev == "warning" and "Thinking 非対応" in msg for msg, sev in records
+        )
+        assert str(
+            unsupported_app.status_header.query_one("#hdr-model", Static).render()
+        ) == "gemini-4-neon"
+
+
+async def test_thinking_command_without_args_opens_modal_focused_on_thinking(tmp_path):
+    """
+    `/thinking`（引数なし）および `/think`（引数なし）で ModelSelectModal が
+    思考深度選択 UI へ初期フォーカスされた状態で開くこと
+    """
+    from textual.widgets import Button
+
+    from gemio.tui import ModelSelectModal
+
+    cfg = AppConfig(project_path=tmp_path, thinking_level="medium")
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(thinking_models=["gemini-4-neon"]),
+    )
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        app.composer.editor.insert("/thinking")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+
+        assert isinstance(app.screen, ModelSelectModal)
+        focused = app.screen.focused
+        assert isinstance(focused, Button)
+        assert focused.id == "btn-think-medium"
+        assert focused.variant == "primary"
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, ModelSelectModal)
+
+        # /think エイリアスでも同様に開くこと
+        app.composer.editor.insert("/think")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert isinstance(app.screen, ModelSelectModal)
+        assert app.screen.focused is not None
+        assert app.screen.focused.id == "btn-think-medium"
+        await pilot.press("escape")
+        await pilot.pause()
+
+
+async def test_clear_session_keeps_thinking_level_in_header_and_banner(tmp_path):
+    """
+    `/clear` 実行後も思考深度の設定値が維持され、ヘッダー・バナー表示に残ること
+    """
+    from gemio.tui.widgets import WelcomeBanner
+
+    cfg = AppConfig(project_path=tmp_path, thinking_level="xhigh")
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(thinking_models=["gemini-4-neon"]),
+    )
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        assert ctrl.thinking_level == "xhigh"
+
+        app.composer.editor.insert("/clear")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+
+        assert ctrl.thinking_level == "xhigh"
+        assert ctrl.chat_agent.thinking_level == "xhigh"
+        assert str(app.status_header.query_one("#hdr-model", Static).render()) == (
+            "gemini-4-neon (xhigh)"
+        )
+        welcome_text = str(app.query_one(WelcomeBanner).content)
+        assert "  Thinking: xhigh\n" in welcome_text
+
+
+async def test_status_header_keeps_all_badges_visible_with_long_model_and_thinking(
+    tmp_path,
+):
+    """
+    長いモデル名＋思考深度併記（OpenAI 互換）でも 80x24 で
+    StatusHeader の全バッジがヘッダー領域内に収まること
+    """
+    long_project = tmp_path / "some_long_project_name_here"
+    long_project.mkdir()
+    cfg = AppConfig(
+        project_path=long_project,
+        provider="openai",
+        base_url="http://localhost:11434/v1",
+        initial_model="anthropic/claude-3.7-sonnet",
+        thinking_level="high",
+    )
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(provider="openai"),
+    )
+    assert ctrl.thinking_level == "high"
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        hdr = app.status_header
+        for wid in (
+            "#hdr-project",
+            "#hdr-mode",
+            "#hdr-approval",
+            "#hdr-model",
+            "#hdr-tokens",
+        ):
+            badge = hdr.query_one(wid)
+            assert badge.region.width > 0
+            assert hdr.region.contains_region(badge.region), (
+                f"{wid} がヘッダー外にはみ出しています"
+            )
+        assert str(hdr.query_one("#hdr-model", Static).render()) == (
+            "anthropic/claude-3.7-sonnet (high)"
+        )
