@@ -4,6 +4,9 @@
 外部 SDK や UI フレームワークに一切依存せず、TOML 解析には Python 標準ライブラリの
 `tomllib` のみを使用します。API キーの生値は一切保持せず、参照先の環境変数名
 （`GEMIO_API_KEY_<NAME>`）とその設定有無のみを扱います。
+
+`[profiles.<name>]` に加え、トップレベルの `[models."<model_id>"]` による
+モデル別サンプリングパラメータ設定（7 項目）も読み込み・厳格検証します。
 """
 
 from dataclasses import dataclass, field
@@ -17,15 +20,19 @@ from gemio.core.llm_client import (
     normalize_api_key_name,
     validate_base_url,
 )
+from gemio.core.llm_types import SAMPLING_PARAM_FIELDS, SamplingConfig
 from gemio.core.models import VALID_PROVIDERS, normalize_thinking_level
 
 PROFILES_FILENAME = "profiles.toml"
 PROFILE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 MAX_PROFILES_FILE_BYTES = 1024 * 1024
-ALLOWED_TOP_LEVEL_FIELDS = frozenset({"default_profile", "profiles"})
-ALLOWED_PROFILE_FIELDS = frozenset(
-    {"provider", "base_url", "model", "key_name", "thinking", "description"}
+MAX_MODEL_ID_LENGTH = 256
+ALLOWED_TOP_LEVEL_FIELDS = frozenset({"default_profile", "profiles", "models"})
+ALLOWED_PROFILE_FIELDS = (
+    frozenset({"provider", "base_url", "model", "key_name", "thinking", "description"})
+    | SAMPLING_PARAM_FIELDS
 )
+ALLOWED_MODEL_FIELDS = SAMPLING_PARAM_FIELDS
 FORBIDDEN_SECRET_FIELDS = frozenset(
     {
         "api_key",
@@ -65,6 +72,7 @@ class ConnectionProfile:
     key_name: str | None = None
     thinking: str | None = None
     description: str = ""
+    sampling: SamplingConfig = field(default_factory=SamplingConfig)
 
     @property
     def api_key_env(self) -> str | None:
@@ -95,6 +103,7 @@ class ProfileCatalog:
     exists: bool
     default_profile: str | None = None
     profiles: dict[str, ConnectionProfile] = field(default_factory=dict)
+    model_sampling: dict[str, SamplingConfig] = field(default_factory=dict)
 
 
 def get_default_profiles_path(home_dir: str | Path | None = None) -> Path:
@@ -122,14 +131,14 @@ def _get_str_field(body: dict[str, object], key: str, profile_name: str) -> str:
     return value
 
 
-def _reject_forbidden_secret_fields(name: str, body: dict[str, object]) -> None:
-    """プロファイル内の平文認証情報キーを明示拒否します（値はエラーメッセージへ含めません）。"""
+def _reject_forbidden_secret_fields(context_label: str, body: dict[str, object]) -> None:
+    """平文認証情報キーを明示拒否します（値はエラーメッセージへ含めません）。"""
     for raw_key in body:
         if not isinstance(raw_key, str):
             continue
         if raw_key.strip().lower() in FORBIDDEN_SECRET_FIELDS:
             raise ProfileConfigError(
-                f"profiles.toml のプロファイル '{name}' に平文の認証情報キー"
+                f"profiles.toml の {context_label} に平文の認証情報キー"
                 f"（'{raw_key}'）は記載できません。'key_name' と環境変数 "
                 "'GEMIO_API_KEY_<NAME>' を使用してください。"
             )
@@ -141,12 +150,132 @@ def _reject_unknown_profile_fields(name: str, body: dict[str, object]) -> None:
         key for key in body if isinstance(key, str) and key not in ALLOWED_PROFILE_FIELDS
     )
     if unknown:
+        allowed = ", ".join(sorted(ALLOWED_PROFILE_FIELDS))
         raise ProfileConfigError(
             f"profiles.toml のプロファイル '{name}' に未知のキーが含まれています: "
             f"{', '.join(repr(key) for key in unknown)}。"
-            "指定可能なキーは provider, base_url, model, key_name, thinking, "
-            "description です。"
+            f"指定可能なキーは {allowed} です。"
         )
+
+
+def _reject_unknown_model_fields(model_id: str, body: dict[str, object]) -> None:
+    """モデル別設定内の未知キー（タイポ等）を検知して拒否します。"""
+    unknown = sorted(
+        key for key in body if isinstance(key, str) and key not in ALLOWED_MODEL_FIELDS
+    )
+    if unknown:
+        allowed = ", ".join(sorted(ALLOWED_MODEL_FIELDS))
+        raise ProfileConfigError(
+            f"profiles.toml のモデル別設定 '{model_id}' に未知のキーが含まれています: "
+            f"{', '.join(repr(key) for key in unknown)}。"
+            f"指定可能なキーは {allowed} です。"
+        )
+
+
+def _parse_sampling_fields(
+    body: dict[str, object],
+    context_label: str,
+) -> SamplingConfig:
+    """
+    テーブル本体から 7 種のサンプリングパラメータを取り出し、`SamplingConfig` を構築します。
+
+    未指定のパラメータは `None`（未指定）として扱います。
+
+    Args:
+        body: プロファイル本体またはモデル別設定本体のテーブル。
+        context_label: エラーメッセージへ含める対象の説明（例: `"プロファイル 'x'"`）。
+
+    Returns:
+        検証・正規化済みの `SamplingConfig`。
+
+    Raises:
+        ProfileConfigError: いずれかのパラメータが型・範囲の検証に違反した場合。
+    """
+    raw_values: dict[str, object] = {
+        name: body[name] for name in SAMPLING_PARAM_FIELDS if name in body
+    }
+    try:
+        return SamplingConfig(**raw_values)
+    except ValueError as err:
+        raise ProfileConfigError(
+            f"profiles.toml の {context_label} のサンプリングパラメータが不正です: {err}"
+        ) from None
+
+
+def _validate_model_id(raw_key: object) -> str:
+    """
+    `[models."<model_id>"]` のキーを検証し、前後空白を除去したモデル ID を返します。
+
+    OpenAI 互換の `org/model:tag` 形式を許容するため文字種は英数字に限定せず、
+    空文字・長さ超過・制御文字混入のみを拒否します。
+
+    Raises:
+        ProfileConfigError: キーが文字列でない、空、長さ超過、または制御文字を含む場合。
+    """
+    if not isinstance(raw_key, str):
+        raise ProfileConfigError(
+            "profiles.toml の 'models' のモデルIDキーは文字列で指定してください。"
+        )
+
+    model_id = raw_key.strip()
+    if not model_id:
+        raise ProfileConfigError(
+            "profiles.toml の 'models' に空のモデルIDキーは指定できません。"
+        )
+    if len(model_id) > MAX_MODEL_ID_LENGTH:
+        raise ProfileConfigError(
+            "profiles.toml の 'models' のモデルIDが長すぎます"
+            f"（最大 {MAX_MODEL_ID_LENGTH} 文字）: {len(model_id)} 文字"
+        )
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in model_id):
+        raise ProfileConfigError(
+            "profiles.toml の 'models' のモデルIDに制御文字は使用できません: "
+            f"{model_id!r}"
+        )
+    return model_id
+
+
+def _parse_model_sampling(raw_models: object) -> dict[str, SamplingConfig]:
+    """
+    トップレベル `models` テーブル（`[models."<model_id>"]`）を検証し、
+    モデル ID ごとの `SamplingConfig` 辞書を構築します。
+
+    Args:
+        raw_models: TOML から読み取った `models` の値（未定義時は空辞書）。
+
+    Returns:
+        前後空白除去済みのモデル ID をキーとする `SamplingConfig` 辞書。
+
+    Raises:
+        ProfileConfigError: テーブル型・モデル ID・エントリ本体・キー・値の検証に違反した場合。
+    """
+    if not isinstance(raw_models, dict):
+        raise ProfileConfigError(
+            "profiles.toml の 'models' はテーブル（`[models.\"<model_id>\"]`）として"
+            "定義してください。"
+        )
+
+    model_sampling: dict[str, SamplingConfig] = {}
+    for raw_key, raw_body in raw_models.items():
+        model_id = _validate_model_id(raw_key)
+        if model_id in model_sampling:
+            raise ProfileConfigError(
+                "profiles.toml の 'models' に重複したモデルIDが含まれています: "
+                f"{model_id!r}"
+            )
+
+        context_label = f"モデル別設定 '{model_id}'"
+        if not isinstance(raw_body, dict):
+            raise ProfileConfigError(
+                f"profiles.toml の {context_label} はテーブル"
+                "（`[models.\"<model_id>\"]`）として定義してください。"
+            )
+
+        _reject_forbidden_secret_fields(context_label, raw_body)
+        _reject_unknown_model_fields(model_id, raw_body)
+        model_sampling[model_id] = _parse_sampling_fields(raw_body, context_label)
+
+    return model_sampling
 
 
 def _parse_profile(name: str, raw_body: object) -> ConnectionProfile:
@@ -232,6 +361,8 @@ def _parse_profile(name: str, raw_body: object) -> ConnectionProfile:
 
     raw_description = _get_str_field(raw_body, "description", name)
 
+    sampling = _parse_sampling_fields(raw_body, f"プロファイル '{name}'")
+
     return ConnectionProfile(
         name=name,
         provider=provider,
@@ -240,6 +371,7 @@ def _parse_profile(name: str, raw_body: object) -> ConnectionProfile:
         key_name=key_name,
         thinking=thinking,
         description=raw_description.strip(),
+        sampling=sampling,
     )
 
 
@@ -268,7 +400,7 @@ def _validate_root_structure(root: object) -> dict[str, object]:
         raise ProfileConfigError(
             "profiles.toml のトップレベルに未知のキーが含まれています: "
             f"{', '.join(repr(key) for key in unknown)}。"
-            "指定可能なキーは default_profile, profiles です。"
+            "指定可能なキーは default_profile, profiles, models です。"
         )
 
     return root
@@ -367,6 +499,8 @@ def load_profile_catalog(
         name = raw_name if isinstance(raw_name, str) else str(raw_name)
         profiles[name] = _parse_profile(name, raw_body)
 
+    model_sampling = _parse_model_sampling(validated_root.get("models", {}))
+
     default_profile: str | None = None
     if "default_profile" in validated_root:
         raw_default = validated_root["default_profile"]
@@ -391,6 +525,7 @@ def load_profile_catalog(
         exists=True,
         default_profile=default_profile,
         profiles=profiles,
+        model_sampling=model_sampling,
     )
 
 
@@ -459,10 +594,12 @@ def format_profiles_listing(catalog: ProfileCatalog) -> str:
 
 
 __all__ = [
+    "ALLOWED_MODEL_FIELDS",
     "ALLOWED_PROFILE_FIELDS",
     "ALLOWED_TOP_LEVEL_FIELDS",
     "ConnectionProfile",
     "FORBIDDEN_SECRET_FIELDS",
+    "MAX_MODEL_ID_LENGTH",
     "MAX_PROFILES_FILE_BYTES",
     "PROFILES_FILENAME",
     "PROFILE_NAME_PATTERN",

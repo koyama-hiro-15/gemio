@@ -33,9 +33,11 @@ from gemio.app.config import (
 )
 from gemio.app.controller import GemioController
 from gemio.app.profiles import (
+    ALLOWED_MODEL_FIELDS,
     ALLOWED_PROFILE_FIELDS,
     ALLOWED_TOP_LEVEL_FIELDS,
     FORBIDDEN_SECRET_FIELDS,
+    MAX_MODEL_ID_LENGTH,
     MAX_PROFILES_FILE_BYTES,
     PROFILES_FILENAME,
     PROFILE_NAME_PATTERN,
@@ -58,6 +60,7 @@ from gemio.app.state import (
 )
 
 __all__ = [
+    "ALLOWED_MODEL_FIELDS",
     "ALLOWED_PROFILE_FIELDS",
     "ALLOWED_TOP_LEVEL_FIELDS",
     "APP_DEFAULT_MAX_ITERATIONS",
@@ -75,6 +78,7 @@ __all__ = [
     "GemioController",
     "HelpCommand",
     "InteractionHandler",
+    "MAX_MODEL_ID_LENGTH",
     "MAX_PROFILES_FILE_BYTES",
     "MaterialsCommand",
     "ModelCommand",

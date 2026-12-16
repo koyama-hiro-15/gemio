@@ -9,7 +9,7 @@ Gemio アプリケーション起動設定（AppConfig）および起動前検�
 本モジュールへ集約し、API キーの生値は一切保持しません。
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 from typing import Any
@@ -26,6 +26,7 @@ from gemio.core.llm_client import (
     resolve_api_key_by_name,
     validate_base_url,
 )
+from gemio.core.llm_types import SamplingConfig
 from gemio.core.models import (
     DEFAULT_AI_MODEL_NAME,
     DEFAULT_THINKING_LEVEL,
@@ -86,6 +87,9 @@ class AppConfig:
     profile_name: str | None = None
     key_name: str | None = None
     thinking_level: str = DEFAULT_THINKING_LEVEL
+    profile_sampling: SamplingConfig = field(default_factory=SamplingConfig)
+    profile_model_id: str | None = None
+    model_sampling_entries: tuple[tuple[str, SamplingConfig], ...] = ()
 
     @property
     def resolved_initial_model(self) -> str:
@@ -119,6 +123,11 @@ class AppConfig:
 
         マージ優先順位:
             CLI 明示引数 > 適用プロファイル > 既存環境変数フォールバック > 組み込み既定値
+
+        サンプリング設定:
+            `profiles.toml` の `[models."<model_id>"]` はプロファイル未適用時
+            （`--provider` / `--base-url` 明示時を含む）でも `model_sampling_entries`
+            へ取り込みます。実効値の解決は `resolve_sampling_for_model()` が行います。
 
         Args:
             args: `project_dir` / `provider` / `base_url` / `model` / `key_name` /
@@ -180,12 +189,14 @@ class AppConfig:
                 raise AppStartupError(f"エラー: {err}") from None
 
         # --- プロファイル選択 ---------------------------------------------
+        # カタログは 1 回だけ読み込み、プロファイル選択とモデル別サンプリング設定の
+        # 双方で共有する（--provider / --base-url 明示時も [models."..."] は取り込む）
+        catalog = cls._load_catalog(user_home_dir, profiles_path)
         selected_profile = cls._select_profile(
+            catalog=catalog,
             cli_profile_name=cli_profile_name,
             cli_provider=cli_provider,
             cli_base_url=cli_base_url,
-            user_home_dir=user_home_dir,
-            profiles_path=profiles_path,
         )
 
         # --- provider 決定（CLI > base_url 自動判定 > プロファイル > 既定） ---
@@ -262,6 +273,15 @@ class AppConfig:
         except ValueError as err:
             raise AppStartupError(f"エラー: {err}") from None
 
+        # --- サンプリング設定（プロファイル上書き・モデル別設定）-------------
+        if selected_profile is not None:
+            profile_sampling = selected_profile.sampling
+            profile_model_id: str | None = resolved_initial
+        else:
+            profile_sampling = SamplingConfig()
+            profile_model_id = None
+        model_sampling_entries = tuple(sorted(catalog.model_sampling.items()))
+
         return cls(
             project_path=validated_path,
             initial_model=resolved_initial,
@@ -275,6 +295,9 @@ class AppConfig:
             profile_name=selected_profile.name if selected_profile else None,
             key_name=effective_key_name,
             thinking_level=thinking_level,
+            profile_sampling=profile_sampling,
+            profile_model_id=profile_model_id,
+            model_sampling_entries=model_sampling_entries,
         )
 
     @staticmethod
@@ -296,30 +319,27 @@ class AppConfig:
     def _select_profile(
         cls,
         *,
+        catalog: ProfileCatalog,
         cli_profile_name: str | None,
         cli_provider: str | None,
         cli_base_url: str | None,
-        user_home_dir: str | Path | None,
-        profiles_path: str | Path | None,
     ) -> ConnectionProfile | None:
         """
         プロファイル選択ロジック（2.5 節）に従い、適用すべきプロファイルを決定します。
 
         Args:
+            catalog: 読み込み済みのプロファイルカタログ。
             cli_profile_name: `--profile` / `-p` の明示指定名（未指定時は `None`）。
             cli_provider: `--provider` の明示指定値（未指定時は `None`）。
             cli_base_url: `--base-url` の明示指定値（未指定時は `None`）。
-            user_home_dir: ホームディレクトリの上書き指定（テスト用 DI）。
-            profiles_path: プロファイル設定ファイルパスの明示指定（テスト用 DI）。
 
         Returns:
             適用すべき `ConnectionProfile`。適用対象がない場合は `None`。
 
         Raises:
-            AppStartupError: 設定ファイル読込失敗、または指定プロファイル不在の場合。
+            AppStartupError: 設定ファイル不在、または指定プロファイル不在の場合。
         """
         if cli_profile_name is not None:
-            catalog = cls._load_catalog(user_home_dir, profiles_path)
             if not catalog.exists:
                 raise AppStartupError(
                     "エラー: 接続先プロファイル設定ファイルが見つかりません: "
@@ -340,7 +360,6 @@ class AppConfig:
             # CLI 明示指定時は default_profile を暗黙適用しない
             return None
 
-        catalog = cls._load_catalog(user_home_dir, profiles_path)
         if not catalog.exists or not catalog.default_profile:
             return None
         return catalog.profiles.get(catalog.default_profile)
@@ -363,6 +382,34 @@ class AppConfig:
             )
         except ProfileConfigError as err:
             raise AppStartupError(f"エラー: {err}") from None
+
+    def resolve_sampling_for_model(self, model_id: str) -> SamplingConfig:
+        """
+        指定モデルに対する実効サンプリング設定を解決します。
+
+        優先順位:
+            `[profiles.<name>]` の指定フィールド > `[models."<M>"]` の指定フィールド > 未指定
+
+        プロファイル側の上書きは、起動時に適用されたプロファイルの初期解決済みモデル
+        （`profile_model_id`）と一致する場合のみ適用されます。対話中に別モデルへ
+        切り替えた場合は、切替先モデルの `[models."<M>"]` のみが適用されます。
+
+        Args:
+            model_id: 対象モデル ID（プロバイダ別の正規化前の文字列で可）。
+
+        Returns:
+            解決済みの `SamplingConfig`。
+        """
+        normalized = resolve_model_name(model_id, provider=self.provider)
+        base = SamplingConfig()
+        for entry_model_id, entry_sampling in self.model_sampling_entries:
+            if entry_model_id == normalized:
+                base = entry_sampling
+                break
+
+        if self.profile_model_id is not None and normalized == self.profile_model_id:
+            return base.merge_with(self.profile_sampling)
+        return base
 
     def resolve_initial_approval_mode(
         self,

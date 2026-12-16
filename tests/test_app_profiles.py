@@ -24,6 +24,7 @@ from gemio.app.profiles import (
     get_default_profiles_path,
     load_profile_catalog,
 )
+from gemio.core.llm_types import SAMPLING_PARAM_FIELDS
 
 DUMMY_SECRET_VALUE = "DUMMY_SECRET_VALUE_SHOULD_NEVER_LEAK"
 
@@ -85,10 +86,12 @@ def _expect_error(content: str, home_dir: Path) -> str:
 def test_module_constants():
     assert PROFILES_FILENAME == "profiles.toml"
     assert MAX_PROFILES_FILE_BYTES == 1024 * 1024
-    assert ALLOWED_TOP_LEVEL_FIELDS == frozenset({"default_profile", "profiles"})
+    assert ALLOWED_TOP_LEVEL_FIELDS == frozenset(
+        {"default_profile", "profiles", "models"}
+    )
     assert ALLOWED_PROFILE_FIELDS == frozenset(
         {"provider", "base_url", "model", "key_name", "thinking", "description"}
-    )
+    ) | SAMPLING_PARAM_FIELDS
     assert FORBIDDEN_SECRET_FIELDS == frozenset(
         {
             "api_key",

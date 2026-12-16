@@ -23,6 +23,7 @@ from gemio.core.llm_client import (
     TokenUsageTracker,
     is_loopback_base_url,
 )
+from gemio.core.llm_types import SamplingConfig
 from gemio.core.openai_client import OpenAICompatClient
 from gemio.core.context import (
     ChatSession,
@@ -89,6 +90,9 @@ class GemioController:
         self.config: AppConfig = config
         self.project_path = config.project_path
         self.current_model: str = config.resolved_initial_model
+        self.sampling: SamplingConfig = self.config.resolve_sampling_for_model(
+            self.current_model
+        )
         self.thinking_level: str = normalize_thinking_level(
             config.thinking_level,
             provider=config.provider,
@@ -291,6 +295,7 @@ class GemioController:
                 token_tracker=self.token_tracker,
             )
         self.current_model = self.ai_client.model_name
+        self.sampling = self.config.resolve_sampling_for_model(self.current_model)
         self._warn_on_plaintext_http_with_real_key(api_key=api_key)
         self.chat_agent = ChatAgent(
             client=self.ai_client,
@@ -302,6 +307,7 @@ class GemioController:
             on_prompt_start=self.project.on_prompt_start,
             on_prompt_end=self.project.on_prompt_end,
             thinking_level=self.thinking_level,
+            sampling=self.sampling,
         )
         self._validate_initial_thinking_level()
 
@@ -801,6 +807,9 @@ class GemioController:
         """
         使用するAIモデルを切り替え、`(解決後のモデル名, 思考深度をautoへリセットしたか)` を返します。
 
+        切替先モデルに対する実効サンプリング設定（`[profiles.<name>]` > `[models."<M>"]` >
+        未指定）を再解決し、`ChatAgent` へ即座に同期します。
+
         Gemini プロバイダで `auto` 以外を設定中に Thinking 非対応モデルへ切り替えた場合は、
         思考深度を `auto` へ自動リセットします（ケース C）。
         """
@@ -810,6 +819,8 @@ class GemioController:
         )
         self.ai_client.set_model(resolved)
         self.current_model = self.ai_client.model_name
+        self.sampling = self.config.resolve_sampling_for_model(self.current_model)
+        self.chat_agent.set_sampling(self.sampling)
 
         if (
             self.config.provider == "gemini"
@@ -869,6 +880,8 @@ class GemioController:
         """
         対話履歴・トークン統計・有効スキル・動的ツール状態・拒否保留状態・
         セッションクォータカウンタを一括リセットします。
+
+        現在のサンプリング設定（`self.sampling` / `self.chat_agent.sampling`）は維持します。
         """
         reset_summary = self.chat_session.reset(
             clear_materials=clear_materials,
