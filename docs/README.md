@@ -1,7 +1,7 @@
 # 🗂️ Gemio 設計書・技術ドキュメント一覧（インデックス）
 
 **作成日:** 2026年11月17日  
-**最終更新日:** 2026年12月14日  
+**最終更新日:** 2026年12月16日  
 **ステータス:** 運用中  
 **対象範囲:** `docs/` 配下の設計書（`design/`）、技術調査資料（`tech_docs/`）、運用ルール、および開発履歴サマリー  
 
@@ -62,6 +62,7 @@
 | **#023** | **[023_openai_compat_mvp/](./design/023_openai_compat_mvp/README.md)**<br>OpenAI 互換クライアント実装（MVP） | 2026-12-07 | Core / App / CLI / TUI / Tests | ✅ **実装完了（現行）** | `openai` SDK の 1 ファイル局所化（`core/openai_client.py`）、Python 関数 ➔ JSON Schema 変換器、壊れた引数 JSON 再試行、`--provider` / `--base-url` 結線、モデル名解決分離を実装し `v0.5.0` をリリース。 |
 | **#024** | **[024_key_name_and_profiles.md](./design/024_key_name_and_profiles.md)**<br>プレフィックス固定キー識別子（`--key-name`）＆ 接続先プロファイル設定（`--profile`） | 2026-12-10 | Core / Project / App / CLI / TUI | ✅ **実装完了（現行）** | ライト層向け `--key-name`（`GEMIO_API_KEY_<NAME>` 固定・英数字＋`_` 最大 32 文字）とヘビー層向け `~/.gemio/profiles.toml`（`-p/--profile`・`default_profile`・`--list-profiles`・平文キー記載拒否）、`base_url` 検証、`--dev` 自動サニタイズの統合設計。 |
 | **#025** | **[025_thinking_depth_configuration.md](./design/025_thinking_depth_configuration.md)**<br>思考の深度（Thinking Depth）設定機能 | 2026-12-14 | Core / App / CLI / TUI | ✅ **実装完了（現行）** | Gemini（`thinking_level`）および OpenAI 互換（`reasoning_effort`）のプリセット（`auto`/`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`）設定、`--thinking`・`profiles.toml`・`/thinking` (`/think`)・`ModelSelectModal` 統合・`StatusHeader` 併記・明示指定エラー時の中断（非フォールバック）を実装完了。 |
+| **#026** | **[026_sampling_parameters_configuration.md](./design/026_sampling_parameters_configuration.md)**<br>推論サンプリングパラメータ設定機能 | 2026-12-16 | Core / App | 📝 設計完了（実装準備中） | 7 種の推論サンプリング・生成パラメータ（`temperature`, `top_p`, `top_k`, `max_output_tokens`, `presence_penalty`, `frequency_penalty`, `seed`）を `~/.gemio/profiles.toml`（`[models."..."]`＋`[profiles.<name>]`）から内部適用する設計。未指定時非送信・`/compact` の `temperature=0.2` 固定・モデル切替時自動追従を規定。 |
 
 ---
 
@@ -119,3 +120,4 @@
 | 2026-12-11 | AI Agent | 運用中 | `#024`（`--key-name` ＆ 接続先プロファイル設定）の実装完了・ドキュメント同期に伴い、ステータスを `実装完了（現行）` へ更新し、レイヤー別クイック逆引き（Core / Project / App・TUI・CLI）へ `#024` へのリンクを追加。 |
 | 2026-12-14 | AI Agent | 運用中 | `#025`（`025_thinking_depth_configuration.md`：思考の深度設定機能、ステータス: `設計完了（実装準備中）`）を作成し一覧表へ登録。 |
 | 2026-12-14 | AI Agent | 運用中 | `#025`（思考の深度設定機能）の Stage 1〜4 実装完了に伴い、一覧表のステータスを `実装完了（現行）` へ更新し、レイヤー別クイック逆引き（Core / App・TUI・CLI）へ `#025` へのリンクを追加。 |
+| 2026-12-16 | AI Agent | 運用中 | `#026`（`026_sampling_parameters_configuration.md`：推論サンプリングパラメータ設定機能、ステータス: `設計完了（実装準備中）`）を作成し一覧表へ登録。 |
