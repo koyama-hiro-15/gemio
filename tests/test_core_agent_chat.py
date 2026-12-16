@@ -1,6 +1,6 @@
 from gemio.core.agent import ChatAgent
 from gemio.core.context import ChatSession
-from gemio.core.llm_types import LLMResponse, TokenUsage, ToolCall
+from gemio.core.llm_types import LLMResponse, SamplingConfig, TokenUsage, ToolCall
 from gemio.core.models import AgentLogCategory
 from gemio.core.prompts import SystemPromptComposer
 from gemio.core.tools import StaticToolProvider, ToolRegistry
@@ -560,3 +560,98 @@ def test_chat_agent_aborts_on_explicit_thinking_level_api_error_preserving_tool_
         "xhigh",
         "xhigh",
     ]
+
+
+def test_chat_agent_default_sampling_empty_and_setter_propagation():
+    """
+    ChatAgent の既定 sampling が空であり、_build_generation_config() の 7 項目が
+    すべて None であること（temperature=0.0 ハードコード撤廃の検証）、および
+    ChatAgent(..., sampling=...)・set_sampling() が _build_generation_config() と
+    client.generate() 呼び出しへ反映されること
+    """
+    client = FakeLLMClient(
+        responses=[
+            LLMResponse(text="1回目"),
+            LLMResponse(text="2回目"),
+            LLMResponse(text="3回目"),
+            LLMResponse(text="4回目"),
+        ]
+    )
+    agent = ChatAgent(client=client, tools=[])
+    assert agent.sampling.is_empty is True
+
+    default_cfg = agent._build_generation_config()
+    assert default_cfg.temperature is None
+    assert default_cfg.top_p is None
+    assert default_cfg.top_k is None
+    assert default_cfg.max_output_tokens is None
+    assert default_cfg.presence_penalty is None
+    assert default_cfg.frequency_penalty is None
+    assert default_cfg.seed is None
+
+    agent.process_prompt("1回目", on_log_append=lambda _: None)
+    sent_default = client.generate_calls[0].config
+    assert sent_default is not None
+    assert sent_default.temperature is None
+    assert sent_default.top_p is None
+    assert sent_default.top_k is None
+    assert sent_default.max_output_tokens is None
+    assert sent_default.presence_penalty is None
+    assert sent_default.frequency_penalty is None
+    assert sent_default.seed is None
+
+    # コンストラクタの sampling 引数が反映される
+    sampling = SamplingConfig(
+        temperature=0.6,
+        top_p=0.95,
+        top_k=20,
+        max_output_tokens=8192,
+        presence_penalty=0.4,
+        frequency_penalty=-0.5,
+        seed=42,
+    )
+    agent_with_sampling = ChatAgent(client=client, tools=[], sampling=sampling)
+    assert agent_with_sampling.sampling == sampling
+
+    built = agent_with_sampling._build_generation_config()
+    assert built.temperature == 0.6
+    assert built.top_p == 0.95
+    assert built.top_k == 20
+    assert built.max_output_tokens == 8192
+    assert built.presence_penalty == 0.4
+    assert built.frequency_penalty == -0.5
+    assert built.seed == 42
+
+    agent_with_sampling.process_prompt("2回目", on_log_append=lambda _: None)
+    sent = client.generate_calls[1].config
+    assert sent is not None
+    assert sent.temperature == 0.6
+    assert sent.top_p == 0.95
+    assert sent.top_k == 20
+    assert sent.max_output_tokens == 8192
+    assert sent.presence_penalty == 0.4
+    assert sent.frequency_penalty == -0.5
+    assert sent.seed == 42
+
+    # set_sampling() による差し替えが _build_generation_config() と generate() に反映される
+    agent.set_sampling(SamplingConfig(temperature=1.0, seed=7))
+    updated_cfg = agent._build_generation_config()
+    assert updated_cfg.temperature == 1.0
+    assert updated_cfg.seed == 7
+    assert updated_cfg.top_p is None
+
+    agent.process_prompt("3回目", on_log_append=lambda _: None)
+    sent_updated = client.generate_calls[2].config
+    assert sent_updated is not None
+    assert sent_updated.temperature == 1.0
+    assert sent_updated.seed == 7
+    assert sent_updated.top_p is None
+
+    # set_sampling(None) で全項目未指定へリセットされる
+    agent.set_sampling(None)
+    assert agent.sampling.is_empty is True
+    agent.process_prompt("4回目", on_log_append=lambda _: None)
+    sent_reset = client.generate_calls[3].config
+    assert sent_reset is not None
+    assert sent_reset.temperature is None
+    assert sent_reset.seed is None

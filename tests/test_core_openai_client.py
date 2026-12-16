@@ -773,3 +773,83 @@ def test_openai_client_bad_request_error_is_raised_immediately_without_retry():
         mock_sleep.assert_not_called()
         sent_kwargs = mock_sdk.chat.completions.create.call_args.kwargs
         assert sent_kwargs["reasoning_effort"] == "high"
+
+
+def test_openai_client_to_openai_kwargs_maps_seven_sampling_params():
+    """
+    _to_openai_kwargs() が 7 パラメータを仕様通り変換し
+    （max_output_tokens -> max_tokens、top_k -> extra_body、他 5 項目は同名キー）、
+    未指定（None）時は各キーおよび extra_body 自体が付与されないこと
+    """
+    messages = [ChatMessage.user("hello")]
+
+    kwargs = OpenAICompatClient._to_openai_kwargs(
+        messages,
+        GenerationConfig(
+            temperature=0.6,
+            top_p=0.95,
+            top_k=20,
+            max_output_tokens=8192,
+            presence_penalty=0.4,
+            frequency_penalty=-0.5,
+            seed=42,
+        ),
+        model="qwen2.5-coder:14b",
+    )
+    assert kwargs["temperature"] == 0.6
+    assert kwargs["top_p"] == 0.95
+    assert kwargs["max_tokens"] == 8192
+    assert kwargs["presence_penalty"] == 0.4
+    assert kwargs["frequency_penalty"] == -0.5
+    assert kwargs["seed"] == 42
+    assert kwargs["extra_body"] == {"top_k": 20}
+    assert "max_output_tokens" not in kwargs
+
+    kwargs_none = OpenAICompatClient._to_openai_kwargs(
+        messages,
+        GenerationConfig(),
+        model="qwen2.5-coder:14b",
+    )
+    for key in (
+        "temperature",
+        "top_p",
+        "max_tokens",
+        "presence_penalty",
+        "frequency_penalty",
+        "seed",
+        "extra_body",
+    ):
+        assert key not in kwargs_none
+
+
+def test_openai_client_sampling_param_400_error_does_not_fallback():
+    """
+    サンプリングパラメータ（top_k 等）起因の 400 エラー時に自動フォールバックせず、
+    リトライも行わず SDK 呼び出し 1 回で即座に送出されること
+    """
+    err_400 = openai.BadRequestError(
+        "top_k is not supported for this model",
+        response=_make_httpx_response(400),
+        body=None,
+    )
+
+    with patch("openai.OpenAI") as mock_sdk_cls, patch("time.sleep") as mock_sleep:
+        mock_sdk = MagicMock()
+        mock_sdk_cls.return_value = mock_sdk
+        mock_sdk.chat.completions.create.side_effect = err_400
+
+        client = OpenAICompatClient(model_name="qwen2.5-coder:14b")
+        warnings: list[str] = []
+        with pytest.raises(openai.BadRequestError):
+            client.generate(
+                [ChatMessage.user("hello")],
+                config=GenerationConfig(top_k=20, temperature=0.6),
+                on_retry_warning=warnings.append,
+            )
+
+        assert mock_sdk.chat.completions.create.call_count == 1
+        assert warnings == []
+        mock_sleep.assert_not_called()
+        sent_kwargs = mock_sdk.chat.completions.create.call_args.kwargs
+        assert sent_kwargs["extra_body"] == {"top_k": 20}
+        assert sent_kwargs["temperature"] == 0.6

@@ -7,6 +7,7 @@ from gemio.core.llm_types import (
     ChatMessage,
     GenerationConfig,
     LLMResponse,
+    SamplingConfig,
     TokenUsage,
     ToolCall,
     ToolResult,
@@ -278,3 +279,221 @@ def test_generation_config_thinking_level_default_explicit_and_frozen():
     # frozen=True のため属性再代入は FrozenInstanceError となること
     with pytest.raises(FrozenInstanceError):
         explicit_cfg.thinking_level = "low"  # type: ignore[misc]
+
+
+def test_sampling_config_valid_full_boundary_and_int_float_normalization():
+    """SamplingConfig 正常系: 全 7 項目指定・境界値・int 指定時の float 正規化を検証する"""
+    full = SamplingConfig(
+        temperature=0.6,
+        top_p=0.95,
+        top_k=20,
+        max_output_tokens=8192,
+        presence_penalty=0.4,
+        frequency_penalty=-0.5,
+        seed=42,
+    )
+    assert full.temperature == 0.6
+    assert full.top_p == 0.95
+    assert full.top_k == 20
+    assert full.max_output_tokens == 8192
+    assert full.presence_penalty == 0.4
+    assert full.frequency_penalty == -0.5
+    assert full.seed == 42
+    assert full.is_empty is False
+
+    # 境界値（下限・上限・最小値・seed の 0 と負値）
+    low = SamplingConfig(
+        temperature=0.0,
+        top_p=0.0,
+        top_k=1,
+        max_output_tokens=1,
+        presence_penalty=-2.0,
+        frequency_penalty=-2.0,
+        seed=0,
+    )
+    assert low.temperature == 0.0
+    assert low.top_p == 0.0
+    assert low.top_k == 1
+    assert low.max_output_tokens == 1
+    assert low.presence_penalty == -2.0
+    assert low.frequency_penalty == -2.0
+    assert low.seed == 0
+
+    high = SamplingConfig(
+        temperature=2.0,
+        top_p=1.0,
+        presence_penalty=2.0,
+        frequency_penalty=2.0,
+        seed=-42,
+    )
+    assert high.temperature == 2.0
+    assert high.top_p == 1.0
+    assert high.presence_penalty == 2.0
+    assert high.frequency_penalty == 2.0
+    assert high.seed == -42
+
+    # int 指定時は float へ正規化される
+    normalized = SamplingConfig(
+        temperature=1,
+        top_p=1,
+        presence_penalty=0,
+        frequency_penalty=-1,
+    )
+    assert isinstance(normalized.temperature, float)
+    assert normalized.temperature == 1.0
+    assert isinstance(normalized.top_p, float)
+    assert normalized.top_p == 1.0
+    assert isinstance(normalized.presence_penalty, float)
+    assert normalized.presence_penalty == 0.0
+    assert isinstance(normalized.frequency_penalty, float)
+    assert normalized.frequency_penalty == -1.0
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "temperature",
+        "top_p",
+        "top_k",
+        "max_output_tokens",
+        "presence_penalty",
+        "frequency_penalty",
+        "seed",
+    ],
+)
+@pytest.mark.parametrize("bool_value", [True, False])
+def test_sampling_config_rejects_bool_for_all_fields(field, bool_value):
+    """bool は Python では int のサブクラスだが、全 7 項目で明示的に拒否されること"""
+    with pytest.raises(ValueError, match="bool"):
+        SamplingConfig(**{field: bool_value})
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["temperature", "top_p", "presence_penalty", "frequency_penalty"],
+)
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
+def test_sampling_config_rejects_non_finite_float_params(field, bad_value):
+    """実数系 4 項目で NaN / inf / -inf が拒否されること"""
+    with pytest.raises(ValueError, match="NaN"):
+        SamplingConfig(**{field: bad_value})
+
+
+@pytest.mark.parametrize(
+    ("field", "bad_value"),
+    [
+        ("temperature", -0.1),
+        ("temperature", 2.1),
+        ("top_p", -0.1),
+        ("top_p", 1.1),
+        ("presence_penalty", -2.1),
+        ("presence_penalty", 2.1),
+        ("frequency_penalty", -2.1),
+        ("frequency_penalty", 2.1),
+    ],
+)
+def test_sampling_config_rejects_out_of_range_float_params(field, bad_value):
+    """実数系 4 項目で範囲外の値が拒否されること"""
+    with pytest.raises(ValueError):
+        SamplingConfig(**{field: bad_value})
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["temperature", "top_p", "presence_penalty", "frequency_penalty"],
+)
+@pytest.mark.parametrize("bad_value", ["0.5", "high", ""])
+def test_sampling_config_rejects_string_for_float_params(field, bad_value):
+    """実数系 4 項目で文字列が拒否されること"""
+    with pytest.raises(ValueError):
+        SamplingConfig(**{field: bad_value})
+
+
+@pytest.mark.parametrize("field", ["top_k", "max_output_tokens", "seed"])
+@pytest.mark.parametrize("bad_value", [20.0, 1.5, "20"])
+def test_sampling_config_rejects_float_and_string_for_int_params(field, bad_value):
+    """整数系 3 項目で float（20.0 等）や文字列が拒否されること"""
+    with pytest.raises(ValueError):
+        SamplingConfig(**{field: bad_value})
+
+
+@pytest.mark.parametrize("field", ["top_k", "max_output_tokens"])
+@pytest.mark.parametrize("bad_value", [0, -1])
+def test_sampling_config_rejects_non_positive_top_k_and_max_output_tokens(field, bad_value):
+    """top_k / max_output_tokens は 1 未満が拒否されること"""
+    with pytest.raises(ValueError):
+        SamplingConfig(**{field: bad_value})
+
+
+def test_sampling_config_is_empty_and_merge_with_semantics():
+    """is_empty プロパティおよび merge_with() の部分上書き・None 指定・元の不変性を検証する"""
+    empty = SamplingConfig()
+    assert empty.is_empty is True
+    # 0 / 0.0 は「指定あり」であり未指定（None）ではない
+    assert SamplingConfig(temperature=0.0).is_empty is False
+    assert SamplingConfig(seed=0).is_empty is False
+
+    base = SamplingConfig(
+        temperature=0.6,
+        top_p=0.95,
+        top_k=20,
+        max_output_tokens=8192,
+        presence_penalty=0.1,
+        frequency_penalty=0.2,
+        seed=1,
+    )
+    override = SamplingConfig(temperature=1.0, presence_penalty=0.4)
+
+    merged = base.merge_with(override)
+    assert merged.temperature == 1.0
+    assert merged.top_p == 0.95
+    assert merged.top_k == 20
+    assert merged.max_output_tokens == 8192
+    assert merged.presence_penalty == 0.4
+    assert merged.frequency_penalty == 0.2
+    assert merged.seed == 1
+
+    # 元のインスタンスは不変
+    assert base.temperature == 0.6
+    assert base.presence_penalty == 0.1
+
+    # override=None は base のコピー相当（別インスタンス）
+    same = base.merge_with(None)
+    assert same == base
+    assert same is not base
+
+    # override 側の None は base の値を消さない
+    partial = base.merge_with(SamplingConfig(top_k=None))
+    assert partial.top_k == 20
+
+
+def test_generation_config_sampling_defaults_and_strict_validation():
+    """GenerationConfig の 7 項目既定 None および __post_init__ による不正値拒否を検証する"""
+    cfg = GenerationConfig()
+    for field in (
+        "temperature",
+        "top_p",
+        "top_k",
+        "max_output_tokens",
+        "presence_penalty",
+        "frequency_penalty",
+        "seed",
+    ):
+        assert getattr(cfg, field) is None
+
+    with pytest.raises(ValueError):
+        GenerationConfig(temperature=3.0)
+    with pytest.raises(ValueError):
+        GenerationConfig(temperature=True)
+    with pytest.raises(ValueError):
+        GenerationConfig(top_p=float("nan"))
+    with pytest.raises(ValueError):
+        GenerationConfig(top_k=0)
+    with pytest.raises(ValueError):
+        GenerationConfig(max_output_tokens=20.0)
+    with pytest.raises(ValueError):
+        GenerationConfig(presence_penalty=2.5)
+    with pytest.raises(ValueError):
+        GenerationConfig(frequency_penalty=-2.5)
+    with pytest.raises(ValueError):
+        GenerationConfig(seed=1.5)

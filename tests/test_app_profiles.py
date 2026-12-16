@@ -5,11 +5,13 @@
 `monkeypatch` を用いて検証します。
 """
 
+from argparse import Namespace
 from pathlib import Path
 import os
 
 import pytest
 
+from gemio.app.config import AppConfig
 from gemio.app.profiles import (
     ALLOWED_PROFILE_FIELDS,
     ALLOWED_TOP_LEVEL_FIELDS,
@@ -807,3 +809,358 @@ def test_format_listing_includes_thinking_only_when_set(tmp_path):
 
     assert "thinking=high" in with_line
     assert "thinking=" not in without_line
+
+
+# ---------------------------------------------------------------------------
+# 9. サンプリングパラメータ（[models."<model_id>"] / [profiles.<name>]）
+# ---------------------------------------------------------------------------
+
+
+def test_models_and_profiles_sampling_params_are_loaded_and_normalized(tmp_path):
+    """[models."<model_id>"]（org/model:tag 形式含む）と [profiles.<name>] の 7 パラメータが
+    読み込まれ、int -> float 正規化されること"""
+    catalog = _load(
+        """
+        default_profile = "local-creative"
+
+        [models."org/model:tag"]
+        temperature = 1
+        top_p = 1
+        top_k = 20
+        max_output_tokens = 8192
+        presence_penalty = 0
+        frequency_penalty = -1
+        seed = -42
+
+        [profiles.local-creative]
+        provider = "openai"
+        base_url = "http://localhost:11434/v1"
+        model = "org/model:tag"
+        temperature = 1.0
+        presence_penalty = 0.4
+        """,
+        tmp_path,
+    )
+
+    model_sampling = catalog.model_sampling["org/model:tag"]
+    assert model_sampling.temperature == 1.0
+    assert isinstance(model_sampling.temperature, float)
+    assert model_sampling.top_p == 1.0
+    assert model_sampling.top_k == 20
+    assert model_sampling.max_output_tokens == 8192
+    assert model_sampling.presence_penalty == 0.0
+    assert isinstance(model_sampling.presence_penalty, float)
+    assert model_sampling.frequency_penalty == -1.0
+    assert model_sampling.seed == -42
+
+    profile = catalog.profiles["local-creative"]
+    assert profile.sampling.temperature == 1.0
+    assert profile.sampling.presence_penalty == 0.4
+    assert profile.sampling.top_p is None
+    assert profile.sampling.top_k is None
+
+
+def test_models_must_be_table(tmp_path):
+    message = _expect_error('models = "not-a-table"\n', tmp_path)
+
+    assert "models" in message
+    assert "テーブル" in message
+
+
+def test_model_entry_must_be_table(tmp_path):
+    message = _expect_error(
+        """
+        [models]
+        some_model = "not-a-table"
+        """,
+        tmp_path,
+    )
+
+    assert "テーブル" in message
+
+
+def test_empty_model_id_is_rejected(tmp_path):
+    message = _expect_error(
+        """
+        [models.""]
+        temperature = 0.5
+        """,
+        tmp_path,
+    )
+
+    assert "空" in message
+    assert "モデルID" in message
+
+
+def test_too_long_model_id_is_rejected(tmp_path):
+    long_id = "a" * 257
+    message = _expect_error(
+        f"""
+        [models."{long_id}"]
+        temperature = 0.5
+        """,
+        tmp_path,
+    )
+
+    assert "長すぎます" in message
+    assert "256" in message
+
+
+def test_model_id_with_control_char_is_rejected(tmp_path):
+    content = '[models."bad\\u0001id"]\ntemperature = 0.5\n'
+    message = _expect_error(content, tmp_path)
+
+    assert "制御文字" in message
+
+
+def test_duplicate_model_id_after_strip_is_rejected(tmp_path):
+    message = _expect_error(
+        """
+        [models." model "]
+        temperature = 0.5
+
+        [models."model"]
+        top_p = 0.9
+        """,
+        tmp_path,
+    )
+
+    assert "重複" in message
+    assert "model" in message
+
+
+def test_unknown_key_in_model_entry_is_rejected(tmp_path):
+    message = _expect_error(
+        """
+        [models."m1"]
+        temperature = 0.5
+        unknown_key = 1
+        """,
+        tmp_path,
+    )
+
+    assert "未知のキー" in message
+    assert "unknown_key" in message
+
+
+@pytest.mark.parametrize("secret_field", ["api_key", "token", "password"])
+def test_plaintext_secret_field_in_model_entry_is_rejected(tmp_path, secret_field):
+    message = _expect_error(
+        f"""
+        [models."m1"]
+        {secret_field} = "{DUMMY_SECRET_VALUE}"
+        """,
+        tmp_path,
+    )
+
+    assert "平文の認証情報キー" in message
+    assert "モデル別設定 'm1'" in message
+    assert DUMMY_SECRET_VALUE not in message
+
+
+@pytest.mark.parametrize(
+    ("field", "bad_value"),
+    [
+        ("temperature", "3.0"),
+        ("temperature", "true"),
+        ("top_p", "1.5"),
+        ("top_k", "0"),
+        ("top_k", "20.0"),
+        ("max_output_tokens", "0"),
+        ("presence_penalty", "-2.5"),
+        ("frequency_penalty", "2.5"),
+        ("seed", "1.5"),
+        ("seed", "true"),
+    ],
+)
+def test_invalid_sampling_value_in_model_entry_is_rejected(tmp_path, field, bad_value):
+    message = _expect_error(
+        f"""
+        [models."m1"]
+        {field} = {bad_value}
+        """,
+        tmp_path,
+    )
+
+    assert "サンプリングパラメータ" in message
+
+
+@pytest.mark.parametrize(
+    ("field", "bad_value"),
+    [
+        ("temperature", "3.0"),
+        ("top_p", "1.5"),
+        ("top_k", "0"),
+        ("top_k", "20.0"),
+        ("seed", "true"),
+    ],
+)
+def test_invalid_sampling_value_in_profile_is_rejected(tmp_path, field, bad_value):
+    message = _expect_error(
+        f"""
+        [profiles.bad]
+        provider = "gemini"
+        {field} = {bad_value}
+        """,
+        tmp_path,
+    )
+
+    assert "プロファイル 'bad'" in message
+    assert "サンプリングパラメータ" in message
+
+
+def test_profile_secret_rejection_message_uses_profile_context_label(tmp_path):
+    """[profiles.<name>] の平文機密キー拒否メッセージが [models."..."] と同じ形式で統一されていること"""
+    message = _expect_error(
+        f"""
+        [profiles.leaky]
+        provider = "gemini"
+        api_key = "{DUMMY_SECRET_VALUE}"
+        """,
+        tmp_path,
+    )
+
+    assert "プロファイル 'leaky'" in message
+    assert "平文の認証情報キー" in message
+    assert DUMMY_SECRET_VALUE not in message
+
+
+def test_format_listing_excludes_sampling_parameters(tmp_path):
+    """format_profiles_listing() の出力にサンプリングパラメータが含まれないこと"""
+    catalog = _load(
+        """
+        [models."qwen2.5-coder:14b"]
+        temperature = 0.6
+        top_p = 0.95
+        top_k = 20
+        max_output_tokens = 8192
+        presence_penalty = 0.4
+        frequency_penalty = 0.3
+        seed = 42
+
+        [profiles.local]
+        provider = "openai"
+        base_url = "http://localhost:11434/v1"
+        model = "qwen2.5-coder:14b"
+        temperature = 1.0
+        presence_penalty = 0.5
+        """,
+        tmp_path,
+    )
+
+    listing = format_profiles_listing(catalog)
+    for param_name in (
+        "temperature",
+        "top_p",
+        "top_k",
+        "max_output_tokens",
+        "presence_penalty",
+        "frequency_penalty",
+        "seed",
+    ):
+        assert param_name not in listing
+    assert "qwen2.5-coder:14b" in listing
+
+
+SAMPLING_PROFILES_TOML = """
+default_profile = "local-coding"
+
+[models."qwen2.5-coder:14b"]
+temperature = 0.6
+top_p = 0.95
+top_k = 20
+max_output_tokens = 8192
+
+[models."gemini-4-neon"]
+temperature = 0.2
+
+[profiles.local-coding]
+provider = "openai"
+base_url = "http://localhost:11434/v1"
+model = "qwen2.5-coder:14b"
+temperature = 1.0
+presence_penalty = 0.4
+"""
+
+
+def _app_ns(tmp_path: Path, **kwargs) -> Namespace:
+    base = {
+        "project_dir": str(tmp_path),
+        "provider": None,
+        "base_url": None,
+        "model": None,
+        "key_name": None,
+        "profile": None,
+    }
+    base.update(kwargs)
+    return Namespace(**base)
+
+
+def test_app_config_sampling_merge_priority_profile_over_model_over_unset(tmp_path):
+    """AppConfig のマージ優先順位（[profiles.<name>] > [models."<M>"] > 未指定）を検証する"""
+    _write_profiles_file(tmp_path, SAMPLING_PROFILES_TOML)
+
+    cfg = AppConfig.from_namespace(_app_ns(tmp_path), user_home_dir=tmp_path)
+    assert cfg.profile_name == "local-coding"
+    assert cfg.provider == "openai"
+    assert cfg.resolved_initial_model == "qwen2.5-coder:14b"
+    assert cfg.profile_model_id == "qwen2.5-coder:14b"
+    assert cfg.profile_sampling.temperature == 1.0
+    assert cfg.profile_sampling.presence_penalty == 0.4
+
+    resolved = cfg.resolve_sampling_for_model("qwen2.5-coder:14b")
+    # プロファイル指定フィールドがモデル別設定を上書き
+    assert resolved.temperature == 1.0
+    assert resolved.presence_penalty == 0.4
+    # モデル別設定の未上書きフィールドを継承
+    assert resolved.top_p == 0.95
+    assert resolved.top_k == 20
+    assert resolved.max_output_tokens == 8192
+    # どこにも未指定のフィールドは None
+    assert resolved.frequency_penalty is None
+    assert resolved.seed is None
+
+    # プロファイル対象外のモデルはモデル別設定のみ適用される
+    other = cfg.resolve_sampling_for_model("gemini-4-neon")
+    assert other.temperature == 0.2
+    assert other.top_p is None
+    assert other.presence_penalty is None
+
+
+def test_app_config_explicit_provider_or_base_url_skips_default_profile_but_applies_models(
+    tmp_path,
+):
+    """
+    --provider / --base-url 明示指定時に default_profile は暗黙適用されず、
+    [models."<model_id>"] のみが自動適用されること
+    """
+    _write_profiles_file(tmp_path, SAMPLING_PROFILES_TOML)
+
+    cfg_provider = AppConfig.from_namespace(
+        _app_ns(tmp_path, provider="gemini"),
+        user_home_dir=tmp_path,
+    )
+    assert cfg_provider.profile_name is None
+    assert cfg_provider.profile_model_id is None
+    assert cfg_provider.profile_sampling.is_empty is True
+    gemini_resolved = cfg_provider.resolve_sampling_for_model("gemini-4-neon")
+    assert gemini_resolved.temperature == 0.2
+    assert gemini_resolved.presence_penalty is None
+
+    cfg_base_url = AppConfig.from_namespace(
+        _app_ns(
+            tmp_path,
+            base_url="http://localhost:11434/v1",
+            model="qwen2.5-coder:14b",
+        ),
+        user_home_dir=tmp_path,
+    )
+    assert cfg_base_url.profile_name is None
+    assert cfg_base_url.provider == "openai"
+    resolved = cfg_base_url.resolve_sampling_for_model("qwen2.5-coder:14b")
+    assert resolved.temperature == 0.6
+    assert resolved.top_p == 0.95
+    assert resolved.top_k == 20
+    assert resolved.max_output_tokens == 8192
+    # プロファイル側の上書きは適用されない
+    assert resolved.presence_penalty is None

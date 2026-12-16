@@ -1046,3 +1046,77 @@ def test_genai_client_generate_explicit_thinking_level_skips_400_fallback():
         assert client_explicit._thinking_disabled_models == set()
         sent_cfg = mock_sdk.models.generate_content.call_args.kwargs["config"]
         assert _thinking_level_value(sent_cfg["thinking_config"]) == "xhigh"
+
+
+def test_genai_client_to_genai_config_maps_all_seven_sampling_params():
+    """
+    _to_genai_config() が 7 パラメータを同名キーで送信し、
+    未指定（None）時はキー自体を送信しないこと
+    """
+    with patch("google.genai.Client") as mock_sdk_cls:
+        mock_sdk_cls.return_value = MagicMock()
+        client = GenAIClient(model_name="gemini-4-carbon")
+
+        cfg = client._to_genai_config(
+            GenerationConfig(
+                temperature=0.6,
+                top_p=0.95,
+                top_k=20,
+                max_output_tokens=8192,
+                presence_penalty=0.4,
+                frequency_penalty=-0.5,
+                seed=42,
+            ),
+            model="gemini-4-carbon",
+        )
+        assert cfg["temperature"] == 0.6
+        assert cfg["top_p"] == 0.95
+        assert cfg["top_k"] == 20
+        assert cfg["max_output_tokens"] == 8192
+        assert cfg["presence_penalty"] == 0.4
+        assert cfg["frequency_penalty"] == -0.5
+        assert cfg["seed"] == 42
+
+        cfg_none = client._to_genai_config(
+            GenerationConfig(),
+            model="gemini-4-carbon",
+        )
+        for key in (
+            "temperature",
+            "top_p",
+            "top_k",
+            "max_output_tokens",
+            "presence_penalty",
+            "frequency_penalty",
+            "seed",
+        ):
+            assert key not in cfg_none
+
+
+def test_genai_client_sampling_param_400_error_does_not_fallback():
+    """
+    サンプリングパラメータ起因の 400 エラー時は自動フォールバック（除去リトライ）せず、
+    SDK 呼び出し 1 回で即座にエラー送出されること
+    """
+    with patch("google.genai.Client") as mock_sdk_cls, patch("time.sleep") as mock_sleep:
+        mock_sdk = MagicMock()
+        mock_sdk_cls.return_value = mock_sdk
+        mock_sdk.models.generate_content.side_effect = Exception(
+            "400 INVALID_ARGUMENT: temperature is not supported for this model"
+        )
+        client = GenAIClient(model_name="gemini-4-carbon")
+        warnings: list[str] = []
+
+        with pytest.raises(Exception, match="temperature is not supported"):
+            client.generate(
+                [ChatMessage.user("hi")],
+                config=GenerationConfig(temperature=0.6, include_thoughts=True),
+                on_retry_warning=warnings.append,
+            )
+
+        assert mock_sdk.models.generate_content.call_count == 1
+        assert warnings == []
+        mock_sleep.assert_not_called()
+        sent_cfg = mock_sdk.models.generate_content.call_args.kwargs["config"]
+        assert sent_cfg["temperature"] == 0.6
+        assert "thinking_config" in sent_cfg

@@ -1509,3 +1509,82 @@ def test_controller_snapshot_and_clear_session_keep_thinking_level(tmp_path):
 
     ctrl.clear_session(clear_materials=True)
     assert ctrl.get_snapshot().thinking_level == "medium"
+
+
+# =========================================================================
+# サンプリングパラメータ設定機能の App / Controller 層テスト
+# =========================================================================
+
+CONTROLLER_SAMPLING_PROFILES = """
+default_profile = "local-coding"
+
+[models."qwen2.5-coder:14b"]
+temperature = 0.6
+top_p = 0.95
+top_k = 20
+max_output_tokens = 8192
+
+[models."other-model"]
+temperature = 0.1
+seed = 7
+
+[profiles.local-coding]
+provider = "openai"
+base_url = "http://localhost:11434/v1"
+model = "qwen2.5-coder:14b"
+temperature = 1.0
+presence_penalty = 0.4
+"""
+
+
+def test_controller_sampling_startup_apply_model_switch_and_clear(tmp_path):
+    """
+    1. 起動時のサンプリング自動適用（controller.sampling と chat_agent.sampling が一致）
+    2. モデル切替時の自動追従:
+       別モデルへ切り替えた際は旧プロファイル固有の上書きを引きずらず切替先モデルの
+       [models."<new_model>"] のみ適用され、初期モデルへ戻すとプロファイル上書きを含めて再適用される
+    3. /clear（clear_session()）実行後も現在のサンプリング設定が維持される
+    """
+    _write_profiles(tmp_path, CONTROLLER_SAMPLING_PROFILES)
+    cfg = AppConfig.from_namespace(_ns(tmp_path), user_home_dir=tmp_path)
+    assert cfg.provider == "openai"
+    assert cfg.resolved_initial_model == "qwen2.5-coder:14b"
+
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(provider="openai"),
+    )
+
+    # 1. 起動時: プロファイル上書き > モデル別設定 > 未指定 で解決され ChatAgent へ一致反映
+    assert ctrl.sampling.temperature == 1.0
+    assert ctrl.sampling.presence_penalty == 0.4
+    assert ctrl.sampling.top_p == 0.95
+    assert ctrl.sampling.top_k == 20
+    assert ctrl.sampling.max_output_tokens == 8192
+    assert ctrl.sampling.frequency_penalty is None
+    assert ctrl.sampling.seed is None
+    assert ctrl.chat_agent.sampling == ctrl.sampling
+
+    # 2. 別モデルへ切り替え: 旧プロファイル固有の上書きを引きずらず切替先の [models."..."] のみ適用
+    new_model, _ = ctrl.set_model_and_sync_thinking("other-model")
+    assert new_model == "other-model"
+    assert ctrl.sampling.temperature == 0.1
+    assert ctrl.sampling.seed == 7
+    assert ctrl.sampling.top_p is None
+    assert ctrl.sampling.max_output_tokens is None
+    assert ctrl.sampling.presence_penalty is None
+    assert ctrl.chat_agent.sampling == ctrl.sampling
+
+    # 2'. 初期モデルへ戻す: 再びプロファイル上書きを含めて適用される
+    ctrl.set_model("qwen2.5-coder:14b")
+    assert ctrl.sampling.temperature == 1.0
+    assert ctrl.sampling.presence_penalty == 0.4
+    assert ctrl.sampling.top_p == 0.95
+    assert ctrl.sampling.top_k == 20
+    assert ctrl.chat_agent.sampling == ctrl.sampling
+
+    # 3. /clear 実行後も現在のサンプリング設定が維持される
+    before = ctrl.sampling
+    ctrl.clear_session()
+    assert ctrl.sampling == before
+    assert ctrl.chat_agent.sampling == before

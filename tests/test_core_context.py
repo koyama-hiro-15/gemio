@@ -3,6 +3,7 @@ from dataclasses import fields
 from gemio.core.context import (
     DIAGNOSIS_CAUTION_CHARS,
     DIAGNOSIS_WARNING_CHARS,
+    COMPACTION_TEMPERATURE,
     ChatHistory,
     ChatSession,
     ChatTurn,
@@ -15,7 +16,7 @@ from gemio.core.context import (
     sanitize_pasted_text,
 )
 from gemio.core.llm_client import TokenUsageTracker
-from gemio.core.llm_types import ChatMessage, LLMResponse, TokenUsage, ToolCall
+from gemio.core.llm_types import ChatMessage, LLMResponse, SamplingConfig, TokenUsage, ToolCall
 from tests.helpers.fake_client import FakeLLMClient
 
 
@@ -403,5 +404,53 @@ def test_context_compactor_always_uses_auto_thinking_level():
     assert len(client.generate_calls) == 1
     sent_cfg = client.generate_calls[0].config
     assert sent_cfg is not None
+    assert sent_cfg.include_thoughts is False
+    assert sent_cfg.thinking_level == "auto"
+
+
+def test_context_compactor_uses_fixed_temperature_and_ignores_session_sampling():
+    """
+    ContextCompactor.compact() が temperature=0.2（COMPACTION_TEMPERATURE）固定・
+    他 6 項目 None・include_thoughts=False・thinking_level="auto" でリクエストし、
+    セッションのサンプリング設定を引き継がないこと
+    """
+    from gemio.core.agent import ChatAgent
+
+    client = FakeLLMClient()
+    session = ChatSession()
+    for i in range(1, 4):
+        session.history.append_turn(
+            _build_sample_turn(f"t{i}", f"質問 {i}", f"回答 {i}")
+        )
+
+    # 同一セッション・クライアントに非既定のサンプリング設定を持つ ChatAgent を紐づけておく
+    ChatAgent(
+        client=client,
+        session=session,
+        sampling=SamplingConfig(
+            temperature=1.2,
+            top_p=0.9,
+            top_k=50,
+            max_output_tokens=2048,
+            presence_penalty=0.5,
+            frequency_penalty=0.3,
+            seed=99,
+        ),
+    )
+
+    client.queue_response(LLMResponse(text="要約サマリ"))
+    res = ContextCompactor(client).compact(session.history, keep_recent_turns=1)
+
+    assert res.compacted is True
+    assert COMPACTION_TEMPERATURE == 0.2
+    sent_cfg = client.generate_calls[0].config
+    assert sent_cfg is not None
+    assert sent_cfg.temperature == 0.2
+    assert sent_cfg.top_p is None
+    assert sent_cfg.top_k is None
+    assert sent_cfg.max_output_tokens is None
+    assert sent_cfg.presence_penalty is None
+    assert sent_cfg.frequency_penalty is None
+    assert sent_cfg.seed is None
     assert sent_cfg.include_thoughts is False
     assert sent_cfg.thinking_level == "auto"

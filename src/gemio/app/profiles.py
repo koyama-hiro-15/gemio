@@ -305,7 +305,7 @@ def _parse_profile(name: str, raw_body: object) -> ConnectionProfile:
             "（`[profiles.<name>]`）として定義してください。"
         )
 
-    _reject_forbidden_secret_fields(name, raw_body)
+    _reject_forbidden_secret_fields(f"プロファイル '{name}'", raw_body)
     _reject_unknown_profile_fields(name, raw_body)
 
     raw_provider = _get_str_field(raw_body, "provider", name)
