@@ -1,7 +1,7 @@
 # 📘 Gemio ユーザーズマニュアル
 
 **作成日:** 2026年11月02日  
-**最終更新日:** 2026年12月14日  
+**最終更新日:** 2026年12月17日  
 **ステータス:** 運用中  
 **対象システム:** Gemio パッケージ & TUI (`src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/core/`, `src/gemio/project/`)  
 
@@ -445,6 +445,58 @@ python -m gemio --key-name gemini_work
 * **平文 `api_key` の記載は禁止**: `api_key` / `apikey` / `api_token` / `token` / `secret` / `password` / `authorization` 等のキーが含まれている場合は明示的に拒否され、`key_name` ＋ 環境変数 `GEMIO_API_KEY_<NAME>` の利用が案内されます。未知のキー（タイポ）やシンボリックリンク、1 MiB 超のファイルも拒否されます。
 * **CLI 引数による一時上書き**: プロファイルの値を基準に、`--provider` / `--base-url` / `-m` / `--key-name` / `--thinking` を明示指定すると、その項目だけが上書きされます（優先順位: **CLI 明示引数 > 適用プロファイル > 環境変数フォールバック > 組み込み既定値**）。
 * **`thinking` キー（思考の深度）**: プロファイルごとの既定の思考深度を登録できます。マージ優先順位は **CLI `--thinking` > プロファイル `thinking` > 既定値 `auto`** です。Gemini プロファイルで `none` / `max` を指定すると設定ファイル読込時にエラーとなります（`minimal` 等を利用してください）。`--list-profiles` の詳細行には `thinking=<level>` が表示されます。
+* **推論サンプリングパラメータ設定（`[models."<model_id>"]` / `[profiles.<name>]`）**:
+  モデルごとの推奨サンプリング値と、プロファイルごとの個別上書きを `~/.gemio/profiles.toml` に記述できます。設定は内部適用専用で、CLI オプションや画面表示は追加されません。
+
+  | パラメータ名 | 許容型 | 許容範囲・制約 | Gemini | OpenAI 互換 |
+  | :--- | :--- | :--- | :--- | :--- |
+  | **`temperature`** | `int \| float` | `0.0 <= x <= 2.0`（`float` 正規化） | `temperature` | `temperature` |
+  | **`top_p`** | `int \| float` | `0.0 <= x <= 1.0`（`float` 正規化） | `top_p` | `top_p` |
+  | **`top_k`** | `int` | `x >= 1` | `top_k` | `extra_body={"top_k": x}` |
+  | **`max_output_tokens`** | `int` | `x >= 1` | `max_output_tokens` | `max_tokens` |
+  | **`presence_penalty`** | `int \| float` | `-2.0 <= x <= 2.0`（`float` 正規化） | `presence_penalty` | `presence_penalty` |
+  | **`frequency_penalty`** | `int \| float` | `-2.0 <= x <= 2.0`（`float` 正規化） | `frequency_penalty` | `frequency_penalty` |
+  | **`seed`** | `int` | 任意の整数（範囲制限なし） | `seed` | `seed` |
+
+  * `bool` は全項目で拒否され、`NaN` / `inf` / `-inf` も拒否されます。`top_k` / `max_output_tokens` / `seed` は純粋な `int` のみ許可します（`20.0` 等の `float` は不可）。
+  * **未指定（`None`）の項目は API リクエストへキー自体を送信しません**（モデル／サーバー既定動作に委譲）。
+  * **TOML 設定例**:
+    ```toml
+    # ~/.gemio/profiles.toml
+    default_profile = "local-coding"
+
+    # トップレベル: モデルIDごとのサンプリングパラメータ定義
+    [models."qwen2.5-coder:14b"]
+    temperature = 0.6
+    top_p = 0.95
+    top_k = 20
+    max_output_tokens = 8192
+
+    [models."gemini-4-neon"]
+    temperature = 0.2
+    presence_penalty = 0.0
+
+    # プロファイル定義: モデル別設定をベースに個別フィールドを上書き可能
+    [profiles.local-coding]
+    provider = "openai"
+    base_url = "http://localhost:11434/v1"
+    model = "qwen2.5-coder:14b"
+    description = "ローカルコーディング用（モデル別設定をそのまま使用）"
+
+    [profiles.local-creative]
+    provider = "openai"
+    base_url = "http://localhost:11434/v1"
+    model = "qwen2.5-coder:14b"
+    temperature = 1.0          # モデル別設定の temperature=0.6 を上書き（top_p 等は継承）
+    presence_penalty = 0.4
+    description = "ローカル創作・ブレスト用"
+    ```
+  * **マージ優先順位**: **`[profiles.<name>]` の指定フィールド > `[models."<M>"]` の指定フィールド > 未指定（`None`）**。プロファイル側の上書きは、起動時に適用されたプロファイルの初期解決済みモデルと一致する場合のみ適用されます。
+  * **モデル切替時の追従**: `/model` や `ModelSelectModal` で別モデルへ切り替えると、旧プロファイルの上書きを引きずらず切替先モデルの `[models."<M_new>"]` のみが適用されます。元の初期モデルへ戻すと、再びプロファイル上書きを含む設定が適用されます。
+  * **`--provider` / `--base-url` 明示時**: `default_profile` は適用されませんが、`profiles.toml` が存在する場合は `[models."<model_id>"]` のみが自動適用されます。
+  * **`/compact` と `/clear`**: `/compact`（`ContextCompactor`）はセッションのサンプリング設定を引き継がず `temperature=0.2` 固定（他 6 項目は未指定）です。`/clear` 後は現在のサンプリング設定を維持します。
+  * **明示指定エラー時の非フォールバック**: 明示指定したパラメータが接続先モデル・サーバーで非対応（400 エラー等）となった場合、自動フォールバック（除去リトライ）は行わず、エラーとして処理を中断します（実行済みツール結果は保持）。
+  * **厳格バリデーション**: `[models."<model_id>"]` では平文の認証情報キー・未知キー・制御文字・256 文字超のモデル ID・重複モデル ID を拒否します。`--list-profiles` の出力にサンプリングパラメータは表示されません。
 * **`default_profile` の適用条件**: `-p` / `--profile` も `--provider` / `--base-url` も指定せずに起動した場合のみ適用されます。`--provider` または `--base-url` を明示指定した場合は、意図しないプロファイル混入を防ぐため `default_profile` は適用されません。
 * **`--list-profiles` による確認**: 登録プロファイル名（`default_profile` には `(default)` 印）、`provider`、`model`、`base_url`、参照先環境変数名と設定有無（`設定済` / `未設定`）、`description` を表示して終了します。**環境変数の値は絶対に表示されません**。TUI を起動しないため、非 TTY 環境（CI・パイプ実行）でも利用できます。
   ```bash
@@ -526,3 +578,4 @@ python -m gemio --key-name gemini_work
 | 2026-12-09 | AI Agent | 運用中 | `#023`（OpenAI 互換クライアント MVP / `v0.5.0`）に伴い、`--provider` / `--base-url` / `--model` オプション、`OPENAI_API_KEY` 省略可、および `/model` の OpenAI 直接入力仕様を追記。 |
 | 2026-12-11 | AI Agent | 運用中 | `#024`（`--key-name` ＆ 接続先プロファイル設定）に伴い、起動オプション一覧へ `--key-name` / `-p`（`--profile`）/ `--list-profiles` を追加し、7.2 節「複数接続先・複数アカウントの切り替え」（`GEMIO_API_KEY_<NAME>` の設定方法・許容文字・Fail-Fast 仕様、`~/.gemio/profiles.toml` の配置場所と TOML 例・平文キー禁止・4 層マージ・`default_profile` 適用条件・`--list-profiles`、`WelcomeBanner` の `Profile` / `KeyEnv` 表示）を追記。 |
 | 2026-12-14 | AI Agent | 運用中 | `#025`（思考の深度設定機能）に伴い、6.4 節「思考の深度（Thinking Depth）の設定 (`/thinking`, `/think`)」（プリセット一覧表・Gemini の `none`/`max` 制約・明示指定エラー時の中断原則・非対応モデル切替時の `auto` 自動リセット・`/clear` 後の維持・`ModelSelectModal` 統合操作・`StatusHeader` / `WelcomeBanner` 表示仕様）を新設し、以降の節番号を繰り下げ。7.1 節へ `--thinking <LEVEL>`、7.2 節の `profiles.toml` 例・説明へ `thinking` キーとマージ優先順位、`WelcomeBanner` の `Thinking` 行を追記。 |
+| 2026-12-17 | AI Agent | 運用中 | `#026`（推論サンプリングパラメータ設定機能）に伴い、7.2 節の `~/.gemio/profiles.toml` 説明へ `[models."<model_id>"]` / `[profiles.<name>]` による 7 パラメータ設定（型・許容範囲・プロバイダ別変換・TOML 設定例・マージ優先順位・モデル切替追従・`/compact` の `temperature=0.2` 固定・`/clear` 維持・明示指定エラー時の非フォールバック・厳格バリデーション）を追記。 |

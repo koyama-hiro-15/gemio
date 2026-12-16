@@ -229,6 +229,7 @@ python -m gemio --list-profiles        # 一覧とキー設定有無（値は非
 * `--provider` または `--base-url` を明示指定した場合は、`default_profile` は自動適用されません（明示指定を優先）。
 * `--list-profiles` は TUI を起動せず、非 TTY 環境（CI やパイプ実行）でも一覧を表示できます。
 * **`thinking` キー**（任意）でプロファイルごとの思考深度を登録できます。優先順位は **CLI `--thinking` > プロファイル `thinking` > 既定値 `auto`** です。Gemini プロファイルでは `none` / `max` を指定できません（設定ファイル読込時にエラーとなります）。`--list-profiles` の詳細行には `thinking=<level>` が表示されます。
+* **推論サンプリングパラメータ**（任意）: トップレベルの `[models."<model_id>"]`（モデル別）および `[profiles.<name>]`（プロファイル別上書き）で 7 項目（`temperature`, `top_p`, `top_k`, `max_output_tokens`, `presence_penalty`, `frequency_penalty`, `seed`）を設定できます。優先順位は **プロファイル > モデル別 > 未指定** で、未指定項目は API へ送信されません。`/compact` は `temperature=0.2` 固定、`/clear` 後も設定は維持されます。
 
 👉 詳しい設定例・`WelcomeBanner` の `Profile` / `KeyEnv` 表示仕様・トラブルシューティングは **[`manuals/01_USER_MANUAL.md`](./manuals/01_USER_MANUAL.md)** を参照してください。
 

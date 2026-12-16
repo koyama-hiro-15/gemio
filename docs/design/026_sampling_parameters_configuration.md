@@ -1,8 +1,8 @@
 # #026 推論サンプリングパラメータ設定機能 設計書
 
 **作成日:** 2026年12月16日  
-**最終更新日:** 2026年12月16日  
-**ステータス:** 設計完了（実装準備中）  
+**最終更新日:** 2026年12月17日  
+**ステータス:** 実装完了（現行）  
 **対象システム:** `src/gemio/core/{llm_types,client,openai_client,agent,context/compactor,__init__}.py`, `src/gemio/__init__.py`, `src/gemio/app/{profiles,config,controller,__init__}.py`, `tests/`  
 
 ### 【要約】
@@ -247,7 +247,7 @@ description = "ローカル創作・ブレスト用"
 ### 3.8 `src/gemio/app/controller.py` (`GemioController`)
 * `__init__` にて `self.sampling: SamplingConfig = self.config.resolve_sampling_for_model(self.current_model)` を初期化し、`ChatAgent(..., sampling=self.sampling)` へ渡す。
 * `set_model_and_sync_thinking()`（およびそのラッパー `set_model()`）にて、モデル切替後に `self.sampling = self.config.resolve_sampling_for_model(resolved)` を再計算し、`self.chat_agent.set_sampling(self.sampling)` を呼び出して同期する。
-* `reset_session()`（`/clear`）では `self.sampling` および `self.chat_agent.sampling` を維持する。
+* `clear_session()`（`/clear`）では `self.sampling` および `self.chat_agent.sampling` を維持する。
 
 ### 3.9 公開エクスポート (`core/__init__.py`, `gemio/__init__.py`)
 * `SAMPLING_PARAM_FIELDS`, `SamplingConfig`, `COMPACTION_TEMPERATURE` を `gemio.core` および `gemio` の `__all__` に追加する。
@@ -290,3 +290,4 @@ description = "ローカル創作・ブレスト用"
 | 日付 | 更新者 | ステータス | 変更内容の要約 |
 | :--- | :--- | :--- | :--- |
 | 2026-12-16 | AI Agent | 設計完了（実装準備中） | 初版作成。7 種のサンプリングパラメータ仕様、`profiles.toml` の `[models."..."]` / `[profiles.<name>]` スキーマ、マージ優先順位、および Stage 1〜3 実装計画を策定。 |
+| 2026-12-17 | AI Agent | 実装完了（現行） | Stage 1〜3 実装完了。Core 層（`llm_types` / `client` / `openai_client` / `agent` / `context/compactor`）、App 層（`profiles` / `config` / `controller`）、テスト整備およびドキュメント同期を完了し、全 411 テスト PASS を確認。 |

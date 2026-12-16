@@ -567,3 +567,15 @@
   - **検証・ドキュメント同期**:
     - `tests/` の全 18 モジュール・**312 テスト PASS（失敗 0・エラー 0・警告 0）** を確認（`test_architecture_boundaries.py` の AST 境界ガード含む）。
     - `docs/design/025_thinking_depth_configuration.md`（ステータス `実装完了（現行）`・Stage 1〜4 完了）、`docs/README.md`, `docs/PROJECT_SUMMARY.md`, `README.md`, `CHANGELOG.md`, `manuals/{01,07,08,09}_*.md` を最新仕様へ同期。
+- **2026年12月17日**: 推論サンプリングパラメータ設定機能の実装完了（設計書 `#026` / Stage 1〜3 完了）
+  - **Core 層：中立サンプリング型・プロバイダ別変換・要約圧縮の固定温度化 (`src/gemio/core/`)**:
+    - `llm_types.py` に `SAMPLING_PARAM_FIELDS`（7 項目）、`validate_sampling_values()`、不変データクラス `SamplingConfig`（`is_empty` / `merge_with()`）を追加し、`GenerationConfig` の 7 フィールド（`temperature`, `top_p`, `top_k`, `max_output_tokens`, `presence_penalty`, `frequency_penalty`, `seed`）を既定 `None` へ拡張。`bool`・`NaN`/`Inf`・範囲外・整数系への `float` 指定を厳格拒否。
+    - `client.py` の `_to_genai_config()` で 7 パラメータを同名キーへ変換（未指定はキー自体を送信しない）、`openai_client.py` の `_to_openai_kwargs()` で `max_output_tokens` ➔ `max_tokens`、`top_k` ➔ `extra_body={"top_k": ...}` へ変換。明示指定時の 400 エラーは非フォールバックで即時送出。
+    - `agent.py` に `sampling` 引数・`set_sampling()` を追加し、`temperature=0.0` ハードコードを撤廃。`context/compactor.py` に `COMPACTION_TEMPERATURE = 0.2` を定義し、`/compact` はセッション設定を引き継がず `temperature=0.2` 固定（他 6 項目は未指定）へ変更。
+  - **App 層：`profiles.toml` スキーマ拡張・マージ解決・モデル切替追従 (`src/gemio/app/`)**:
+    - `profiles.py` に `ALLOWED_MODEL_FIELDS` / `MAX_MODEL_ID_LENGTH` を追加し、`ConnectionProfile.sampling` と `ProfileCatalog.model_sampling` を新設。`[models."<model_id>"]` の平文機密キー拒否・未知キー拒否・制御文字/長さ上限/重複 ID 検証・7 パラメータの厳格バリデーションを実装。
+    - `config.py` に `profile_sampling` / `profile_model_id` / `model_sampling_entries` と `resolve_sampling_for_model()` を追加し、**プロファイル > モデル別 > 未指定** のマージ優先順位および `--provider` / `--base-url` 明示時の `[models."..."]` 自動適用を実装。
+    - `controller.py` で起動時適用・`set_model_and_sync_thinking()` でのモデル切替時同期（別モデル切替時は旧プロファイル上書き解除、初期モデル復帰時は再適用）・`clear_session()` 時の設定維持を実装。
+  - **検証・ドキュメント同期**:
+    - `tests/` の全 18 モジュール・**411 テスト PASS（失敗 0・エラー 0）** を確認（`test_architecture_boundaries.py` の AST 境界ガード含む）。
+    - `docs/design/026_sampling_parameters_configuration.md`（ステータス `実装完了（現行）`・Stage 1〜3 完了）、`docs/README.md`, `docs/PROJECT_SUMMARY.md`, `README.md`, `CHANGELOG.md`, `manuals/{01,07,08}_*.md` を最新仕様へ同期。

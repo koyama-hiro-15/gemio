@@ -10,9 +10,17 @@
 
 ## [Unreleased]
 
-OpenAI 互換サーバーや複数アカウント環境の切り替えを安全かつ簡単にするため、**プレフィックス固定キー識別子（`--key-name`）** と **接続先プロファイル設定（`~/.gemio/profiles.toml`）** を導入しました（`#024`）。あわせて、Gemini / OpenAI 互換の双方で AI の推論深度を制御できる **思考の深度（Thinking Depth）設定機能** を追加しました（`#025`）。
+OpenAI 互換サーバーや複数アカウント環境の切り替えを安全かつ簡単にするため、**プレフィックス固定キー識別子（`--key-name`）** と **接続先プロファイル設定（`~/.gemio/profiles.toml`）** を導入しました（`#024`）。あわせて、Gemini / OpenAI 互換の双方で AI の推論深度を制御できる **思考の深度（Thinking Depth）設定機能** を追加しました（`#025`）。さらに、`~/.gemio/profiles.toml` から 7 種の推論サンプリングパラメータをモデル別・プロファイル別に設定できる **推論サンプリングパラメータ設定機能** を追加しました（`#026`）。
 
 ### Added（追加）
+- **推論サンプリングパラメータ設定機能 (`#026`)**:
+  - 7 種の推論サンプリング・生成パラメータ（`temperature`, `top_p`, `top_k`, `max_output_tokens`, `presence_penalty`, `frequency_penalty`, `seed`）を `~/.gemio/profiles.toml` から設定できるようにしました。
+  - トップレベルの `[models."<model_id>"]`（モデル別設定）と `[profiles.<name>]`（プロファイル別上書き）の双方に対応し、優先順位は **プロファイル > モデル別 > 未指定** です。
+  - `--provider` / `--base-url` を明示指定した起動時（`default_profile` 非適用時）でも `[models."<model_id>"]` を自動適用します。
+  - `/model` や `ModelSelectModal` によるモデル切替時に自動追従します（別モデルへ切り替えた場合は旧プロファイルの上書きを解除し、初期モデルへ戻した場合は再適用）。
+  - プロバイダ別にマッピングします（Gemini は同名パラメータ、OpenAI 互換は `max_output_tokens` ➔ `max_tokens`、`top_k` ➔ `extra_body={"top_k": ...}`）。
+  - 明示指定したパラメータが非対応で 400 エラーが返った場合は、自動フォールバックせず処理を中断します。
+  - `/clear`（セッションリセット）後もサンプリング設定を維持します。
 - **思考の深度（Thinking Depth）設定機能 (`#025`)**:
   - 共通プリセット **8 種**（`auto`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`）を追加しました。数値トークンバジェット（`thinking_budget` の数値直接指定）は非対応です。
   - プロバイダ別に対応値が異なります。**Gemini** は `ThinkingConfig.thinking_level` へ変換し `none` / `max` は指定不可（`auto`, `minimal`, `low`, `medium`, `high`, `xhigh` の 6 種）、**OpenAI 互換** は `reasoning_effort` へ変換し全 8 種が指定可能です（`auto` 時はキー自体を送信しません）。
@@ -30,7 +38,15 @@ OpenAI 互換サーバーや複数アカウント環境の切り替えを安全�
   - `--list-profiles` を追加し、登録プロファイル一覧・`default_profile` 印・参照先環境変数の設定有無（値は非表示）を **非 TTY 環境でも** 表示できます。
   - `WelcomeBanner` に `Profile` / `KeyEnv` 行を追加しました（環境変数の値は一切表示しません）。
 
+### Changed（変更）
+- **未指定パラメータの非送信方針への統一と `/compact` の固定温度化 (`#026`)**:
+  - サンプリング 7 パラメータは未指定（`None`）の場合に API リクエストへキー自体を送信しない方針へ統一し、`ChatAgent` の `temperature=0.0` ハードコードを撤廃しました。
+  - `/compact`（`ContextCompactor`）はセッションのサンプリング設定を引き継がず、`temperature=0.2` 固定（その他 6 項目は未指定）へ変更しました。
+
 ### Security（セキュリティ）
+- **モデル別サンプリング設定の厳格なバリデーション (`#026`)**:
+  - `[models."<model_id>"]` テーブルに対して、平文の認証情報キー拒否・未知キー拒否・制御文字/長さ上限（256 文字）/重複モデル ID の検証を実施します。
+  - 7 パラメータすべてで型（`bool`・`NaN`・`Inf` を拒否）および範囲（`temperature` 0.0〜2.0、`top_p` 0.0〜1.0、`presence_penalty` / `frequency_penalty` -2.0〜2.0、`top_k` / `max_output_tokens` 1 以上）を厳格に検証します。
 - **プロファイル設定ファイルの厳格な安全性検証 (`#024`)**:
   - 平文の認証情報キー（`api_key`, `apikey`, `api_token`, `token`, `secret`, `password`, `authorization`）の記載を明示拒否し、`key_name` ＋ 環境変数 `GEMIO_API_KEY_<NAME>` の利用を案内します。
   - シンボリックリンク、通常ファイル以外、1 MiB 超のサイズ、UTF-8 以外、未知キー（タイポ）を拒否します。

@@ -1,12 +1,12 @@
 # 🛠️ Gemio コントリビューション & 拡張開発ガイド
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年12月14日  
+**最終更新日:** 2026年12月17日  
 **ステータス:** 運用中  
 **対象システム:** Gemio リポジトリ全体 (`src/gemio/`, `examples/`, `tests/`, `manuals/`, `docs/`, `Dockerfile`, `compose.yaml`)  
 
 ### 【要約】
-本マニュアルは、Gemio本体への機能追加・バグ修正・コードレビューを行うコントリビューター向けの実践開発ガイドです。開発環境の構築、厳守すべきアーキテクチャ制約、よく行う機能拡張（スラッシュコマンド追加、Projectツール追加、標準スキル追加、Core基盤APIのUI接続）の具体的な実装手順、セキュリティ定数変更時の同期チェックリスト、全18モジュールの単体・AST境界テスト設計、およびドキュメント運用ルールを定めます。
+本マニュアルは、Gemio本体への機能追加・バグ修正・コードレビューを行うコントリビューター向けの実践開発ガイドです。開発環境の構築、厳守すべきアーキテクチャ制約、よく行う機能拡張（スラッシュコマンド追加、Projectツール追加、標準スキル追加、Core基盤APIのUI接続）の具体的な実装手順、セキュリティ定数変更時の同期チェックリスト、全18モジュール（全 411 テスト）の単体・AST境界テスト設計、およびドキュメント運用ルールを定めます。
 （※内部構造や各クラスの仕様詳細については、先に **[`07_ARCHITECTURE_REFERENCE.md`](./07_ARCHITECTURE_REFERENCE.md)** を参照してください。）
 
 ---
@@ -183,22 +183,22 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 
 ### 5.1 全18テストモジュールの責務一覧
 
-`tests/` 配下は、パッケージ構造・リファレンス拡張ツール・アーキテクチャ境界ガードに対応する18モジュール（＋共通フェイク `tests/helpers/fake_client.py`）に整理されています。
+`tests/` 配下は、パッケージ構造・リファレンス拡張ツール・アーキテクチャ境界ガードに対応する18モジュール（＋共通フェイク `tests/helpers/fake_client.py`）に整理されています。現在のテストスイートは全 411 テストで構成され、全件 PASS を確認しています。
 
 | レイヤー | テストファイル | 主な検証内容 |
 | :--- | :--- | :--- |
-| **Core** | `tests/test_core_llm_types.py` | `llm_types.py` / `llm_client.py` の外部SDK非依存検証、中立型ファクトリ・`with_text()` ペイロードクリア、`TokenUsageTracker` 中立型集計、`FakeLLMClient` の単体動作、および `GenerationConfig.thinking_level` の既定値（`"auto"`）・明示指定・不変性（`#025`） |
-| **Core (SDK境界)** | `tests/test_core_client_and_models.py` | **唯一の `google.genai` 境界テスト**: `ModelInfo`・判定・エイリアス・プロバイダ別 `resolve_model_name()`、`GenAIClient` の中立型⇄`types.*` 往復・`thought_signature` 保持・動的カタログ・`models.get()` フォールバック・Thinking 400フォールバック・503リトライ・`FunctionDeclaration.from_callable` 互換、および `#025`（`normalize_thinking_level` / `get_supported_thinking_levels` のプロバイダ別検証、`_to_genai_config()` の各プリセット変換と `include_thoughts=True` 維持、`auto` 時の 400 フォールバック維持 vs 明示指定時の即時送出・`_thinking_disabled_models` 非汚染） |
-| **Core (SDK境界)** | `tests/test_core_openai_client.py` | **唯一の `openai` 境界テスト**: `OpenAICompatClient` の初期化（ダミーキー補完・`OPENAI_BASE_URL`・`max_retries=0`）、MVP 固定動作、Chat Completions メッセージ/ツール/`usage` 正規化、壊れた引数 JSON の `ToolCall.parse_error` 再試行、`openai` 例外リトライ判定、および `#025`（`_to_openai_kwargs()` の `auto` 時 `reasoning_effort` 未送信・`none`〜`max` の送信、400 `BadRequestError` の即時送出） |
-| **Core** | `tests/test_core_context.py` | `FakeLLMClient` と `ChatMessage` による `ChatTurn` 履歴管理・`rewind`・範囲抽出・Markdown整形、`MaterialStore`、入力テキスト診断、`ContextCompactor`（`#025`: `include_thoughts=False` / `thinking_level="auto"` 固定）、`ChatSession` 先頭注入 |
+| **Core** | `tests/test_core_llm_types.py` | `llm_types.py` / `llm_client.py` の外部SDK非依存検証、中立型ファクトリ・`with_text()` ペイロードクリア、`TokenUsageTracker` 中立型集計、`FakeLLMClient` の単体動作、`GenerationConfig.thinking_level` の既定値（`"auto"`）・明示指定・不変性（`#025`）、および `#026`（`SAMPLING_PARAM_FIELDS` / `SamplingConfig` の正常系・境界値・`bool`/`NaN`/`Inf`/範囲外/型不正拒否・`merge_with()`・`GenerationConfig` 7 項目の既定 `None`） |
+| **Core (SDK境界)** | `tests/test_core_client_and_models.py` | **唯一の `google.genai` 境界テスト**: `ModelInfo`・判定・エイリアス・プロバイダ別 `resolve_model_name()`、`GenAIClient` の中立型⇄`types.*` 往復・`thought_signature` 保持・動的カタログ・`models.get()` フォールバック・Thinking 400フォールバック・503リトライ・`FunctionDeclaration.from_callable` 互換、`#025`（`normalize_thinking_level` / `get_supported_thinking_levels` のプロバイダ別検証、`_to_genai_config()` の各プリセット変換と `include_thoughts=True` 維持、`auto` 時の 400 フォールバック維持 vs 明示指定時の即時送出・`_thinking_disabled_models` 非汚染）、および `#026`（`_to_genai_config()` の 7 パラメータ送信・未指定時キー非送信・明示指定 400 エラー非フォールバック） |
+| **Core (SDK境界)** | `tests/test_core_openai_client.py` | **唯一の `openai` 境界テスト**: `OpenAICompatClient` の初期化（ダミーキー補完・`OPENAI_BASE_URL`・`max_retries=0`）、MVP 固定動作、Chat Completions メッセージ/ツール/`usage` 正規化、壊れた引数 JSON の `ToolCall.parse_error` 再試行、`openai` 例外リトライ判定、`#025`（`_to_openai_kwargs()` の `auto` 時 `reasoning_effort` 未送信・`none`〜`max` の送信、400 `BadRequestError` の即時送出）、および `#026`（`_to_openai_kwargs()` の 7 パラメータ送信・`max_output_tokens` ➔ `max_tokens`・`top_k` の `extra_body` 経由送信・未指定時 `extra_body` 非付与） |
+| **Core** | `tests/test_core_context.py` | `FakeLLMClient` と `ChatMessage` による `ChatTurn` 履歴管理・`rewind`・範囲抽出・Markdown整形、`MaterialStore`、入力テキスト診断、`ContextCompactor`（`#025`: `include_thoughts=False` / `thinking_level="auto"` 固定、`#026`: `temperature=0.2`（`COMPACTION_TEMPERATURE`）固定・セッション設定非波及）、`ChatSession` 先頭注入 |
 | **Core** | `tests/test_core_tools_and_prompts.py` | 標準日時ツール、`ToolRegistry` / `StaticToolProvider`、`ToolPolicy` 4×3承認マトリクス・`ToolExecutionGuard` パイプライン・`ToolQuotaManager`・`ToolRuntimeContext`・Spotlighting、`~/.gemio/tools/` ロード・`.gemio/tools/` 未実行スキャンと物理パス秘匿、`agent_tools` と `agent_toolsets` の一致検証、`SystemPromptComposer` |
 | **Core** | `tests/test_core_tool_schema.py` | Python 関数 ➔ OpenAI JSON Schema 変換（`core/tools/schema.py`）：プリミティブ・コレクション・`Literal`・`Optional`/`Union`・文字列アノテーション・Google スタイル Docstring 解析、および Gemio 全実ツールの変換検証 |
 | **Core** | `tests/test_core_skills_and_dynamic_tools.py` | `parse_skill_markdown`、固定3箇所からの `SkillLoader`・優先上書き・遅延ロード例外時のパス秘匿、`DynamicToolsetProvider` (`request_tools`) と `activate_skill` の `FakeLLMClient` ループ途中即時反映 |
-| **Core** | `tests/test_core_agent_chat.py` | `FakeLLMClient` による `ChatAgent` のFunction Callingループ、`ask_user` / Abort時の複数 `ToolCall` ペア整合性、ループ上限継続とロールバック、エラー中断時のツール結果保持、`MaterialStore` 操作非露出検証、および `#025`（`ChatAgent` からの `thinking_level` 伝播・`set_thinking_level()`、明示指定エラー時の中断と実行済みツール結果保持） |
+| **Core** | `tests/test_core_agent_chat.py` | `FakeLLMClient` による `ChatAgent` のFunction Callingループ、`ask_user` / Abort時の複数 `ToolCall` ペア整合性、ループ上限継続とロールバック、エラー中断時のツール結果保持、`MaterialStore` 操作非露出検証、`#025`（`ChatAgent` からの `thinking_level` 伝播・`set_thinking_level()`、明示指定エラー時の中断と実行済みツール結果保持）、および `#026`（既定 `sampling` が空・`temperature=0.0` 撤廃・`sampling` 引数と `set_sampling()` の `_build_generation_config()` / `generate()` 反映） |
 | **Project** | `tests/test_project_base.py` | ファイル操作一式、パストラバーサル・シンボリックリンク遮断、機密ファイル/ディレクトリ・`.git`・`.devcontainer`・`.gemio`・`*.egg-info` 保護、BFS探索と省略通知、3段階承認、サーキットブレーカー（`ToolExecutionGuard` との共有CB相互遮断含む） |
 | **Project** | `tests/test_project_developer.py` | コンテナ実体判定、脱獄構成の `SandboxSecurityError` 拒否、環境変数スクラブ、値非保持の機密キー名検出、`parse_proc_mountinfo` / `classify_workspace_entry` / `inspect_sandbox_status`、`run_sandbox_command` 全文表示・タイムアウト・プロセスキル |
-| **App** | `tests/test_app_controller_and_commands.py` | `app/` のUI非依存AST検査、`AppConfig`、全スラッシュコマンド解析（`/tools`, `/materials`, `/thinking` 含む）、`GemioController` の `client_factory` DI・APIキー遅延設定・TOFU 信頼ストア・オンデマンドシークレット・クォータ制御・資料管理API・安全なターン中断、および `#025`（`ThinkingCommand` 解析、`AppConfig` の `--thinking` > プロファイル > 既定値マージ、起動時ケース A の `auto` リセット＋警告、対話中ケース B の `auto` 維持＋警告、モデル切替ケース C の `auto` 自動リセット、`/clear` 後の設定維持） |
-| **App** | `tests/test_app_profiles.py` | `~/.gemio/profiles.toml` の読込・検証（`ConnectionProfile` / `ProfileCatalog` / `load_profile_catalog` / `format_profiles_listing`）、未知キー・平文シークレット・シンボリックリンク・サイズ超過の拒否、`default_profile` 検証、`--list-profiles` 出力、および `#025`（`thinking` キーの読込・不正値拒否・Gemini での `none`/`max` 拒否・`thinking=<level>` 表示） |
+| **App** | `tests/test_app_controller_and_commands.py` | `app/` のUI非依存AST検査、`AppConfig`、全スラッシュコマンド解析（`/tools`, `/materials`, `/thinking` 含む）、`GemioController` の `client_factory` DI・APIキー遅延設定・TOFU 信頼ストア・オンデマンドシークレット・クォータ制御・資料管理API・安全なターン中断、`#025`（`ThinkingCommand` 解析、`AppConfig` の `--thinking` > プロファイル > 既定値マージ、起動時ケース A の `auto` リセット＋警告、対話中ケース B の `auto` 維持＋警告、モデル切替ケース C の `auto` 自動リセット、`/clear` 後の設定維持）、および `#026`（起動時サンプリング適用、`/model` 切替時の自動追従（別モデル切替時の旧プロファイル上書き解除・初期モデル復帰時の再適用）、`clear_session()` 後の設定維持） |
+| **App** | `tests/test_app_profiles.py` | `~/.gemio/profiles.toml` の読込・検証（`ConnectionProfile` / `ProfileCatalog` / `load_profile_catalog` / `format_profiles_listing`）、未知キー・平文シークレット・シンボリックリンク・サイズ超過の拒否、`default_profile` 検証、`--list-profiles` 出力、`#025`（`thinking` キーの読込・不正値拒否・Gemini での `none`/`max` 拒否・`thinking=<level>` 表示）、および `#026`（`[models."<model_id>"]` / `[profiles.<name>]` の読込・厳格バリデーション・平文機密キー/未知キー拒否・`AppConfig` のマージ優先順位（プロファイル > モデル別 > 未指定）・`--provider`/`--base-url` 指定時の `[models."..."]` 自動適用） |
 | **TUI** | `tests/test_tui_app.py` | `FakeLLMClient` 注入による最小 `80×24` 4ゾーンマウント、`PromptComposer` キー操作・Undo全消去、生テキスト保持描画 vs Markdown描画、`ActivityGroup` / `SummaryCard` 折りたたみ、`MaterialsModal` 登録資料の注入、`Esc` ターン中断、および `#025`（`StatusHeader` の `auto` 省略 / 非 `auto` 併記、`WelcomeBanner` の `Thinking` 行、`/thinking` コマンド実行） |
 | **TUI** | `tests/test_tui_modals.py` | `FakeLLMClient` 注入による全 `ModalScreen`（`ToolsModal`, `ProjectToolsTrustModal`, `ToolQuotaModal`, `SecretInputModal`, `MaterialsModal`, `ModelSelectModal` 等）の80×24表示・TOFU・オンデマンド入力・クォータ・`Ctrl+P` コマンドパレット往復検証、および `#025`（`ModelSelectModal` のプロバイダ別プリセット表示（Gemini 6 種 / OpenAI 8 種）・注記表示・モデル非変更での深度のみ適用・`ModelSelectResult` 返却・非対応モデル切替時の `auto` リセット） |
 | **TUI** | `tests/test_tui_links_and_redraw.py` | `FakeLLMClient` 注入による Markdown リンククリック一元処理（Webリンク / ローカルファイルプレビュー / 機密ブロック）および画面復旧（`Ctrl+L` / `F8` / `/redraw` / Footer） |
@@ -281,3 +281,4 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 | 2026-12-05 | AI Agent | 運用中 | `#021` 完了（`v0.4.1`）に伴い、SDK依存1ファイル局所化＆AST境界ガード規約、`FakeLLMClient` テスト作成鉄則、および全15テストモジュール一覧へ更新。 |
 | 2026-12-09 | AI Agent | 運用中 | `#023` 完了（`v0.5.0`）に伴い、`openai` SDK 1ファイル局所化＆AST境界ガード規約、`core/tools/schema.py`、および全17テストモジュール一覧へ更新。 |
 | 2026-12-14 | AI Agent | 運用中 | `#025`（思考の深度設定機能）完了に伴い、5.1 節を **全18テストモジュール**構成へ同期し、`tests/test_app_profiles.py` の行を追加。各テストファイルの検証観点へ `#025`（`GenerationConfig.thinking_level`、`normalize_thinking_level` / `get_supported_thinking_levels`、`_to_genai_config()` / `_to_openai_kwargs()` の深度変換と非フォールバック、`ContextCompactor` の `auto` 固定、`ChatAgent` の深度伝播、`ThinkingCommand` と 3 ケース整合制御、`--thinking`、`StatusHeader` / `WelcomeBanner` / `ModelSelectModal` の表示・操作）を反映。 |
+| 2026-12-17 | AI Agent | 運用中 | `#026`（推論サンプリングパラメータ設定機能）完了に伴い、テストスイートが全 18 モジュール・**全 411 テスト PASS** である旨を反映し、各テストファイルの検証観点へ `#026`（`SamplingConfig` の厳格バリデーション・`merge_with()`、`_to_genai_config()` / `_to_openai_kwargs()` の 7 パラメータ変換と非フォールバック、`ContextCompactor` の `temperature=0.2` 固定、`ChatAgent` の `sampling` / `set_sampling()`、`[models."..."]` / `[profiles.<name>]` の読込・検証・マージ優先順位、`GemioController` の起動時適用・モデル切替追従・`clear_session()` 維持）を追記。 |
