@@ -259,11 +259,17 @@ def test_generation_config_thinking_level_default_explicit_and_frozen():
     # 既存フィールドの既定値が維持されていること
     assert default_cfg.system_instruction == ""
     assert default_cfg.tools == ()
-    assert default_cfg.temperature == 0.0
+    assert default_cfg.temperature is None
     assert default_cfg.response_mime_type == "text/plain"
     assert default_cfg.include_thoughts is False
     assert default_cfg.disable_automatic_function_calling is True
     assert default_cfg.max_output_tokens is None
+    # サンプリング 7 パラメータは既定値 None（未指定＝API へキー自体を送信しない）
+    assert default_cfg.top_p is None
+    assert default_cfg.top_k is None
+    assert default_cfg.presence_penalty is None
+    assert default_cfg.frequency_penalty is None
+    assert default_cfg.seed is None
 
     explicit_cfg = GenerationConfig(include_thoughts=True, thinking_level="high")
     assert explicit_cfg.thinking_level == "high"

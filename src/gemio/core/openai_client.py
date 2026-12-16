@@ -401,10 +401,22 @@ class OpenAICompatClient(LLMClient):
         if config is None:
             return kwargs
 
+        # サンプリング・生成パラメータ: 未指定（None）の項目はキー自体を送信しない
         if config.temperature is not None:
             kwargs["temperature"] = config.temperature
+        if config.top_p is not None:
+            kwargs["top_p"] = config.top_p
         if config.max_output_tokens is not None:
             kwargs["max_tokens"] = config.max_output_tokens
+        if config.presence_penalty is not None:
+            kwargs["presence_penalty"] = config.presence_penalty
+        if config.frequency_penalty is not None:
+            kwargs["frequency_penalty"] = config.frequency_penalty
+        if config.seed is not None:
+            kwargs["seed"] = config.seed
+        # top_k は OpenAI 公式パラメータではないため extra_body 経由でのみ送信する
+        if config.top_k is not None:
+            kwargs["extra_body"] = {"top_k": config.top_k}
         if config.response_mime_type == "application/json":
             kwargs["response_format"] = {"type": "json_object"}
         if config.tools:

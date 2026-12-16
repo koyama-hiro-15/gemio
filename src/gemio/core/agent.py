@@ -11,7 +11,12 @@ from gemio.core.context.history import ChatTurn
 from gemio.core.context.session import ChatSession
 from gemio.core.exceptions import AgentExecutionAborted
 from gemio.core.llm_client import LLMClient
-from gemio.core.llm_types import ChatMessage, GenerationConfig, LLMResponse
+from gemio.core.llm_types import (
+    ChatMessage,
+    GenerationConfig,
+    LLMResponse,
+    SamplingConfig,
+)
 from gemio.core.models import (
     DEFAULT_THINKING_LEVEL,
     AgentLogCategory,
@@ -86,6 +91,7 @@ class ChatAgent:
         on_prompt_start: Callable[[], None] | None = None,
         on_prompt_end: Callable[[], None] | None = None,
         thinking_level: str = DEFAULT_THINKING_LEVEL,
+        sampling: SamplingConfig | None = None,
     ) -> None:
         self.client: LLMClient = client
         self.tool_provider: ToolProvider = tool_provider or StaticToolProvider.from_functions(
@@ -104,6 +110,9 @@ class ChatAgent:
         self.on_prompt_start = on_prompt_start
         self.on_prompt_end = on_prompt_end
         self.thinking_level: str = self._normalize_thinking_level(thinking_level)
+        self.sampling: SamplingConfig = (
+            sampling if sampling is not None else SamplingConfig()
+        )
 
     @staticmethod
     def _normalize_thinking_level(level: str | None) -> str:
@@ -125,6 +134,16 @@ class ChatAgent:
         """
         self.thinking_level = self._normalize_thinking_level(level)
 
+    def set_sampling(self, sampling: SamplingConfig | None) -> None:
+        """
+        推論サンプリング・生成パラメータ設定を差し替えます。
+
+        Args:
+            sampling: 新しいサンプリング設定。`None` 指定時は全項目未指定の
+                `SamplingConfig()` へリセットします。
+        """
+        self.sampling = sampling if sampling is not None else SamplingConfig()
+
     @property
     def tools(self) -> list[Callable]:
         """現在有効化されているツール関数のリストを返します。"""
@@ -136,15 +155,21 @@ class ChatAgent:
         return self.prompt_composer.compose()
 
     def _build_generation_config(self) -> GenerationConfig:
-        """現在のイテレーション時点におけるシステムインストラクション・有効ツール・Thinking設定から中立生成設定を構築します。"""
+        """現在のイテレーション時点におけるシステムインストラクション・有効ツール・Thinking設定・サンプリング設定から中立生成設定を構築します。"""
         return GenerationConfig(
             system_instruction=self.prompt_composer.compose(),
             tools=tuple(self.tool_provider.get_active_tools()),
-            temperature=0.0,
+            temperature=self.sampling.temperature,
             response_mime_type="text/plain",
             include_thoughts=self.client.supports_thinking(),
             thinking_level=self.thinking_level,
             disable_automatic_function_calling=True,
+            max_output_tokens=self.sampling.max_output_tokens,
+            top_p=self.sampling.top_p,
+            top_k=self.sampling.top_k,
+            presence_penalty=self.sampling.presence_penalty,
+            frequency_penalty=self.sampling.frequency_penalty,
+            seed=self.sampling.seed,
         )
 
     def get_token_usage(self) -> dict[str, int]:

@@ -346,12 +346,23 @@ class GenAIClient(LLMClient):
         sdk_cfg: dict[str, Any] = {}
         if config.response_mime_type:
             sdk_cfg["response_mime_type"] = config.response_mime_type
+        # サンプリング・生成パラメータ: 未指定（None）の項目はキー自体を送信しない
         if config.temperature is not None:
             sdk_cfg["temperature"] = config.temperature
+        if config.top_p is not None:
+            sdk_cfg["top_p"] = config.top_p
+        if config.top_k is not None:
+            sdk_cfg["top_k"] = config.top_k
         if config.system_instruction:
             sdk_cfg["system_instruction"] = config.system_instruction
         if config.max_output_tokens is not None:
             sdk_cfg["max_output_tokens"] = config.max_output_tokens
+        if config.presence_penalty is not None:
+            sdk_cfg["presence_penalty"] = config.presence_penalty
+        if config.frequency_penalty is not None:
+            sdk_cfg["frequency_penalty"] = config.frequency_penalty
+        if config.seed is not None:
+            sdk_cfg["seed"] = config.seed
 
         if config.tools:
             sdk_cfg["tools"] = list(config.tools)

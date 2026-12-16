@@ -1,4 +1,5 @@
 from gemio.core.context.compactor import (
+    COMPACTION_TEMPERATURE,
     CompactionResult,
     ContextCompactor,
     DEFAULT_COMPACTION_INSTRUCTION,
@@ -32,6 +33,7 @@ __all__ = [
     "diagnose_user_pasted_text",
     "sanitize_pasted_text",
     "DEFAULT_COMPACTION_INSTRUCTION",
+    "COMPACTION_TEMPERATURE",
     "CompactionResult",
     "ContextCompactor",
     "ChatSession",
