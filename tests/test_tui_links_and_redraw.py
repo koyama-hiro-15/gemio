@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
+import pytest
 from rich.console import Console
 from textual.widgets import Button, Footer, Markdown, Static
 
@@ -19,6 +20,8 @@ from gemio.tui.links import (
 )
 from gemio.tui.widgets import TurnWidget
 from tests.helpers.fake_client import FakeLLMClient
+
+pytestmark = pytest.mark.tui
 
 
 def _render_plain(widget, width: int = 80) -> str:

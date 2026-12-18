@@ -1,5 +1,7 @@
+import time
 from unittest.mock import MagicMock, patch
 
+import pytest
 from textual.command import CommandPalette
 from textual.widgets import DataTable, Input
 
@@ -30,6 +32,33 @@ from gemio.tui import (
     TrustConsentModal,
 )
 from tests.helpers.fake_client import FakeLLMClient
+
+pytestmark = pytest.mark.tui
+
+
+async def _wait_for_screen(app, pilot, screen_type, timeout: float = 10.0):
+    """指定の ModalScreen が表示・マウントされるまで実時間タイムアウト付きで待機します。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if isinstance(app.screen, screen_type):
+            await pilot.pause()
+            return app.screen
+        await pilot.pause(0.02)
+    raise AssertionError(
+        f"{screen_type.__name__} did not appear within {timeout}s "
+        f"(current screen: {type(app.screen).__name__})"
+    )
+
+
+async def _wait_for_condition(pilot, predicate, timeout: float = 10.0, desc: str = "condition"):
+    """任意の条件が真になるまで実時間タイムアウト付きで待機します。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            await pilot.pause()
+            return
+        await pilot.pause(0.02)
+    raise AssertionError(f"{desc} was not satisfied within {timeout}s")
 
 
 async def test_production_approval_ask_user_and_iteration_limit_modals(tmp_path):
@@ -75,27 +104,15 @@ async def test_production_approval_ask_user_and_iteration_limit_modals(tmp_path)
         await pilot.press("ctrl+j")
 
         # 1. AskUserModal が開く -> 数字キー '2' で "beta.txt" を即選択
-        for _ in range(40):
-            await pilot.pause(0.02)
-            if isinstance(app.screen, AskUserModal):
-                break
-        assert isinstance(app.screen, AskUserModal)
+        await _wait_for_screen(app, pilot, AskUserModal)
         await pilot.press("2")
 
         # 2. max_iterations=1 に達し IterationLimitModal が開く -> Enter で追加継続
-        for _ in range(40):
-            await pilot.pause(0.02)
-            if isinstance(app.screen, IterationLimitModal):
-                break
-        assert isinstance(app.screen, IterationLimitModal)
+        await _wait_for_screen(app, pilot, IterationLimitModal)
         await pilot.press("enter")
 
         # 3. ApprovalModal が開く -> 'y' で承認
-        for _ in range(40):
-            await pilot.pause(0.02)
-            if isinstance(app.screen, ApprovalModal):
-                break
-        assert isinstance(app.screen, ApprovalModal)
+        await _wait_for_screen(app, pilot, ApprovalModal)
         await pilot.press("y")
 
         await app.workers.wait_for_complete()
@@ -144,11 +161,7 @@ async def test_ask_user_custom_input_and_approval_kill_exit_code(tmp_path):
         app.composer.editor.insert("開始")
         await pilot.press("ctrl+j")
 
-        for _ in range(40):
-            await pilot.pause(0.02)
-            if isinstance(app.screen, AskUserModal):
-                break
-        assert isinstance(app.screen, AskUserModal)
+        await _wait_for_screen(app, pilot, AskUserModal)
 
         # '0' で自由記述欄へ移動しテキストを送信
         await pilot.press("0")
@@ -158,11 +171,7 @@ async def test_ask_user_custom_input_and_approval_kill_exit_code(tmp_path):
         await pilot.press("enter")
 
         # 次の write_file で ApprovalModal が開く -> 'k' で緊急終了
-        for _ in range(40):
-            await pilot.pause(0.02)
-            if isinstance(app.screen, ApprovalModal):
-                break
-        assert isinstance(app.screen, ApprovalModal)
+        await _wait_for_screen(app, pilot, ApprovalModal)
         await pilot.press("k")
         await pilot.pause(0.05)
 
@@ -241,11 +250,7 @@ async def test_startup_onboarding_chain_trust_and_sandbox_danger_alert(tmp_path)
                 assert ctrl.project.approval_mode == APPROVAL_MODE_EDIT
 
                 # Step 2: danger 警告により SandboxStatusModal が自動で開いていること
-                for _ in range(30):
-                    await pilot.pause(0.02)
-                    if isinstance(app.screen, SandboxStatusModal):
-                        break
-                assert isinstance(app.screen, SandboxStatusModal)
+                await _wait_for_screen(app, pilot, SandboxStatusModal)
                 table = app.screen.query_one("#sandbox-table", DataTable)
                 assert table.row_count == 1
                 await pilot.press("escape")
@@ -309,7 +314,14 @@ async def test_help_model_tokens_modals_and_command_palette(tmp_path):
         await pilot.pause()
 
 
-async def test_modals_fit_content_height_and_keep_buttons_visible(tmp_path):
+@pytest.mark.parametrize("size", [(80, 24), (100, 48)], ids=["80x24", "100x48"])
+@pytest.mark.parametrize(
+    "modal_group",
+    ["interaction", "status_and_config", "management_and_help"],
+)
+async def test_modals_fit_content_height_and_keep_buttons_visible(
+    tmp_path, size, modal_group
+):
     """
     大画面 (100x48) ではダイアログが画面全体に無駄に引き伸ばされず表示内容の高さに収まり、
     最小画面 (80x24) でもすべてのダイアログで下部ボタン行が領域内に収まること
@@ -344,13 +356,13 @@ async def test_modals_fit_content_height_and_keep_buttons_visible(tmp_path):
         "warnings": [],
     }
 
-    for size in ((80, 24), (100, 48)):
-        cfg = AppConfig(project_path=tmp_path)
-        ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
-        app = GemioApp(ctrl)
-        async with app.run_test(size=size) as pilot:
-            from gemio.tui.links import ParsedLink
+    cfg = AppConfig(project_path=tmp_path)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
+    async with app.run_test(size=size) as pilot:
+        from gemio.tui.links import ParsedLink
 
+        if modal_group == "interaction":
             modals = [
                 ApprovalModal("write_file: a.py"),
                 LinkActionModal(
@@ -376,12 +388,18 @@ async def test_modals_fit_content_height_and_keep_buttons_visible(tmp_path):
                 AskUserModal("続行しますか？", ["はい", "いいえ"]),
                 IterationLimitModal(),
                 TrustConsentModal(),
+            ]
+        elif modal_group == "status_and_config":
+            modals = [
                 ModelSelectModal("gemini-4-neon"),
                 SandboxStatusModal(ctrl.inspect_sandbox()),
                 SandboxStatusModal(dev_small),
                 TokenUsageModal(ctrl.get_token_usage()),
                 SecretInputModal("TAVILY_API_KEY", toolset_name="tavily"),
                 ToolQuotaModal("tavily_search", "turn", 5, 5),
+            ]
+        else:
+            modals = [
                 ProjectToolsTrustModal(
                     candidate=MagicMock(
                         module_name="demo",
@@ -408,20 +426,21 @@ async def test_modals_fit_content_height_and_keep_buttons_visible(tmp_path):
                     clear_quota_callback=lambda n: None,
                 ),
             ]
-            for modal in modals:
-                app.push_screen(modal)
-                await pilot.pause()
-                dlg = modal.query_one("Vertical")
-                btns = modal.query_one(".modal-buttons")
-                assert dlg.region.contains_region(btns.region)
-                if size == (100, 48) and not isinstance(
-                    modal,
-                    (HelpModal, MaterialsModal, ToolsModal, FilePreviewModal),
-                ):
-                    # 内容が少ないダイアログが大画面一杯(92%=44行)に引き伸ばされていないこと
-                    assert dlg.region.height <= 26
-                modal.dismiss(None)
-                await pilot.pause()
+
+        for modal in modals:
+            app.push_screen(modal)
+            await pilot.pause()
+            dlg = modal.query_one("Vertical")
+            btns = modal.query_one(".modal-buttons")
+            assert dlg.region.contains_region(btns.region)
+            if size == (100, 48) and not isinstance(
+                modal,
+                (HelpModal, MaterialsModal, ToolsModal, FilePreviewModal),
+            ):
+                # 内容が少ないダイアログが大画面一杯(92%=44行)に引き伸ばされていないこと
+                assert dlg.region.height <= 26
+            modal.dismiss(None)
+            await pilot.pause()
 
 
 async def test_model_select_modal_fetches_dynamic_catalog_and_fills_dialog_without_bottom_gap(
@@ -473,11 +492,9 @@ async def test_model_select_modal_fetches_dynamic_catalog_and_fills_dialog_witho
 
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.press("f2")
-        for _ in range(30):
-            await pilot.pause(0.02)
-            if ctrl.has_cached_models:
-                break
-        await pilot.pause()
+        await _wait_for_condition(
+            pilot, lambda: ctrl.has_cached_models, desc="cached models loaded"
+        )
 
         assert isinstance(app.screen, ModelSelectModal)
         dlg = app.screen.query_one("#model-select-dialog")
@@ -655,33 +672,17 @@ async def test_tui_onboarding_tofu_secret_quota_and_tools_modal_workflow(tmp_pat
         app.composer.editor.insert("調査して")
         await pilot.press("ctrl+j")
 
-        for _ in range(40):
-            await pilot.pause(0.02)
-            if isinstance(app.screen, SecretInputModal):
-                break
-        assert isinstance(app.screen, SecretInputModal)
+        await _wait_for_screen(app, pilot, SecretInputModal)
         app.screen.query_one("#secret-value-input", Input).value = "DUMMY_TV_KEY"
         await pilot.press("enter")
 
-        for _ in range(40):
-            await pilot.pause(0.02)
-            if isinstance(app.screen, ApprovalModal):
-                break
-        assert isinstance(app.screen, ApprovalModal)
+        await _wait_for_screen(app, pilot, ApprovalModal)
         await pilot.press("y")
 
-        for _ in range(40):
-            await pilot.pause(0.02)
-            if isinstance(app.screen, ToolQuotaModal):
-                break
-        assert isinstance(app.screen, ToolQuotaModal)
+        await _wait_for_screen(app, pilot, ToolQuotaModal)
         await pilot.press("enter")
 
-        for _ in range(40):
-            await pilot.pause(0.02)
-            if isinstance(app.screen, ApprovalModal):
-                break
-        assert isinstance(app.screen, ApprovalModal)
+        await _wait_for_screen(app, pilot, ApprovalModal)
         await pilot.press("y")
 
         await app.workers.wait_for_complete()

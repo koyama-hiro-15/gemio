@@ -302,8 +302,17 @@ python -m gemio --list-profiles        # 一覧とキー設定有無（値は非
 ## 6. 🧪 単体テストの実行（Testing）
 
 ```bash
-# コンテナ内、またはローカルの仮想環境で実行
+# 全テストを実行（単一プロセス）
 pytest
+
+# マルチコア並列実行で高速化（pytest-xdist 導入環境）
+pytest -n auto
+
+# 開発中の高速確認：TUI 以外のテストのみ実行
+pytest -m "not tui"
+
+# TUI テストのみ並列実行
+pytest -m tui -n auto
 ```
 
 ---
@@ -347,3 +356,4 @@ Gemio の開発および実行にあたって、以下の優れたオープン�
 | :--- | :--- | :--- | :--- | :--- |
 | **`pytest`** | 単体テストフレームワーク | Holger Krekel and others (`pytest-dev`) | MIT License | [pytest-dev/pytest](https://github.com/pytest-dev/pytest) |
 | **`pytest-asyncio`** | 非同期テスト実行サポート | Tin Tvrtković (`pytest-dev`) | Apache License 2.0 | [pytest-dev/pytest-asyncio](https://github.com/pytest-dev/pytest-asyncio) |
+| **`pytest-xdist`** | テストのマルチコア並列実行 | Holger Krekel and others (`pytest-dev`) | MIT License | [pytest-dev/pytest-xdist](https://github.com/pytest-dev/pytest-xdist) |

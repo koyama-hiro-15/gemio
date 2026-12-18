@@ -617,3 +617,17 @@
     - `tests/test_core_tools_and_prompts.py` に事前検証による `[ERROR]`・引数仕様返却、ガード経由時の承認・クォータ非消費、実行時例外フォールバック（WARNING ログ＋物理パス秘匿）、`AgentExecutionAborted` 再送出、シグネチャ取得不可 callable の安全スキップ、メタツール一貫適用の単体テストを追加。
     - `tests/test_core_agent_chat.py` に未知のキーワード引数・必須引数欠落からのリカバリ、実行時型誤り（`TypeError` / `OSError`）からの復旧、`AgentExecutionAborted` 即時中断と残ツール `[ABORTED]` 補完の維持、複数 `ToolCall` 部分エラー時のペア整合性（`FakeLLMClient` 使用・外部 SDK 非依存）の単体テストを追加。
     - `manuals/07_ARCHITECTURE_REFERENCE.md`（§3.3 ロール・ペア整合性の徹底保護 項目6、§3.4 `ToolProvider` 仕様、責務一覧表、更新履歴）を同期し、`tests/` の全 18 テストモジュール・**424 テスト PASS（失敗 0・エラー 0）**を確認。
+- **2026年12月19日**: テスト実行時間の短縮対策（Step 1：`pytest-xdist` 導入・`tui` マーカー整備・最遅モーダルテストの並列分割）
+  - **並列実行基盤・カスタムマーカー整備 (`pyproject.toml`, `tests/test_tui_*.py`)**:
+    - `pyproject.toml` の `[project.optional-dependencies].dev` に `"pytest-xdist"` を追加（デフォルト実行は単一プロセスを維持し、`pytest -n auto` で任意並列化する方針）。
+    - `[tool.pytest.ini_options]` にカスタムマーカー `tui` を登録し、ヘッドレス TUI テスト 3 モジュール（`tests/test_tui_app.py`, `tests/test_tui_modals.py`, `tests/test_tui_links_and_redraw.py`）に `pytestmark = pytest.mark.tui` を付与。`pytest -m "not tui"` で非 TUI 381 テストのみを約 5〜6 秒で実行可能とした。
+  - **最遅モーダルテストの `@pytest.mark.parametrize` 分割 (`tests/test_tui_modals.py`)**:
+    - 単体で 11.58 秒を要していた `test_modals_fit_content_height_and_keep_buttons_visible`（2 画面サイズ × 17 モーダル直列実行）を、画面サイズ `((80, 24), (100, 48))` × モーダルグループ 3 区分（`interaction` / `status_and_config` / `management_and_help`）の 6 ケースへ分割し、検証内容を完全維持したまま 1 ケースあたり約 1.7〜2.3 秒へ均等分散（`pytest -n auto` 時のロングテールを解消）。
+  - **ドキュメント同期・検証 (`README.md`, `manuals/08_CONTRIBUTING_GUIDE.md`, `docs/PROJECT_SUMMARY.md`)**:
+    - テスト実行例（`pytest -n auto`, `pytest -m "not tui"`, `pytest -m tui -n auto`）と `pytest-xdist` クレジットを反映。
+  - **並列高負荷時の TUI デッドロック防止および待機安定化 (`src/gemio/tui/bridge.py`, `src/gemio/tui/app.py`, `tests/test_tui_app.py`, `tests/test_tui_modals.py`)**:
+    - `ThreadModalBridge` に恒久クローズ `close()` を追加し、`is_Attached` タイポを `is_attached` へ修正。`GemioApp` の `exit()` / `_shutdown()` / `on_unmount()` で `bridge.close()` および `controller.cancel_active_execution()` を必ず実行するよう修正し、モーダル待機中の異常終了・テスト終了時における相互デッドロックを解消。
+    - `tests/test_tui_app.py` / `tests/test_tui_modals.py` の固定回数ポーリング（13 箇所）を実時間タイムアウト（10 秒）＋マウント安定待機ヘルパーへ置換し、終了時デッドロック非発生を検証する単体テストを追加。
+  - **テストのホスト環境 `~/.gemio/` 隔離および `test_cli_main.py` ハング修正 (`tests/conftest.py`, `tests/test_cli_main.py`)**:
+    - `tests/conftest.py` を新設し、`autouse=True` フィクスチャで全テストの `HOME` / `USERPROFILE` を独立一時ディレクトリへ自動隔離することで、ホスト側の実 `~/.gemio/profiles.toml`（`default_profile` 等）や拡張ツールによるテスト汚染・誤起動を防止。
+    - `tests/test_cli_main.py` の `run_cli()` / `create_controller_from_args()` 呼び出しへ `user_home_dir=tmp_path` を明示し、プリフライト失敗テストで `GemioApp` が起動しないことをアサートするよう堅牢化。全 18 テストモジュール・**430 テスト PASS（失敗 0・エラー 0・警告 0）** を確認。

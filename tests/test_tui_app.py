@@ -1,6 +1,8 @@
 import threading
+import time
 from unittest.mock import patch
 
+import pytest
 from rich.console import Console
 from textual import events
 from textual.app import ComposeResult
@@ -20,12 +22,38 @@ from gemio.tui.widgets import (
     TurnWidget,
 )
 
+pytestmark = pytest.mark.tui
+
 
 def _render_widget_plain(widget, width: int = 80) -> str:
     """Textual Static ウィジェットの render() 出力をプレーンテキスト化して検証します。"""
     console = Console(width=width, record=True)
     console.print(widget.render())
     return console.export_text()
+
+
+async def _wait_for_screen(app, pilot, screen_type, timeout: float = 10.0):
+    """指定の ModalScreen が表示・マウントされるまで実時間タイムアウト付きで待機します。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if isinstance(app.screen, screen_type):
+            await pilot.pause()
+            return app.screen
+        await pilot.pause(0.02)
+    raise AssertionError(
+        f"{screen_type.__name__} did not appear within {timeout}s "
+        f"(current screen: {type(app.screen).__name__})"
+    )
+
+
+async def _wait_for_condition(pilot, predicate, timeout: float = 10.0, desc: str = "condition"):
+    """任意の条件が真になるまで実時間タイムアウト付きで待機します。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        await pilot.pause(0.02)
+    raise AssertionError(f"{desc} was not satisfied within {timeout}s")
 
 
 class _DummyApprovalModal(ModalScreen[str]):
@@ -251,11 +279,7 @@ async def test_thread_modal_bridge_and_esc_safe_turn_cancel(tmp_path):
         app.composer.editor.insert("hello.txt を作って")
         await pilot.press("ctrl+j")
 
-        for _ in range(30):
-            await pilot.pause(0.02)
-            if isinstance(app.screen, _DummyApprovalModal):
-                break
-        assert isinstance(app.screen, _DummyApprovalModal)
+        await _wait_for_screen(app, pilot, _DummyApprovalModal)
 
         await pilot.press("y")
         await app.workers.wait_for_complete()
@@ -270,10 +294,7 @@ async def test_thread_modal_bridge_and_esc_safe_turn_cancel(tmp_path):
         app2.composer.editor.insert("重い質問")
         await pilot.press("ctrl+j")
 
-        for _ in range(50):
-            await pilot.pause(0.01)
-            if started.is_set():
-                break
+        await _wait_for_condition(pilot, started.is_set, desc="worker started")
         assert started.is_set() is True
         assert app2.controller.is_busy is True
 
@@ -1213,3 +1234,42 @@ async def test_header_model_and_thinking_tooltips_show_compact_model_and_level(
         assert app.status_header.query_one("#hdr-thinking").display is False
         for wid in ("#hdr-model", "#hdr-thinking"):
             assert app.status_header.query_one(wid).tooltip == "gemini-4-neon(auto)"
+
+
+async def test_shutdown_while_modal_bridge_waiting_does_not_deadlock(tmp_path):
+    """
+    ワーカースレッドが ThreadModalBridge でモーダル応答を待機中のまま
+    アプリが終了（run_test の __aexit__ / _shutdown）してもデッドロックせず即座に解放されること
+    """
+    from gemio.core.llm_types import LLMResponse, ToolCall
+
+    factory = FakeLLMClient.make_factory(
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="write_file",
+                        arguments={"file_path": "never_written.txt", "content": "nope"},
+                    )
+                ]
+            ),
+        ]
+    )
+    cfg = AppConfig(project_path=tmp_path)
+    ctrl = GemioController(cfg, client_factory=factory)
+    app = GemioApp(
+        ctrl,
+        approval_screen_factory=lambda desc: _DummyApprovalModal(desc),
+    )
+
+    started_exit = None
+    async with app.run_test(size=(80, 24)) as pilot:
+        app.composer.editor.insert("ファイルを作って")
+        await pilot.press("ctrl+j")
+        await _wait_for_screen(app, pilot, _DummyApprovalModal)
+        # モーダルを閉じないままコンテキストマネージャを抜ける
+        started_exit = time.monotonic()
+
+    elapsed = time.monotonic() - started_exit
+    assert elapsed < 5.0
+    assert not (tmp_path / "never_written.txt").exists()

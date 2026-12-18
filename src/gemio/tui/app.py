@@ -305,9 +305,30 @@ class GemioApp(App[int]):
         for wb in self.timeline.query(WelcomeBanner):
             wb.update_snapshot(snap)
 
+    def _cleanup_before_shutdown(self) -> None:
+        """終了・シャットダウン前に待機中モーダルと稼働中ターンを確実に解除します。"""
+        self.bridge.close()
+        self.controller.cancel_active_execution()
+
+    def exit(
+        self,
+        result: int | None = None,
+        return_code: int = 0,
+        message: Any = None,
+    ) -> None:
+        self._cleanup_before_shutdown()
+        super().exit(result=result, return_code=return_code, message=message)
+
+    async def _shutdown(self) -> None:
+        self._cleanup_before_shutdown()
+        await super()._shutdown()
+
+    def on_unmount(self) -> None:
+        self._cleanup_before_shutdown()
+
     def _handle_emergency_kill(self) -> None:
         """承認モーダル等で 'k' (Kill) が選択された際の緊急停止・終了処理。"""
-        self.bridge.cancel_all_pending()
+        self.bridge.close()
         self.controller.close()
         self.exit(result=1, return_code=1)
 
@@ -1008,7 +1029,7 @@ class GemioApp(App[int]):
 
     def action_quit_app(self) -> None:
         """稼働中の子プロセスや待機モーダルをクリーンアップして TUI を終了します。"""
-        self.bridge.cancel_all_pending()
+        self.bridge.close()
         self.controller.close()
         self.exit(result=0, return_code=0)
 

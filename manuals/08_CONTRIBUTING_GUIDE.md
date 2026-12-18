@@ -1,12 +1,12 @@
 # 🛠️ Gemio コントリビューション & 拡張開発ガイド
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年12月18日  
+**最終更新日:** 2026年12月19日  
 **ステータス:** 運用中  
 **対象システム:** Gemio リポジトリ全体 (`src/gemio/`, `examples/`, `tests/`, `manuals/`, `docs/`, `Dockerfile`, `compose.yaml`)  
 
 ### 【要約】
-本マニュアルは、Gemio本体への機能追加・バグ修正・コードレビューを行うコントリビューター向けの実践開発ガイドです。開発環境の構築、厳守すべきアーキテクチャ制約、よく行う機能拡張（スラッシュコマンド追加、Projectツール追加、標準スキル追加、Core基盤APIのUI接続）の具体的な実装手順、セキュリティ定数変更時の同期チェックリスト、全18モジュール（全 415 テスト）の単体・AST境界テスト設計、およびドキュメント運用ルールを定めます。
+本マニュアルは、Gemio本体への機能追加・バグ修正・コードレビューを行うコントリビューター向けの実践開発ガイドです。開発環境の構築、厳守すべきアーキテクチャ制約、よく行う機能拡張（スラッシュコマンド追加、Projectツール追加、標準スキル追加、Core基盤APIのUI接続）の具体的な実装手順、セキュリティ定数変更時の同期チェックリスト、全18モジュール（全 430 テスト）の単体・AST境界テスト設計、およびドキュメント運用ルールを定めます。
 （※内部構造や各クラスの仕様詳細については、先に **[`07_ARCHITECTURE_REFERENCE.md`](./07_ARCHITECTURE_REFERENCE.md)** を参照してください。）
 
 ---
@@ -58,12 +58,18 @@ pip install -e .
 
 # 3. 単体テストが全件パスすることを確認（APIキー・Docker不要で実行可能）
 pytest
+# 並列実行で高速化する場合（pytest-xdist を導入済みの場合）
+pytest -n auto
+# 開発ループ向け：TUI 以外の高速テストのみ実行（約5〜6秒）
+pytest -m "not tui"
+# TUI テストのみ並列実行
+pytest -m tui -n auto
 ```
 
 開発者モード（`--dev`）や自身の改修をサンドボックス内で検証する場合は、同梱の `compose.yaml` を使用できます：
 ```bash
 docker compose up -d
-pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
+pytest -n auto  # ホスト側でも docker exec gemio-sandbox pytest -n auto でも実行可能
 ```
 
 ---
@@ -183,7 +189,11 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 
 ### 5.1 全18テストモジュールの責務一覧
 
-`tests/` 配下は、パッケージ構造・リファレンス拡張ツール・アーキテクチャ境界ガードに対応する18モジュール（＋共通フェイク `tests/helpers/fake_client.py`）に整理されています。現在のテストスイートは全 415 テストで構成され、全件 PASS を確認しています。
+`tests/` 配下は、パッケージ構造・リファレンス拡張ツール・アーキテクチャ境界ガードに対応する18モジュール（＋共通フェイク `tests/helpers/fake_client.py`）に整理されています。現在のテストスイートは全 430 テストで構成され、全件 PASS を確認しています。
+
+> **⚡ 高速なテスト実行の使い分け（`pytest-xdist` & `tui` マーカー）**:
+> * Textual ヘッドレス TUI テスト 3 モジュール（`test_tui_app.py`, `test_tui_modals.py`, `test_tui_links_and_redraw.py`）には `pytest.mark.tui` が付与されています。
+> * ロジック改修中の高速検証には `pytest -m "not tui"`、TUI 改修中は `pytest -m tui -n auto`、コミット前の全件検証には `pytest -n auto`（並列実行）を活用してください（`pyproject.toml` の既定は単一プロセスのため、`pytest -s` や `--pdb` でのデバッグとも干渉しません）。
 
 | レイヤー | テストファイル | 主な検証内容 |
 | :--- | :--- | :--- |
@@ -285,3 +295,4 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 | 2026-12-17 | AI Agent | 運用中 | `/compact` 要約圧縮の固定温度廃止（`#026` 拡張改訂）に伴い、`tests/test_core_context.py` の検証観点を更新（`temperature=0.2`（`COMPACTION_TEMPERATURE`）固定 ➔ `temperature` を含むサンプリング系 7 項目すべて未指定（`None`）の検証へ変更）。 |
 | 2026-12-18 | AI Agent | 運用中 | ツール呼び出し引数の事前検証・実行時フォールバック捕捉の実装に伴い、`tests/test_core_tools_and_prompts.py`（引数バインド検証・承認/クォータ非消費・物理パス秘匿 `[ERROR]`・メタツール一貫適用）と `tests/test_core_agent_chat.py`（引数エラーからのリカバリ・`AgentExecutionAborted` 維持・複数 `ToolCall` 整合性）の検証観点列表を同期（全 18 モジュール・424 テスト PASS）。 |
 | 2026-12-18 | AI Agent | 運用中 | `#025` の `StatusHeader` 独立思考バッジ化・自動伸縮・ツールチップ・クリック連携テスト追加に伴い、テスト総数を全 415 テストへ更新し、`tests/test_tui_app.py` および `tests/test_tui_modals.py` の検証観点を最新仕様へ同期。 |
+| 2026-12-19 | AI Agent | 運用中 | テスト時間短縮対策（`pytest-xdist` の `dev` 依存追加、`tui` カスタムマーカー定義・TUI 3 モジュール付与、`test_modals_fit_content_height_and_keep_buttons_visible` の `@pytest.mark.parametrize` 6分割）および並列高負荷時の TUI デッドロック防止修正に伴い、並列・マーカー実行手順とテスト総数（全 430 テスト）を更新。 |

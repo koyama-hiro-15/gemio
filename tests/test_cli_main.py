@@ -137,45 +137,61 @@ def test_cli_preflight_rejects_non_tty_invalid_dir_security_error_and_missing_ap
     """
     # 1. 非TTY
     with patch("sys.stdin", _FakeTTYStream(False)), \
-         patch("sys.stdout", _FakeTTYStream(True)):
-        assert run_cli([str(tmp_path)]) == 1
+         patch("sys.stdout", _FakeTTYStream(True)), \
+         patch("gemio.tui.GemioApp") as mock_app:
+        assert run_cli([str(tmp_path)], user_home_dir=tmp_path) == 1
+        mock_app.assert_not_called()
         err_out = capsys.readouterr().err
         assert "TTY" in err_out
 
     # 2. 存在しないディレクトリ
     with patch("sys.stdin", _FakeTTYStream(True)), \
-         patch("sys.stdout", _FakeTTYStream(True)):
-        assert run_cli([str(tmp_path / "no_such_dir")]) == 1
+         patch("sys.stdout", _FakeTTYStream(True)), \
+         patch("gemio.tui.GemioApp") as mock_app:
+        assert run_cli([str(tmp_path / "no_such_dir")], user_home_dir=tmp_path) == 1
+        mock_app.assert_not_called()
         err_out = capsys.readouterr().err
         assert "ディレクトリが存在しません" in err_out
 
     # 3. SandboxSecurityError
     with patch("sys.stdin", _FakeTTYStream(True)), \
          patch("sys.stdout", _FakeTTYStream(True)), \
+         patch("gemio.tui.GemioApp") as mock_app, \
          patch.object(
              DeveloperProject,
              "_verify_and_setup_sandbox",
              side_effect=SandboxSecurityError("docker.sock detected"),
          ):
-        assert run_cli([str(tmp_path), "--dev"]) == 1
+        assert run_cli([str(tmp_path), "--dev"], user_home_dir=tmp_path) == 1
+        mock_app.assert_not_called()
         err_out = capsys.readouterr().err
         assert "docker.sock detected" in err_out
 
     # 4. ホスト環境での APIキー未設定エラー（Gemini 時）
     with patch("sys.stdin", _FakeTTYStream(True)), \
          patch("sys.stdout", _FakeTTYStream(True)), \
+         patch("gemio.tui.GemioApp") as mock_app, \
          patch(
              "gemio.cli.main.create_controller_from_args",
              side_effect=ValueError("Missing key inputs argument!"),
          ):
-        assert run_cli([str(tmp_path)]) == 1
+        assert run_cli([str(tmp_path)], user_home_dir=tmp_path) == 1
+        mock_app.assert_not_called()
         err_out = capsys.readouterr().err
         assert "GEMINI_API_KEY" in err_out
 
     # 5. --base-url のみ指定して --model を省略した場合は AppStartupError で終了コード 1 になること
     with patch("sys.stdin", _FakeTTYStream(True)), \
-         patch("sys.stdout", _FakeTTYStream(True)):
-        assert run_cli([str(tmp_path), "--base-url", "http://localhost:11434/v1"]) == 1
+         patch("sys.stdout", _FakeTTYStream(True)), \
+         patch("gemio.tui.GemioApp") as mock_app:
+        assert (
+            run_cli(
+                [str(tmp_path), "--base-url", "http://localhost:11434/v1"],
+                user_home_dir=tmp_path,
+            )
+            == 1
+        )
+        mock_app.assert_not_called()
         err_out = capsys.readouterr().err
         assert "--model" in err_out
 
@@ -193,7 +209,7 @@ def test_cli_runs_gemio_app_propagates_exit_code_and_closes_controller(tmp_path)
          patch("sys.stdout", _FakeTTYStream(True)), \
          _patch_cli_fake_controller(created_ok), \
          patch("gemio.tui.GemioApp", return_value=mock_app) as mock_app_cls:
-        code = run_cli([str(tmp_path), "-m", "3.8", "--edit"])
+        code = run_cli([str(tmp_path), "-m", "3.8", "--edit"], user_home_dir=tmp_path)
         assert code == 0
         mock_app_cls.assert_called_once()
         injected_ctrl = mock_app_cls.call_args.args[0]
@@ -224,7 +240,10 @@ def test_controller_from_args_composes_system_instructions(tmp_path):
     create_controller_from_args が core 基本指示と Project/DeveloperProject 指示を適切に合成すること
     """
     with _patch_cli_fake_controller():
-        ctrl_std = create_controller_from_args(parse_args([str(tmp_path)]))
+        ctrl_std = create_controller_from_args(
+            parse_args([str(tmp_path)]),
+            user_home_dir=tmp_path,
+        )
         assert ctrl_std.chat_agent is not None
         std_inst = ctrl_std.chat_agent.instruction
         assert "【外部情報および不確実な事実に関するルール】" in std_inst
@@ -235,7 +254,8 @@ def test_controller_from_args_composes_system_instructions(tmp_path):
     with patch.object(DeveloperProject, "_verify_and_setup_sandbox"), \
          _patch_cli_fake_controller():
         ctrl_dev = create_controller_from_args(
-            parse_args([str(tmp_path), "--dev", "--container", "safe-dev"])
+            parse_args([str(tmp_path), "--dev", "--container", "safe-dev"]),
+            user_home_dir=tmp_path,
         )
         assert ctrl_dev.chat_agent is not None
         dev_inst = ctrl_dev.chat_agent.instruction
@@ -414,8 +434,10 @@ def test_cli_invalid_thinking_returns_exit_code_1(tmp_path, capsys):
         ["--thinking", "max"],
     ):
         with patch("sys.stdin", _FakeTTYStream(True)), \
-             patch("sys.stdout", _FakeTTYStream(True)):
-            assert run_cli([str(tmp_path), *bad_args]) == 1
+             patch("sys.stdout", _FakeTTYStream(True)), \
+             patch("gemio.tui.GemioApp") as mock_app:
+            assert run_cli([str(tmp_path), *bad_args], user_home_dir=tmp_path) == 1
+            mock_app.assert_not_called()
         err_out = capsys.readouterr().err
         assert "思考の深度" in err_out
 
@@ -442,7 +464,8 @@ def test_cli_passes_thinking_level_to_controller_for_openai(tmp_path):
                 "qwen2.5-coder:14b",
                 "--thinking",
                 "none",
-            ]
+            ],
+            user_home_dir=tmp_path,
         )
         assert code == 0
         injected = mock_app_cls.call_args.args[0]
@@ -473,7 +496,10 @@ def test_cli_passes_thinking_level_to_controller_for_gemini_supported_model(tmp_
          patch("sys.stdout", _FakeTTYStream(True)), \
          patch("gemio.cli.main.GemioController", side_effect=_fake_ctrl), \
          patch("gemio.tui.GemioApp", return_value=mock_app) as mock_app_cls:
-        code = run_cli([str(tmp_path), "-m", "carbon", "--thinking", "high"])
+        code = run_cli(
+            [str(tmp_path), "-m", "carbon", "--thinking", "high"],
+            user_home_dir=tmp_path,
+        )
         assert code == 0
         injected = mock_app_cls.call_args.args[0]
         assert injected.current_model == "gemini-4-carbon"
@@ -491,11 +517,13 @@ def test_cli_value_error_does_not_misguide_gemini_key_for_key_name_or_profile(
     for extra_args in (["--key-name", "openrouter"], ["-p", "openrouter"]):
         with patch("sys.stdin", _FakeTTYStream(True)), \
              patch("sys.stdout", _FakeTTYStream(True)), \
+             patch("gemio.tui.GemioApp") as mock_app, \
              patch(
                  "gemio.cli.main.create_controller_from_args",
                  side_effect=ValueError("Missing key inputs argument!"),
              ):
-            assert run_cli([str(tmp_path), *extra_args]) == 1
+            assert run_cli([str(tmp_path), *extra_args], user_home_dir=tmp_path) == 1
+            mock_app.assert_not_called()
         err_out = capsys.readouterr().err
         assert "GEMINI_API_KEY にAPIキーを設定してください" not in err_out
         assert "初期化に失敗しました" in err_out

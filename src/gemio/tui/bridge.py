@@ -54,6 +54,7 @@ class ThreadModalBridge:
 
         self._lock = threading.Lock()
         self._pending_entries: list[dict[str, Any]] = []
+        self._closed: bool = False
 
     def show_modal_and_wait(
         self,
@@ -79,6 +80,8 @@ class ThreadModalBridge:
         }
 
         with self._lock:
+            if self._closed:
+                return default_on_cancel
             self._pending_entries.append(entry)
 
         def _on_dismiss(result: T | None) -> None:
@@ -91,7 +94,7 @@ class ThreadModalBridge:
 
         def _push_on_main_thread() -> None:
             with self._lock:
-                if entry["cancelled"]:
+                if entry["cancelled"] or self._closed:
                     done.set()
                     return
                 screen = screen_factory()
@@ -122,7 +125,7 @@ class ThreadModalBridge:
 
         for entry in entries:
             screen = entry.get("screen")
-            if screen is not None and getattr(screen, "is_Attached", False) or (
+            if (screen is not None and getattr(screen, "is_attached", False)) or (
                 screen is not None and screen in getattr(self.app, "screen_stack", [])
             ):
                 try:
@@ -130,6 +133,15 @@ class ThreadModalBridge:
                 except Exception:
                     pass
             entry["event"].set()
+
+    def close(self) -> None:
+        """
+        ブリッジを恒久的にクローズし、待機中および後続のモーダル確認を即座にキャンセル解放します。
+        （アプリケーション終了・シャットダウン時にメインスレッドから呼び出します）
+        """
+        with self._lock:
+            self._closed = True
+        self.cancel_all_pending()
 
     def request_approval(self, action_description: str) -> str:
         """
