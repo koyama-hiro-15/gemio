@@ -16,11 +16,16 @@ from gemio.core.exceptions import AgentExecutionAborted
 from gemio.core.models import AgentLogCategory
 
 
-def _dispatch_log_callback(
+def dispatch_tool_log(
     callback: Callable | None,
     message: str,
     category: str,
 ) -> None:
+    """
+    ツール関連のログ送出コールバックを呼び出します。
+    コールバックがキーワード引数 `category` を受け取れる場合は明示的なログ種別を渡し、
+    1引数のみのコールバックの場合は文字列のみを渡します。
+    """
     if callback is None:
         return
     accepts_category = False
@@ -74,7 +79,7 @@ class ToolRuntimeContext:
         category: str = AgentLogCategory.TOOL,
     ) -> None:
         """実行中のツール経過ログをエージェントのログタイムラインへ送出します。"""
-        _dispatch_log_callback(self._log_callback, message, category)
+        dispatch_tool_log(self._log_callback, message, category)
 
     def get_secret(self, key_name: str) -> str | None:
         """
@@ -119,6 +124,7 @@ def reset_tool_context(token: contextvars.Token) -> None:
 __all__ = [
     "ToolRuntimeContext",
     "bind_tool_context",
+    "dispatch_tool_log",
     "get_current_tool_context",
     "reset_tool_context",
 ]

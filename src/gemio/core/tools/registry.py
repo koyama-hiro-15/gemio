@@ -6,12 +6,16 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 import inspect
+import re
 import threading
 from typing import Any, Callable, Literal
 
+from gemio.core.exceptions import AgentExecutionAborted
+from gemio.core.models import AgentLogCategory, get_now_time_text
 from gemio.core.tools.context import (
     ToolRuntimeContext,
     bind_tool_context,
+    dispatch_tool_log,
     get_current_tool_context,
     reset_tool_context,
 )
@@ -19,6 +23,140 @@ from gemio.core.tools.guard import ToolExecutionGuard
 from gemio.core.tools.policy import ApprovalRequirement, ToolPolicy
 
 TrustOrigin = Literal["builtin", "user_global", "project_local"]
+
+#: ツール実行エラーの概要メッセージに含める最大文字数（巨大な例外メッセージのトークン肥大を防止）。
+TOOL_ERROR_DETAIL_MAX_CHARS = 300
+
+#: シグネチャ仕様表示で1行あたりに許容するパラメータ行数上限。
+MAX_SIGNATURE_PARAM_LINES = 32
+
+#: シグネチャ仕様表示およびエラー概要で単一値として許容する最大文字数。
+PARAM_DETAIL_MAX_CHARS = 60
+
+# エラーメッセージ内に現れ得るホストOS絶対パス（Windows ドライブレター形式は1階層以上、
+# POSIX 形式は2階層以上）にマッチし、物理パス漏洩を防ぐための秘匿化パターン。
+_ABSOLUTE_PATH_IN_ERROR_PATTERN = re.compile(
+    r"(?:[A-Za-z]:(?:[\\/][^\s\\/]+)+|(?:[\\/][^\s\\/]+){2,})"
+)
+
+
+def _safe_detail_line(text: Any, *, max_chars: int = TOOL_ERROR_DETAIL_MAX_CHARS) -> str:
+    """例外メッセージ等を空白正規化＋長さ上限付きの安全な1行テキストへ整形します。"""
+    cleaned = " ".join(str(text).split())
+    if len(cleaned) > max_chars:
+        cleaned = cleaned[:max_chars] + "...(省略)"
+    return cleaned
+
+
+def _truncate_param_detail(text: str, *, limit: int = PARAM_DETAIL_MAX_CHARS) -> str:
+    """シグネチャ仕様表示向けの単一値（型注釈・既定値 repr）を短いプレフィックスへ省略します。"""
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "...(省略)"
+
+
+def describe_callable_signature(func: Callable) -> str:
+    """
+    ツール関数のシグネチャから AI へ提示する「受け付ける引数仕様」説明行的な一覧を構築します。
+
+    Returns:
+        `- <名前>: <型注釈>（必須 / 任意・既定値=...）` 各行からなる文字列。
+        シグネチャ取得が困難な特殊 callable の場合は取得不可を示す案内文字列を返します。
+    """
+    try:
+        sig = inspect.signature(func)
+    except (TypeError, ValueError):
+        return "  (このツールはシグネチャを自動解析できないため引数仕様を表示できません)"
+
+    params = list(sig.parameters.values())
+    if not params:
+        return "  (引数なし: 空の引数辞書 `{}` で呼び出してください)"
+
+    lines: list[str] = []
+    for idx, param in enumerate(params):
+        if idx >= MAX_SIGNATURE_PARAM_LINES:
+            lines.append(f"  - ほか {len(params) - idx} 個のパラメータ（省略）")
+            break
+
+        if param.kind == inspect.Parameter.VAR_POSITIONAL:
+            lines.append(f"  - *{param.name}: 可変個の位置引数を受け付けます（任意）")
+            continue
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            lines.append(f"  - **{param.name}: 任意のキーワード引数を受け付けます")
+            continue
+
+        annotation = ""
+        if param.annotation is not inspect.Parameter.empty:
+            ann_obj = param.annotation
+            ann_name = getattr(ann_obj, "__name__", None)
+            annotation = f": {_truncate_param_detail(str(ann_name or ann_obj))}"
+
+        if param.default is inspect.Parameter.empty:
+            lines.append(f"  - {param.name}{annotation}（必須）")
+        else:
+            default_text = _truncate_param_detail(repr(param.default))
+            lines.append(f"  - {param.name}{annotation}（任意・既定値={default_text}）")
+
+    return "\n".join(lines)
+
+
+def validate_tool_call_arguments(
+    tool_name: str,
+    target_fn: Callable,
+    call_args: dict[str, Any],
+) -> str | None:
+    """
+    ツール実行前に `inspect.signature(target_fn).bind(**call_args)` による引数バインド検証を行います。
+
+    ツール本体の実行・承認確認・クォータ消費より前で呼ばれることを想定しており、
+    引数がシグネチャと一致しない場合はツールを実際に実行せずに [ERROR] 説明文字列を返します。
+
+    Returns:
+        引数誤りの説明文字列（`[ERROR]` 始まり）。引数が正しい場合、または
+        `inspect.signature()` が取得できず検証を安全にスキップした場合（特殊 callable）は None。
+    """
+    try:
+        sig = inspect.signature(target_fn)
+    except (TypeError, ValueError):
+        # シグネチャ introspection が不可能な特殊 callable は検証のみ安全にスキップする
+        return None
+
+    try:
+        sig.bind(**call_args)
+    except TypeError as bind_err:
+        reason = _safe_detail_line(bind_err) or type(bind_err).__name__
+        spec_desc = describe_callable_signature(target_fn)
+        return (
+            f"[ERROR] ツール '{tool_name}' は引数がシグネチャと一致しなかったため実行されませんでした。\n"
+            f"引数誤りの理由: {reason}\n"
+            f"受け付ける引数仕様:\n{spec_desc}\n"
+            "上記の仕様に従って引数を修正し、正しい引数で再呼び出ししてください。"
+        )
+    return None
+
+
+def format_tool_execution_error(
+    tool_name: str,
+    err: BaseException,
+    *,
+    max_chars: int = TOOL_ERROR_DETAIL_MAX_CHARS,
+) -> str:
+    """
+    ツール実行中に発生した未捕捉例外を AI 向けの [ERROR] ツール結果文字列へ安全整形します。
+
+    エラー型名と空白正規化済み・長さ上限付きの概要メッセージを含み、
+    メッセージ内に現れるホストOS絶対パスは秘匿化プレースホルダへ置換します。
+    """
+    err_type = type(err).__name__
+    raw_msg = _ABSOLUTE_PATH_IN_ERROR_PATTERN.sub("(物理パス省略)", " ".join(str(err).split()))
+    if len(raw_msg) > max_chars:
+        raw_msg = raw_msg[:max_chars] + "...(省略)"
+    detail = f"{err_type}: {raw_msg}" if raw_msg else err_type
+    return (
+        f"[ERROR] ツール '{tool_name}' の実行中に予期しない例外が発生しました（{detail}）。\n"
+        "ツール本体は正常に完了していません（途中までの部分的な副作用が残っている可能性があります）。"
+        "引数や前提条件を見直して再試行するか、作業を止めてユーザーに状況を説明してください。"
+    )
 
 
 def extract_tool_summary(func: Callable) -> str:
@@ -289,8 +427,15 @@ class ToolProvider(ABC):
     ) -> Any:
         """
         現在有効なツールの中から `name` を検索して実行します。
+
+        実行前に `inspect.signature().bind()` による引数バインド検証を行い、引数がシグネチャと
+        一致しない場合はツール本体の実行・承認確認・クォータ消費を行わずに [ERROR] 説明文字列を
+        返却します（Project / DeveloperProject の内蔵ツール・外部拡張ツール・メタツール
+        （request_tools / activate_skill 等）のすべてに一貫して適用されます）。
         `self.guard` が設定されている場合（かつ `self_managed_guard=False` の通常ツール）は、
         サーキットブレーカー・クォータ・プリフライト・シークレット・承認確認・出力保護を経由して実行します。
+        ツール実行中の未捕捉例外（`AgentExecutionAborted` 以外）はターンを中断せず、
+        警告ログを送出した上で [ERROR] 説明文字列を返却します。
         """
         active_map = {
             getattr(fn, "__name__", ""): fn for fn in self.get_active_tools()
@@ -304,54 +449,78 @@ class ToolProvider(ABC):
         eff_log = on_log_append if on_log_append is not None else parent_ctx._log_callback
 
         call_args = dict(args or {})
+
+        # ツール本体の実行およびガードパイプライン（クォータ判定・承認確認）の前に、
+        # 引数バインドの事前検証を行って承認要求・クォータ消費を発生させない
+        arg_bind_error = validate_tool_call_arguments(name, target_fn, call_args)
+        if arg_bind_error is not None:
+            dispatch_tool_log(
+                eff_log,
+                f"{get_now_time_text()}\n{arg_bind_error}",
+                AgentLogCategory.WARNING,
+            )
+            return arg_bind_error
+
         is_extra_tool = name in self._extra_tools or name == "request_tools"
         spec = None if is_extra_tool else self.registry.get_tool(name)
         toolset = (
             self.registry.get_toolset(spec.toolset) if spec is not None else None
         )
 
-        if self.guard is not None:
-            if (
-                not is_extra_tool
-                and spec is not None
-                and toolset is not None
-                and not toolset.self_managed_guard
-            ):
-                policy = toolset.get_effective_policy(spec)
-                return self.guard.execute_guarded(
-                    tool_name=spec.name,
-                    toolset_name=toolset.name,
-                    target_fn=target_fn,
-                    call_args=call_args,
-                    policy=policy,
-                    required_secrets=toolset.required_secrets,
-                    executor=executor,
+        try:
+            if self.guard is not None:
+                if (
+                    not is_extra_tool
+                    and spec is not None
+                    and toolset is not None
+                    and not toolset.self_managed_guard
+                ):
+                    policy = toolset.get_effective_policy(spec)
+                    return self.guard.execute_guarded(
+                        tool_name=spec.name,
+                        toolset_name=toolset.name,
+                        target_fn=target_fn,
+                        call_args=call_args,
+                        policy=policy,
+                        required_secrets=toolset.required_secrets,
+                        executor=executor,
+                        cancel_event=eff_cancel,
+                        on_log_append=eff_log,
+                    )
+
+                ctx = self.guard.build_runtime_context(
+                    tool_name=name,
+                    toolset_name=toolset.name if toolset is not None else "",
+                    allowed_secrets=toolset.required_secrets if toolset is not None else (),
                     cancel_event=eff_cancel,
                     on_log_append=eff_log,
                 )
+            else:
+                ctx = ToolRuntimeContext(
+                    tool_name=name,
+                    toolset_name=toolset.name if toolset is not None else "",
+                    cancel_event=eff_cancel,
+                    _log_callback=eff_log,
+                )
 
-            ctx = self.guard.build_runtime_context(
-                tool_name=name,
-                toolset_name=toolset.name if toolset is not None else "",
-                allowed_secrets=toolset.required_secrets if toolset is not None else (),
-                cancel_event=eff_cancel,
-                on_log_append=eff_log,
+            token = bind_tool_context(ctx)
+            try:
+                if executor is not None:
+                    return executor(target_fn, **call_args)
+                return target_fn(**call_args)
+            finally:
+                reset_tool_context(token)
+        except AgentExecutionAborted:
+            # ユーザー中断・Abort・Kill・サーキットブレーカーは絶対に握り潰さない
+            raise
+        except Exception as err:
+            error_text = format_tool_execution_error(name, err)
+            dispatch_tool_log(
+                eff_log,
+                f"{get_now_time_text()}\n{error_text}",
+                AgentLogCategory.WARNING,
             )
-        else:
-            ctx = ToolRuntimeContext(
-                tool_name=name,
-                toolset_name=toolset.name if toolset is not None else "",
-                cancel_event=eff_cancel,
-                _log_callback=eff_log,
-            )
-
-        token = bind_tool_context(ctx)
-        try:
-            if executor is not None:
-                return executor(target_fn, **call_args)
-            return target_fn(**call_args)
-        finally:
-            reset_tool_context(token)
+            return error_text
 
 
 class StaticToolProvider(ToolProvider):

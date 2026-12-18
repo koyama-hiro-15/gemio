@@ -556,3 +556,217 @@ def test_system_prompt_composer_includes_active_toolset_instructions():
     ts_b.enabled = False
     prompt_3 = composer.compose()
     assert "【ルールB】" not in prompt_3
+
+
+def test_provider_execute_prebind_validation_returns_argument_spec():
+    """
+    ToolProvider.execute() がツール本体の実行より前に inspect.signature().bind() による
+    引数検証を行い、未知のキーワード引数・必須引数欠落時にツールを実行せずに
+    [ERROR]・誤り理由・受け付ける引数仕様（必須/任意）・再呼び出し促し文言を返すこと
+    """
+    executed: list[str] = []
+
+    def greet(name: str, greeting: str = "hello") -> str:
+        """挨拶メッセージを生成します。"""
+        executed.append(name)
+        return f"{greeting}, {name}!"
+
+    provider = StaticToolProvider.from_functions([greet])
+
+    # 正常系は従来通り実行されること
+    assert provider.execute("greet", {"name": "AI"}) == "hello, AI!"
+
+    from gemio.core.models import AgentLogCategory
+
+    warn_logs: list[tuple[str, str | None]] = []
+
+    # 未知のキーワード引数: 本体は実行されず WARNING ログ送出の上で [ERROR] と引数仕様が返ること
+    unknown_res = provider.execute(
+        "greet",
+        {"name": "AI", "nickname": "chan"},
+        on_log_append=lambda msg, category=None: warn_logs.append((msg, category)),
+    )
+    assert isinstance(unknown_res, str) and unknown_res.startswith("[ERROR]")
+    assert "unexpected keyword argument 'nickname'" in unknown_res
+    assert "- name: str（必須）" in unknown_res
+    assert "- greeting: str（任意・既定値='hello'）" in unknown_res
+    assert "再呼び出し" in unknown_res
+    assert executed == ["AI"]
+    assert any(cat == AgentLogCategory.WARNING and "greet" in msg for msg, cat in warn_logs)
+
+    # 必須引数の欠落: 同様に安全に拒否され、本体は実行されないこと
+    missing_res = provider.execute("greet", {"greeting": "hi"})
+    assert "[ERROR]" in missing_res
+    assert "missing" in missing_res and "'name'" in missing_res
+    assert "- name: str（必須）" in missing_res
+    assert executed == ["AI"]
+
+
+def test_guarded_tool_invalid_args_skip_approval_and_quota():
+    """
+    ToolExecutionGuard 経由のツールで引数誤りがあった場合、承認コールバックが呼ばれず
+    クォータも消費されず、ツール本体も実行されないこと
+    （正しい引数での再試行は従来どおり承認を経て実行・クォータ消費されること）
+    """
+    from gemio.core.tools import (
+        ApprovalRequirement,
+        CircuitBreaker,
+        ToolExecutionGuard,
+        ToolPolicy,
+    )
+
+    executed: list[str] = []
+    approvals: list[str] = []
+
+    def remote_calc(expression: str) -> str:
+        """数式評価シミュレート"""
+        executed.append(expression)
+        return f"result={expression}"
+
+    guard = ToolExecutionGuard(
+        circuit_breaker=CircuitBreaker(),
+        approval_mode_provider=lambda: "normal",
+        approval_callback=lambda desc: (approvals.append(desc) or True),
+    )
+    registry = ToolRegistry()
+    registry.register_toolset(
+        Toolset.from_callables(
+            name="ext_calc",
+            description="外部計算",
+            funcs=[remote_calc],
+            default_policy=ToolPolicy(
+                approval=ApprovalRequirement.HIGH_RISK,
+                default_max_calls_per_turn=2,
+            ),
+        )
+    )
+    provider = StaticToolProvider(registry=registry, guard=guard)
+
+    # 引数誤り（必須引数指定＋未知引数）: 承認もクォータも消費されず本体も実行されないこと
+    bad_res = provider.execute("remote_calc", {"expression": "1+1", "expr": "extra"})
+    assert "[ERROR]" in bad_res and "unexpected keyword argument 'expr'" in bad_res
+    assert "- expression: str（必須）" in bad_res
+    assert approvals == []
+    assert guard.quota_manager.get_counts("remote_calc") == (0, 0)
+    assert executed == []
+
+    # 正しい引数なら承認を経て従来通り実行・クォータ消費されること
+    ok_res = provider.execute("remote_calc", {"expression": "1+1"})
+    assert ok_res == "result=1+1"
+    assert len(approvals) == 1
+    assert guard.quota_manager.get_counts("remote_calc") == (1, 1)
+    assert executed == ["1+1"]
+
+
+def test_runtime_exception_fallback_and_abort_propagation_in_provider():
+    """
+    ツール実行中の未捕捉例外（型誤り等）はターンを壊さず AgentLogCategory.WARNING ログと
+    物理パス秘匿済みの [ERROR] 文字列として返却すること、AgentExecutionAborted は再送出され、
+    シグネチャ取得不可の特殊 callable では検証が安全スキップされることを検証
+    """
+    from gemio.core.exceptions import AgentExecutionAborted
+    from gemio.core.models import AgentLogCategory
+
+    logs: list[tuple[str, str | None]] = []
+
+    def leaky_parser(raw_text: str) -> str:
+        """失敗を投げるツール"""
+        raise ValueError(
+            r"parse failed for /srv/secret-home/work/project/.env and C:\Users\alice\secret.txt and D:\top.env config"
+        )
+
+    def interrupt_tool() -> str:
+        """強制中止ツール"""
+        raise AgentExecutionAborted("テストによる強制中止")
+
+    provider = StaticToolProvider.from_functions([leaky_parser, interrupt_tool])
+
+    res = provider.execute(
+        "leaky_parser",
+        {"raw_text": "abc"},
+        on_log_append=lambda msg, category=None: logs.append((msg, category)),
+    )
+    assert isinstance(res, str) and "[ERROR]" in res and "ValueError" in res
+    assert "(物理パス省略)" in res
+    assert "/srv/secret-home/work/project/.env" not in res  # POSIX 物理パス秘匿
+    assert "C:\\Users\\alice\\secret.txt" not in res  # Windows 複数階層パス秘匿
+    assert "C:" not in res  # ドライブレター単体も残らないこと
+    assert "D:\\top.env" not in res and "D:" not in res  # Windows 1階層パス秘匿
+    assert any(cat == AgentLogCategory.WARNING for _, cat in logs)
+    assert any("leaky_parser" in msg for msg, _ in logs)
+
+    # AgentExecutionAborted は絶対に握り潰さない（従来通り再送出）
+    try:
+        provider.execute("interrupt_tool", {})
+        raise AssertionError("AgentExecutionAborted が再送出されるべきです")
+    except AgentExecutionAborted:
+        pass
+
+    # シグネチャ取得不可の特殊 callable では事前検証が安全スキップされ、
+    # 任意の引数辞書で従来どおり呼び出せること
+    class OpaqueTool:
+        __name__ = "opaque_tool"
+
+        @property
+        def __signature__(self):
+            raise TypeError("signature unavailable for this callable")
+
+        def __call__(self, *args, **kwargs) -> str:
+            return "opaque:x"
+
+    opaque_provider = StaticToolProvider.from_functions([])
+    opaque_provider.register_extra_tools([OpaqueTool()])
+    assert opaque_provider.execute("opaque_tool", {"value": "x"}) == "opaque:x"
+    # バインド検証はスキップされるため、想定外キーでも [ERROR] 事前拒否されず本体へ渡る
+    assert opaque_provider.execute("opaque_tool", {"unknown": 1}) == "opaque:x"
+
+
+def test_meta_tools_receive_uniform_argument_validation():
+    """
+    request_tools / activate_skill などのメタツールにも引数バインド検証が一貫して適用され、
+    未知の引数が渡された場合はツールを実行せずに [ERROR] と引数仕様が返ること
+    """
+    from gemio.core.skills import SkillManager, SkillSpec
+    from gemio.core.tools import DynamicToolsetProvider
+
+    def sample_tool(alpha: str) -> str:
+        """サンプル"""
+        return alpha
+
+    registry = ToolRegistry()
+    # オンデマンドツールセットを1つ以上登録すると request_tools メタツールが有効化される
+    registry.register_toolset(
+        Toolset.from_callables("sample_ts", "d", [sample_tool], always_active=False)
+    )
+    provider = DynamicToolsetProvider(registry=registry)
+
+    req_bad = provider.execute("request_tools", {"tool_set": ["sample_ts"]})
+    assert "[ERROR]" in req_bad
+    assert "unexpected keyword argument 'tool_set'" in req_bad
+    assert "toolsets" in req_bad and "tool_names" in req_bad  # 引数仕様が表示されること
+    assert "再呼び出し" in req_bad
+
+    skill = SkillSpec(
+        name="demo-skill",
+        description="説明",
+        recommended_toolsets=[],
+        _body_loader=lambda: "本文",
+    )
+    skill_mgr = SkillManager(skills=[skill])
+    provider.register_extra_tools(skill_mgr.get_meta_tools())
+
+    # activate_skill に未知の引数を渡した場合も検証で拒否されスキルは有効化されないこと
+    act_bad = provider.execute(
+        "activate_skill", {"skill_name": "demo-skill", "name": "demo-skill"}
+    )
+    assert "[ERROR]" in act_bad
+    assert "unexpected keyword argument 'name'" in act_bad
+    assert "- skill_name:" in act_bad
+    assert skill_mgr.active_skill_names == []
+
+    # 正しい引数なら従来どおり動作する（request_tools / activate_skill 双方）
+    req_ok = provider.execute("request_tools", {"toolsets": ["sample_ts"]})
+    assert "成功" in req_ok
+    act_ok_msg = provider.execute("activate_skill", {"skill_name": "demo-skill"})
+    assert "成功" in act_ok_msg
+    assert skill_mgr.active_skill_names == ["demo-skill"]

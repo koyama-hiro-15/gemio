@@ -599,3 +599,21 @@
     - 既存の `#hdr-model` 表示文字列アサーションを新構造（`#hdr-model`＝モデル名のみ・`#hdr-thinking`＝`(level)`／`auto` 時は `display is False`）へ更新。あわせて 80×24 × 長いモデル名（30 文字超）× 非 `auto` 思考深度（`minimal`）での全ヘッダーバッジの 80 列内収まりと `#hdr-thinking` の完全表示、ワイド端末（140×24）でのモデル名省略なし隣接表示、`#hdr-thinking` クリック時に思考深度フォーカスで `ModelSelectModal` が開くこと、双方の `tooltip` の `<モデル名>(<level>)` 形式（`auto` / 非 `auto` 双方）の新規テストを追加（外部 SDK インポートなし・既存 `FakeLLMClient` 使用）。`tests/` の全 18 モジュール・**415 テスト PASS（失敗 0・エラー 0・警告 0）** を確認（`test_architecture_boundaries.py` の AST 境界ガード含む）。
   - **ドキュメント同期**:
     - `docs/design/025_thinking_depth_configuration.md`（§1.2 改訂注記・§2.4 `StatusHeader` 行・§3.4 TUI 層詳細設計・§4 テスト計画・更新履歴）、`manuals/01_USER_MANUAL.md`（6.4 節「表示仕様」と 7.2 節③の `Thinking` 行説明）、`manuals/07_ARCHITECTURE_REFERENCE.md`（§2.2 責務一覧表・§5.2 `StatusHeader` 仕様・`messages.py` 注記）を現行仕様へ同期。
+- **2026年12月18日**: ツール呼び出しの引数事前検証および実行時未捕捉例外フォールバック捕捉の実装（AI 自己修正・再試行基盤の拡充）
+  - **背景・課題**:
+    - ツール引数の JSON 構文エラー（`ToolCall.parse_error`）についてはエラー応答を AI へ返して再試行させる仕組みが実装済みだったが、JSON としては有効でも Python 関数シグネチャと一致しない引数（未知のキーワード引数・必須引数の欠落等）は `target_fn(**call_args)` で直接 `TypeError` を起こしターン全体が即中断していた。
+    - また、シグネチャ一致後も引数の型誤り等でツール実行中に未捕捉例外が発生した場合も捕捉箇所がなく、ターンが中断されると同時に FunctionCall / FunctionResponse のペア整合性が壊れるリスクがあった。
+  - **ツール実行前のシグネチャバインド検証 (`src/gemio/core/tools/registry.py`)**:
+    - `validate_tool_call_arguments()`（`inspect.signature(target_fn).bind(**call_args)` による検証）と `describe_callable_signature()`（パラメータ一覧を「必須 / 任意・既定値・型注釈」で整形するヘルパ）を新設。
+    - `ToolProvider.execute()` において `target_fn` 解決直後、`ToolExecutionGuard.execute_guarded()` によるクォータ判定・承認確認やツール本体実行**より前**に検証を実行し、`Project` / `DeveloperProject` の内蔵ツール（`self_managed_guard=True`）・外部拡張ツール・メタツール（`request_tools`, `activate_skill`）のすべてに一貫適用。
+    - 引数誤り時はツール本体を実行せず、承認コールバックの呼び出し・クォータ消費も行わず、ツール名・誤り理由（`TypeError` の内容）・正しい引数仕様・再呼び出し促し文言を含む `[ERROR]` 文字列を返却し、AI が次イテレーションで引数を修正して再試行可能とした。
+    - `inspect.signature()` が取得できない特殊 callable（`ValueError` / `TypeError`）では検証のみ安全にスキップする。
+  - **ツール実行時の未捕捉例外フォールバック捕捉 (`src/gemio/core/tools/registry.py`, `src/gemio/core/agent.py`)**:
+    - `format_tool_execution_error()` を新設し、エラー型名＋空白正規化・長さ上限付き概要メッセージに加え、ホストOS絶対パスを `(物理パス省略)` へ秘匿化して `[ERROR]` 工具結果文字列を安全整形。
+    - `ToolProvider.execute()` のガード経路・非ガード経路の両実行を `try` で包み、`AgentExecutionAborted` 以外を捕捉して `AgentLogCategory.WARNING` ログ送出＋`[ERROR]` 返却行う（`context.py` の `_dispatch_log_callback()` を公共の `dispatch_tool_log()` として抽出して再利用）。
+    - `ChatAgent._execute_agent_loop()` に `AgentExecutionAborted` ハンドラの後の汎用 `except Exception` 節を追加し、整形済みのエラー文を `ChatMessage.tool_result`（`call_id` 保持）として返してエージェントループを継続。`AgentExecutionAborted` は絶対に握り潰せず、ユーザー中断・Abort・Kill・サーキットブレーカーの強制中止動作を従来通り維持。
+    - 1ターン内の複数 `ToolCall` において一部の引数エラーが発生しても残りの呼び出しが正常実行され、FunctionCall / FunctionResponse ペア整合性および `cancel_event` による中断制御が維持される。
+  - **テスト・ドキュメント同期 (`tests/`, `manuals/`)**:
+    - `tests/test_core_tools_and_prompts.py` に事前検証による `[ERROR]`・引数仕様返却、ガード経由時の承認・クォータ非消費、実行時例外フォールバック（WARNING ログ＋物理パス秘匿）、`AgentExecutionAborted` 再送出、シグネチャ取得不可 callable の安全スキップ、メタツール一貫適用の単体テストを追加。
+    - `tests/test_core_agent_chat.py` に未知のキーワード引数・必須引数欠落からのリカバリ、実行時型誤り（`TypeError` / `OSError`）からの復旧、`AgentExecutionAborted` 即時中断と残ツール `[ABORTED]` 補完の維持、複数 `ToolCall` 部分エラー時のペア整合性（`FakeLLMClient` 使用・外部 SDK 非依存）の単体テストを追加。
+    - `manuals/07_ARCHITECTURE_REFERENCE.md`（§3.3 ロール・ペア整合性の徹底保護 項目6、§3.4 `ToolProvider` 仕様、責務一覧表、更新履歴）を同期し、`tests/` の全 18 テストモジュール・**424 テスト PASS（失敗 0・エラー 0）**を確認。

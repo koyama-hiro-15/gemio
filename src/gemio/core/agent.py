@@ -28,7 +28,11 @@ from gemio.core.tools.context import (
     bind_tool_context,
     reset_tool_context,
 )
-from gemio.core.tools.registry import StaticToolProvider, ToolProvider
+from gemio.core.tools.registry import (
+    StaticToolProvider,
+    ToolProvider,
+    format_tool_execution_error,
+)
 
 
 def emit_agent_log(
@@ -422,6 +426,18 @@ class ChatAgent:
                             AgentLogCategory.ABORT,
                         )
                         return True, abort_text, executed_calls, True, None
+
+                    except Exception as tool_err:
+                        # ツール実行中の予期しない例外（型誤りによる TypeError / ValueError 等）は
+                        # ターン全体を中断せず [ERROR] ツール結果として AI に返して自己修正を促す。
+                        # （AgentExecutionAborted は上記のハンドラで従来通り強制中止処理へ送る）
+                        error_text = format_tool_execution_error(func_name, tool_err)
+                        emit_agent_log(
+                            on_log_append,
+                            f"{get_now_time_text()}\n{error_text}",
+                            AgentLogCategory.WARNING,
+                        )
+                        tool_result = error_text
 
                     turn_contents.append(
                         ChatMessage.tool_result(

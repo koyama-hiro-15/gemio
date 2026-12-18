@@ -655,3 +655,312 @@ def test_chat_agent_default_sampling_empty_and_setter_propagation():
     assert sent_reset is not None
     assert sent_reset.temperature is None
     assert sent_reset.seed is None
+
+
+def test_agent_loop_recovers_from_unknown_keyword_argument():
+    """
+    AI が未知のキーワード引数でツールを呼び出してもターンが中断せず、
+    [ERROR] と正しい引数仕様を受け取った AI が次イテレーションで引数を修正して
+    再呼び出し・成功できること（FunctionCall/FunctionResponse ペア整合性も維持）
+    """
+    executed: list[str] = []
+
+    def write_report(title: str, body: str) -> str:
+        """レポートを保存します。"""
+        executed.append(title)
+        return f"saved: {title}"
+
+    client = FakeLLMClient(
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="write_report",
+                        arguments={
+                            "title": "Q4",
+                            "body": "summary...",
+                            "content": "unknown-extra-kwarg",
+                        },
+                        id="c_bad_1",
+                    )
+                ]
+            ),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="write_report",
+                        arguments={"title": "Q4", "body": "summary..."},
+                        id="c_ok_1",
+                    )
+                ]
+            ),
+            LLMResponse(text="レポートを保存しました。"),
+        ]
+    )
+
+    logs: list[tuple[str, str | None]] = []
+    agent = ChatAgent(client=client, tools=[write_report])
+    res = agent.process_prompt(
+        "レポートを作って",
+        on_log_append=lambda msg, category=None: logs.append((msg, category)),
+    )
+
+    assert res.aborted is False
+    assert res.response_text == "レポートを保存しました。"
+    # 引数誤りの初回呼び出しはツール本体に到達せず、修正後の再試行のみ実行されること
+    assert executed == ["Q4"]
+
+    contents = res.turn.contents
+    assert [m.role for m in contents] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    err_tr = contents[2].tool_results[0]
+    assert err_tr.name == "write_report" and err_tr.call_id == "c_bad_1"
+    assert "[ERROR]" in str(err_tr.result)
+    assert "unexpected keyword argument 'content'" in str(err_tr.result)
+    assert "- title:" in str(err_tr.result) and "- body:" in str(err_tr.result)
+    ok_tr = contents[4].tool_results[0]
+    assert ok_tr.call_id == "c_ok_1"
+    assert ok_tr.result == "saved: Q4"
+
+
+def test_agent_loop_recovers_from_missing_required_argument():
+    """
+    AI が必須引数を欠落させてツールを呼び出してもターンが中断せず、
+    [ERROR] と引数仕様を受けて正しい引数で再呼び出しし成功すること
+    """
+    executed: list[str] = []
+
+    def send_message(channel: str, text: str) -> str:
+        """メッセージ送信をシミュレートします。"""
+        executed.append(f"{channel}:{text}")
+        return f"sent to {channel}"
+
+    client = FakeLLMClient(
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="send_message",
+                        arguments={"channel": "dev"},
+                        id="c_miss_1",
+                    )
+                ]
+            ),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="send_message",
+                        arguments={"channel": "dev", "text": "hello"},
+                        id="c_fix_1",
+                    )
+                ]
+            ),
+            LLMResponse(text="メッセージを送信しました。"),
+        ]
+    )
+
+    agent = ChatAgent(client=client, tools=[send_message])
+    res = agent.process_prompt("開発チャンネルにお知らせして", on_log_append=lambda _: None)
+
+    assert res.aborted is False
+    assert res.response_text == "メッセージを送信しました。"
+    assert executed == ["dev:hello"]
+
+    contents = res.turn.contents
+    err_res = contents[2].tool_results[0]
+    assert err_res.call_id == "c_miss_1"
+    assert "[ERROR]" in str(err_res.result)
+    assert "missing" in str(err_res.result) and "'text'" in str(err_res.result)
+    assert "- channel:" in str(err_res.result) and "- text:" in str(err_res.result)
+    assert contents[4].tool_results[0].result == "sent to dev"
+
+
+def test_agent_loop_runtime_exception_fallback_keeps_turn_alive():
+    """
+    シグネチャは一致するがツール実行中に未捕捉例外（TypeError / OSError 等）が送出された場合、
+    ターンが中断せず AgentLogCategory.WARNING ログ記録＋物理パス秘匿済みの [ERROR] 返却を行い、
+    AI が後続のツール呼び出しと最終応答までリカバリできること
+    """
+    secret_path = "/srv/private-secret/project/config.json"
+
+    def sum_values(values: list[int]) -> int:
+        """リスト値を合計します（文字列が渡されると TypeError になります）。"""
+        return sum(values)
+
+    def fragile_load(path: str) -> str:
+        """読み込み失敗を投げるシミュレートツール"""
+        raise OSError(f"cannot read {secret_path}: denied")
+
+    client = FakeLLMClient(
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="sum_values",
+                        arguments={"values": "1,2,3"},
+                        id="c_type_err",
+                    )
+                ]
+            ),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(name="fragile_load", arguments={"path": "a.txt"}, id="c_os_err")
+                ]
+            ),
+            LLMResponse(text="エラーを確認して完了としました。"),
+        ]
+    )
+
+    logs: list[tuple[str, str | None]] = []
+    agent = ChatAgent(client=client, tools=[sum_values, fragile_load])
+    res = agent.process_prompt(
+        "値を合算して設定ファイルも読んで",
+        on_log_append=lambda msg, category=None: logs.append((msg, category)),
+    )
+
+    # ターン全体は中断されず最終応答まで到達していること
+    assert res.aborted is False
+    assert res.response_text == "エラーを確認して完了としました。"
+
+    contents = res.turn.contents
+    assert [m.role for m in contents] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+
+    type_err_tr = contents[2].tool_results[0]
+    assert type_err_tr.call_id == "c_type_err"
+    assert "[ERROR]" in str(type_err_tr.result)
+    assert "TypeError" in str(type_err_tr.result)
+
+    os_err_tr = contents[4].tool_results[0]
+    assert os_err_tr.call_id == "c_os_err"
+    assert "[ERROR]" in str(os_err_tr.result)
+    assert "OSError" in str(os_err_tr.result)
+
+    # ホストOS物理パスがツール結果・ログどちらにも露出しないこと
+    for content_msg in contents:
+        assert secret_path not in str(content_msg.tool_results)
+    joined_logs = "\n".join(msg for msg, _ in logs)
+    assert secret_path not in joined_logs
+    assert "(物理パス省略)" in joined_logs
+
+    # WARNING カテゴリでログが出力されていること（parse_error と整合した運用方針）
+    warning_logs = [msg for msg, cat in logs if cat == AgentLogCategory.WARNING]
+    assert any("sum_values" in msg and "TypeError" in msg for msg in warning_logs)
+    assert any("fragile_load" in msg and "OSError" in msg for msg in warning_logs)
+
+
+def test_agent_execution_aborted_still_forces_immediate_stop_with_remaining_fill():
+    """
+    ツールが AgentExecutionAborted を送出した場合、従来通り即中断され、
+    残りのツール呼び出しには [ABORTED] 補完が行われ履歴が assistant の中止メッセージで閉じること
+    （フォールバック捕捉の追加によって中断制御が壊れていないことの保証）
+    """
+    from gemio.core.exceptions import AgentExecutionAborted
+
+    executed: list[str] = []
+
+    def stopper(step: str) -> str:
+        """1段階目で強制中止を投げるツール"""
+        executed.append(step)
+        if step == "one":
+            raise AgentExecutionAborted("ユーザーによって作業の強制中止（Abort）が選択されました。")
+        return f"done:{step}"
+
+    client = FakeLLMClient(
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(name="stopper", arguments={"step": "one"}, id="c_a"),
+                    ToolCall(name="stopper", arguments={"step": "two"}, id="c_b"),
+                ]
+            )
+        ]
+    )
+
+    logs: list[tuple[str, str | None]] = []
+    agent = ChatAgent(client=client, tools=[stopper])
+    res = agent.process_prompt(
+        "工程を進めて",
+        on_log_append=lambda msg, category=None: logs.append((msg, category)),
+    )
+
+    assert res.aborted is True
+    assert executed == ["one"]  # 2段階目は実行されないこと
+    assert "作業の強制中止" in res.response_text
+
+    contents = res.turn.contents
+    assert contents[2].role == "tool"
+    assert "[ABORTED]" in str(contents[2].tool_results[0].result)
+    assert contents[2].tool_results[0].call_id == "c_a"
+    assert contents[3].role == "tool"
+    assert "[ABORTED]" in str(contents[3].tool_results[0].result)
+    assert contents[3].tool_results[0].call_id == "c_b"
+    assert contents[4].role == "assistant"
+    assert "作業の強制中止" in contents[4].text
+
+    assert any(cat == AgentLogCategory.ABORT for _, cat in logs)
+
+
+def test_multi_tool_call_response_with_partial_argument_error_keeps_integrity():
+    """
+    同一レスポンス内の複数 ToolCall のうち一部が引数エラーでも、
+    残りのツール呼び出しは正常実行され、FunctionCall/FunctionResponse のペアと
+    ロール順（assistant → tool... → assistant）の整合性が保たれること
+    """
+    executed: list[str] = []
+
+    def ok_tool(tag: str) -> str:
+        """タグを記録します。"""
+        executed.append(tag)
+        return f"ok:{tag}"
+
+    client = FakeLLMClient(
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="ok_tool",
+                        arguments={"tag": "x", "label": "unknown-extra-kwarg"},
+                        id="c_err",
+                    ),
+                    ToolCall(name="ok_tool", arguments={"tag": "y"}, id="c_ok"),
+                ]
+            ),
+            LLMResponse(text="両方の処理が完了しました。"),
+        ]
+    )
+
+    agent = ChatAgent(client=client, tools=[ok_tool])
+    res = agent.process_prompt("2つの処理を実行して", on_log_append=lambda _: None)
+
+    assert res.aborted is False
+    assert res.response_text == "両方の処理が完了しました。"
+    # 引数エラーの呼び出しは本体に到達せず、正しい方のみ実行されること
+    assert executed == ["y"]
+
+    contents = res.turn.contents
+    assert [m.role for m in contents] == ["user", "assistant", "tool", "tool", "assistant"]
+    assert [tc.id for tc in contents[1].tool_calls] == ["c_err", "c_ok"]
+
+    err_tr = contents[2].tool_results[0]
+    assert err_tr.name == "ok_tool" and err_tr.call_id == "c_err"
+    assert "[ERROR]" in str(err_tr.result)
+    assert "unexpected keyword argument 'label'" in str(err_tr.result)
+    assert "- tag:" in str(err_tr.result)
+
+    ok_tr = contents[3].tool_results[0]
+    assert ok_tr.call_id == "c_ok"
+    assert ok_tr.result == "ok:y"
+    assert contents[4].role == "assistant"
