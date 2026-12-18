@@ -1,7 +1,7 @@
 # 🐳 Gemio向け Docker サンドボックスコンテナ作成マニュアル
 
 **作成日:** 2026年11月03日  
-**最終更新日:** 2026年12月12日  
+**最終更新日:** 2026年12月19日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 開発者モード (`compose.yaml`, `compose.worktree.yaml`, `Dockerfile`, `.dockerignore`, `manuals/04_SANDBOX_PROTECTION_GUIDELINE.md`, `src/gemio/project/developer.py`, `src/gemio/project/base.py`)  
 
@@ -196,10 +196,11 @@ RUN groupadd -g 1000 sandbox && \
 WORKDIR /app
 
 # 2. 依存関係のインストール（ビルドキャッシュを活用）
-# ※ root所有のままコピー・インストールすることで、非rootユーザー(sandbox)からの改ざんを防止
-COPY requirements.txt .
+# ※ root所有のまま pyproject.toml のみをコピーし、dependencies + optional-dependencies.dev を
+#    インストールすることで、非rootユーザー(sandbox)からの改ざん防止とソース変更時のキャッシュ維持を両立
+COPY pyproject.toml .
 RUN pip install --upgrade pip && \
-    pip install -r requirements.txt
+    python -c "import subprocess, sys, tomllib; d = tomllib.load(open('pyproject.toml', 'rb'))['project']; pkgs = d['dependencies'] + d.get('optional-dependencies', {}).get('dev', []); subprocess.check_call([sys.executable, '-m', 'pip', 'install', *pkgs])"
 
 # 3. 非特権ユーザーに切り替え
 USER sandbox:sandbox
@@ -366,7 +367,6 @@ services:
       - ./compose.yaml:/app/compose.yaml:ro
       - ./compose.worktree.yaml:/app/compose.worktree.yaml:ro
       - ./.dockerignore:/app/.dockerignore:ro
-      - ./requirements.txt:/app/requirements.txt:ro
       - ./pyproject.toml:/app/pyproject.toml:ro
       # （プロジェクト直下に .gemio/ を作成した場合は以下も有効化して :ro 保護）
       # - ./.gemio:/app/.gemio:ro
@@ -677,3 +677,4 @@ python -m gemio . --dev --container gemio-sandbox --trust
 | 2026-11-24 | AI Agent | 運用中 | Web検索支援機能の全面廃止（`#018`）に伴い、6.3節を `/materials` 手動資料登録との連携手順へ更新。 |
 | 2026-12-07 | AI Agent | 運用中 | `#022`（`in_container` モード廃止）に伴い、Dev Container 利用時の起動手順をホストOS側ターミナルからの `docker exec` 委譲へ一本化。 |
 | 2026-12-12 | AI Agent | 運用中 | Git ワークツリー環境向けのオーバーライド設定 `compose.worktree.yaml`（`/dev/null:/app/.git:ro` マスク）の併用手順・注意点、および `compose.yaml` / `.dockerignore` への `compose.worktree.yaml` 保護設定を追記。 |
+| 2026-12-19 | AI Agent | 運用中 | Gemio 同梱の `requirements.txt` 廃止・`pyproject.toml` への依存管理統一に伴い、`Dockerfile` および `compose.yaml` テンプレートを `pyproject.toml` ベースへ同期。 |

@@ -1,7 +1,7 @@
 # 🛡️ AIエージェント編集範囲・サンドボックス保護ガイドライン
 
 **作成日:** 2026年11月05日  
-**最終更新日:** 2026年12月12日  
+**最終更新日:** 2026年12月19日  
 **ステータス:** 運用中  
 **対象システム:** `compose.yaml`, `compose.worktree.yaml`, `Dockerfile`, `.dockerignore`, `src/gemio/project/base.py`, `src/gemio/project/developer.py`  
 
@@ -103,7 +103,6 @@ GemioをホストOS側で起動してDockerコンテナに接続している場�
       - ./compose.yaml:/app/compose.yaml:ro
       - ./compose.worktree.yaml:/app/compose.worktree.yaml:ro
       - ./.dockerignore:/app/.dockerignore:ro
-      - ./requirements.txt:/app/requirements.txt:ro
       - ./pyproject.toml:/app/pyproject.toml:ro
       # （プロジェクト直下に .gemio/ を作成した場合は以下も有効化して :ro 保護）
       # - ./.gemio:/app/.gemio:ro
@@ -125,7 +124,7 @@ services:
 ```
 
 ### 5.2 `Dockerfile`（パッケージ・設定ファイルの所有者保護）
-* `requirements.txt` のコピー時は `--chown=sandbox:sandbox` を付けず `root:root` 所有のままとし、`pip install` も `root` 権限で実行してから最後に `USER sandbox:sandbox`（UID 1000）へ切り替えます。
+* `pyproject.toml`（または一般プロジェクトでの `requirements.txt` 等）のコピー時は `--chown=sandbox:sandbox` を付けず `root:root` 所有のままとし、`pip install` も `root` 権限で実行してから最後に `USER sandbox:sandbox`（UID 1000）へ切り替えます。
 * これにより、万が一単体の `docker run` で個別 `:ro` マウントを忘れた場合でも、コンテナ内の非rootユーザー（AI）がインストール済みパッケージ（`/usr/local/lib/...`）を改ざん・アンインストールできない構造になります。
 
 ### 5.3 `.dockerignore`（イメージビルド時の混入防止）
@@ -140,3 +139,4 @@ services:
 | 2026-11-05 | AI Agent | 運用中 | 初版作成。AIの編集範囲と人間の管理領域を分ける基本原則、4分類の仕分け基準、判断ルール、および標準Docker設定を策定。 |
 | 2026-11-14 | AI Agent | 運用中 | ②人間が管理する保護領域に `.gemio/`（Skills・カスタムツール管理領域）を追加し、`compose.yaml` テンプレートへ反映。 |
 | 2026-12-12 | AI Agent | 運用中 | ②保護領域へ `compose.worktree.yaml` を追加し、④完全遮断領域へ Git ワークツリーの `.git` ファイル（`compose.worktree.yaml` による `/dev/null` マスク）の基準およびテンプレートを追記。 |
+| 2026-12-19 | AI Agent | 運用中 | Gemio 同梱の `requirements.txt` 廃止・`pyproject.toml` 統一に伴い、`compose.yaml` テンプレートおよび 5.2 節の記載を同期。 |

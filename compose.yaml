@@ -46,7 +46,6 @@ services:
       - ./compose.yaml:/app/compose.yaml:ro
       - ./compose.worktree.yaml:/app/compose.worktree.yaml:ro
       - ./.dockerignore:/app/.dockerignore:ro
-      - ./requirements.txt:/app/requirements.txt:ro
       - ./pyproject.toml:/app/pyproject.toml:ro
       # （プロジェクト直下に .gemio/ を作成した場合は以下も有効化して :ro 保護）
       # - ./.gemio:/app/.gemio:ro

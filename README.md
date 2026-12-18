@@ -98,10 +98,11 @@ python -m venv .venv
 source .venv/bin/activate
 # Windows (PowerShell): .venv\Scripts\Activate.ps1
 
-# 3. 依存パッケージと gemio のインストール
+# 3. 依存パッケージと gemio のインストール（pyproject.toml から導入）
 pip install --upgrade pip
-pip install -r requirements.txt
 pip install -e .
+# 開発・テスト用依存（pytest / pytest-asyncio / pytest-xdist）も導入する場合:
+# pip install -e ".[dev]"
 ```
 
 ### 3.3 APIキーの設定（システム環境変数）

@@ -16,10 +16,11 @@ RUN groupadd -g 1000 sandbox && \
 WORKDIR /app
 
 # 2. 依存関係のインストール（ビルドキャッシュを活用）
-# ※ root所有のままコピー・インストールすることで、非rootユーザー(sandbox)からの改ざんを防止
-COPY requirements.txt .
+# ※ root所有のまま pyproject.toml のみをコピーし、dependencies + optional-dependencies.dev を
+#    インストールすることで、非rootユーザー(sandbox)からの改ざん防止とソース変更時のキャッシュ維持を両立
+COPY pyproject.toml .
 RUN pip install --upgrade pip && \
-    pip install -r requirements.txt
+    python -c "import subprocess, sys, tomllib; d = tomllib.load(open('pyproject.toml', 'rb'))['project']; pkgs = d['dependencies'] + d.get('optional-dependencies', {}).get('dev', []); subprocess.check_call([sys.executable, '-m', 'pip', 'install', *pkgs])"
 
 # 3. 非特権ユーザーに切り替え
 USER sandbox:sandbox

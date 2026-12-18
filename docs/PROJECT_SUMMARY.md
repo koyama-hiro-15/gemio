@@ -631,3 +631,10 @@
   - **テストのホスト環境 `~/.gemio/` 隔離および `test_cli_main.py` ハング修正 (`tests/conftest.py`, `tests/test_cli_main.py`)**:
     - `tests/conftest.py` を新設し、`autouse=True` フィクスチャで全テストの `HOME` / `USERPROFILE` を独立一時ディレクトリへ自動隔離することで、ホスト側の実 `~/.gemio/profiles.toml`（`default_profile` 等）や拡張ツールによるテスト汚染・誤起動を防止。
     - `tests/test_cli_main.py` の `run_cli()` / `create_controller_from_args()` 呼び出しへ `user_home_dir=tmp_path` を明示し、プリフライト失敗テストで `GemioApp` が起動しないことをアサートするよう堅牢化。全 18 テストモジュール・**430 テスト PASS（失敗 0・エラー 0・警告 0）** を確認。
+- **2026年12月19日**: `requirements.txt` 廃止および `pyproject.toml` への依存管理統一
+  - **依存管理の Single Source of Truth 化 (`requirements.txt`, `Dockerfile`, `compose.yaml`)**:
+    - バージョン固定スナップショットであった `requirements.txt` を削除し、ランタイム依存・開発依存（`pytest`, `pytest-asyncio`, `pytest-xdist`）の管理を `pyproject.toml`（バージョン制約なし・最新追従方針）へ一本化。
+    - `Dockerfile` を `COPY pyproject.toml .` ＋ 標準 `tomllib` による `dependencies` / `optional-dependencies.dev` 抽出インストール方式へ更新（ソース変更時のビルドキャッシュ維持および `root` 所有保護を両立）。
+    - `compose.yaml` から `./requirements.txt:/app/requirements.txt:ro` のマウント行を削除。
+  - **ドキュメント同期 (`README.md`, `manuals/03, 04, 07, 08`, `docs/PROJECT_SUMMARY.md`)**:
+    - インストール手順を `pip install -e .` / `pip install -e ".[dev]"` へ統一し、Docker 構築マニュアル・保護ガイドライン・アーキテクチャ仕様書を最新構成へ同期。

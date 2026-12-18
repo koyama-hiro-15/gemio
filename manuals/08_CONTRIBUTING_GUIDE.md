@@ -51,10 +51,9 @@ cd gemio
 python -m venv .venv
 source .venv/bin/activate  # Windows PowerShell: .venv\Scripts\Activate.ps1
 
-# 2. 依存関係と gemio の編集可能（Editable）インストール
+# 2. 依存関係（ランタイム + 開発・テスト依存）と gemio の編集可能インストール
 pip install --upgrade pip
-pip install -r requirements.txt
-pip install -e .
+pip install -e ".[dev]"
 
 # 3. 単体テストが全件パスすることを確認（APIキー・Docker不要で実行可能）
 pytest
@@ -296,3 +295,4 @@ pytest -n auto  # ホスト側でも docker exec gemio-sandbox pytest -n auto �
 | 2026-12-18 | AI Agent | 運用中 | ツール呼び出し引数の事前検証・実行時フォールバック捕捉の実装に伴い、`tests/test_core_tools_and_prompts.py`（引数バインド検証・承認/クォータ非消費・物理パス秘匿 `[ERROR]`・メタツール一貫適用）と `tests/test_core_agent_chat.py`（引数エラーからのリカバリ・`AgentExecutionAborted` 維持・複数 `ToolCall` 整合性）の検証観点列表を同期（全 18 モジュール・424 テスト PASS）。 |
 | 2026-12-18 | AI Agent | 運用中 | `#025` の `StatusHeader` 独立思考バッジ化・自動伸縮・ツールチップ・クリック連携テスト追加に伴い、テスト総数を全 415 テストへ更新し、`tests/test_tui_app.py` および `tests/test_tui_modals.py` の検証観点を最新仕様へ同期。 |
 | 2026-12-19 | AI Agent | 運用中 | テスト時間短縮対策（`pytest-xdist` の `dev` 依存追加、`tui` カスタムマーカー定義・TUI 3 モジュール付与、`test_modals_fit_content_height_and_keep_buttons_visible` の `@pytest.mark.parametrize` 6分割）および並列高負荷時の TUI デッドロック防止修正に伴い、並列・マーカー実行手順とテスト総数（全 430 テスト）を更新。 |
+| 2026-12-19 | AI Agent | 運用中 | `requirements.txt` 廃止・`pyproject.toml` 統一に伴い、1.2 節の開発環境構築コマンドを `pip install -e ".[dev]"` へ更新。 |

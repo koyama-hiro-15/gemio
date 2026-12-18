@@ -1,7 +1,7 @@
 # 🏗️ Gemio アーキテクチャ & 内部仕様リファレンスマニュアル
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年12月18日  
+**最終更新日:** 2026年12月19日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 全パッケージ (`src/gemio/core/`, `src/gemio/project/`, `src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/__init__.py`)  
 
@@ -154,8 +154,7 @@ Gemioは標準の `src` レイアウト（`src/gemio/`）を採用し、責務�
 
 ```text
 gemio/
-├── pyproject.toml                       # パッケージ定義・依存関係・CLIエントリポイント (gemio)
-├── requirements.txt                     # 開発・テスト用依存パッケージ一覧
+├── pyproject.toml                       # パッケージ定義・ランタイム/開発依存関係・CLIエントリポイント (gemio)
 ├── Dockerfile / compose.yaml / .dockerignore  # 標準サンドボックスコンテナ構成
 ├── README.md                            # プロジェクト概要・クイックスタート
 ├── manuals/                             # エンドユーザー & コントリビューター向けマニュアル群 (01〜09)
@@ -702,3 +701,4 @@ finally:
 | 2026-12-17 | AI Agent | 運用中 | `/compact` 要約圧縮の固定温度廃止（`#026` 拡張改訂）に伴い、`ContextCompactor` の `COMPACTION_TEMPERATURE` 定数およびその公開エクスポート（`gemio`, `gemio.core`, `gemio.core.context` から削除）を反映し、ディレクトリツリー注記・モジュール責務一覧表・要約圧縮の重要仕様要点・公開シンボル一覧を「サンプリング系 7 項目すべて未指定（`None`）」仕様へ同期。 |
 | 2026-12-18 | AI Agent | 運用中 | ツール呼び出し引数の事前検証・実行時フォールバック捕捉に伴い、`core/tools/registry.py` の `validate_tool_call_arguments()` / `describe_callable_signature()` / `format_tool_execution_error()` 追加（`ToolProvider.execute()` でのガードパイプライン前バインド検証・承認/クォータ非消費・物理パス秘匿整形、メタツール含む一貫適用）、`core/tools/context.py` の `dispatch_tool_log()` 公共化、`ChatAgent._execute_agent_loop()` の汎用例外フォールバック節（`AgentExecutionAborted` は再送出維持）を反映し、§3.3 ロール整合性保護項目6・§3.4 ToolProvider仕様・責務一覧表を同期。 |
 | 2026-12-18 | AI Agent | 運用中 | `#025` の `StatusHeader` 表示方法改善に伴い、5.2 節の思考深度表記を `#hdr-model` / `#hdr-thinking` の独立隣接バッジ仕様（`#hdr-model-group` の `width: 1fr`・自動伸縮切り替え（`hdr-model-shrink` クラス）・`f"{model}({level})"` ツールチップ・半角スペース 1 文字分のパディング調整）へ同期。`HeaderBadgeTarget` への `"thinking"` 追加と `GemioApp.on_header_badge_clicked` の思考深度フォーカス分岐、`messages.py` の責務注記、モジュール責務一覧表の `StatusHeader` 記述を更新。 |
+| 2026-12-19 | AI Agent | 運用中 | `requirements.txt` 廃止・`pyproject.toml` への依存管理統一に伴い、ディレクトリツリーを同期。 |
