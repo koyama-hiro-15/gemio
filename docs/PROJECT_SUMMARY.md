@@ -579,3 +579,11 @@
   - **検証・ドキュメント同期**:
     - `tests/` の全 18 モジュール・**411 テスト PASS（失敗 0・エラー 0）** を確認（`test_architecture_boundaries.py` の AST 境界ガード含む）。
     - `docs/design/026_sampling_parameters_configuration.md`（ステータス `実装完了（現行）`・Stage 1〜3 完了）、`docs/README.md`, `docs/PROJECT_SUMMARY.md`, `README.md`, `CHANGELOG.md`, `manuals/{01,07,08}_*.md` を最新仕様へ同期。
+- **2026年12月17日**: `/compact` 要約圧縮の固定温度廃止（`#026` 拡張改訂）
+  - **Core 層：要約圧縮リクエストのサンプリング全項目未指定化 (`src/gemio/core/context/compactor.py`)**:
+    - `context/compactor.py` で定義していた定数 `COMPACTION_TEMPERATURE = 0.2` と `compact()` 内 `GenerationConfig` の `temperature=COMPACTION_TEMPERATURE` 指定を削除し、`temperature` を含むサンプリング系 7 項目（`temperature`, `top_p`, `top_k`, `max_output_tokens`, `presence_penalty`, `frequency_penalty`, `seed`）すべてを既定値 `None`（未指定）へ統一。`#026` で確立した「未指定＝API リクエストへキー自体を送信せずモデル／サーバー側の既定動作に委ねる」原則を要約圧縮リクエストにも一律適用し、`temperature` パラメータの指定自体が 400 エラーとなるモデル／プロバイダでも `/compact` がエラーなく動作するようになった。
+    - セッションのサンプリング設定・思考深度設定の非継承、および `system_instruction=self.compaction_instruction` / `response_mime_type="text/plain"` / `include_thoughts=False` / `thinking_level=DEFAULT_THINKING_LEVEL`（`"auto"`）/ `tools=()` の固定設定は従来通り維持。
+  - **公開エクスポート整理・テスト・ドキュメント同期**:
+    - `gemio` / `gemio.core` / `gemio.core.context` の各 `__init__.py` から `COMPACTION_TEMPERATURE` の import および `__all__` エントリを削除。
+    - `tests/test_core_context.py` を送信 `GenerationConfig` のサンプリング系 7 項目すべてが `None` であることの検証へ更新（`include_thoughts=False` / `thinking_level="auto"` 固定およびセッション設定非波及の検証は維持）。`tests/` の全 18 モジュール・**411 テスト PASS（失敗 0・エラー 0）** を確認。
+    - `docs/design/026_sampling_parameters_configuration.md`（更新履歴追記済み）、`docs/README.md`, `docs/PROJECT_SUMMARY.md`, `README.md`, `CHANGELOG.md`, `manuals/{01,07,08}_*.md` を最新仕様（全サンプリング項目未指定 `None`・`COMPACTION_TEMPERATURE` 廃止）へ同期。

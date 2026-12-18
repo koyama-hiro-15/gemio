@@ -177,7 +177,7 @@ gemio/
 │   │   │   ├── __init__.py
 │   │   │   ├── history.py               # ChatTurn & ChatHistory (ターン単位履歴・rewind・抽出)
 │   │   │   ├── materials.py             # MaterialStore (SHA-256管理) & 入力テキスト診断・無害化
-│   │   │   ├── compactor.py             # ContextCompactor (古いターンの構造化要約圧縮、COMPACTION_TEMPERATURE=0.2 固定)
+│   │   │   ├── compactor.py             # ContextCompactor (古いターンの構造化要約圧縮、サンプリング7項目すべて未指定 None)
 │   │   │   └── session.py               # ChatSession (履歴+前提資料の統合・リクエスト先頭注入)
 │   │   ├── skills/                      # Skills（段階的開示）サブパッケージ
 │   │   │   ├── __init__.py
@@ -242,7 +242,7 @@ gemio/
 | **Core** | `core/agent.py` | `ChatAgent`, `ChatTurnResult`, `emit_agent_log` | 通常対話・Function Callingループ、エラー回復、上限継続確認、`cancel_event` 安全中断、ターン記録、`thinking_level` 保持・`set_thinking_level()`（`#025`）、`sampling` 保持・`set_sampling()`・`temperature=0.0` ハードコード撤廃（`#026`） |
 | **Core** | `core/context/history.py` | `ChatTurn`, `ChatHistory` | ターン単位の対話履歴保持、安全な `rewind()`、Markdown抽出、要約展開 |
 | **Core** | `core/context/materials.py` | `MaterialStore`, `ReferenceMaterial`, `MaterialKind`, `diagnose_user_pasted_text`, `sanitize_pasted_text` | パス非保持・SHA-256ハッシュによる前提資料蓄積・重複防止・プロンプト整形、貼り付けテキスト診断（機密ブロック・パス注意・不可視文字/IPI/サイズ警告）・無害化 |
-| **Core** | `core/context/compactor.py` | `ContextCompactor`, `CompactionResult`, `COMPACTION_TEMPERATURE` | 古い `ChatTurn` 群をLLMで4項目構造化サマリへ要約圧縮（`include_thoughts=False` / `thinking_level="auto"` 固定・`#025`、`temperature=0.2` 固定・セッション設定非継承・`#026`） |
+| **Core** | `core/context/compactor.py` | `ContextCompactor`, `CompactionResult` | 古い `ChatTurn` 群をLLMで4項目構造化サマリへ要約圧縮（`include_thoughts=False` / `thinking_level="auto"` 固定・`#025`、`temperature` を含むサンプリング系 7 項目すべて未指定 `None`・セッション設定非継承・`#026`） |
 | **Core** | `core/context/session.py` | `ChatSession` | `ChatHistory` と `MaterialStore` の統合、リクエスト送信時の資料先頭合成 |
 | **Core** | `core/skills/loader.py` | `SkillLoader`, `SkillSpec`, `get_user_skills_dir`, `parse_skill_markdown` | 固定3箇所（`builtin/`, `~/.gemio/skills/`, `.gemio/skills/`）からのフロントマター解析・本文遅延ロード |
 | **Core** | `core/skills/manager.py` | `SkillManager` | スキルカタログ構築、有効化状態管理、`activate_skill` メタツール提供 |
@@ -363,7 +363,7 @@ gemio/
 | `ChatSession.export_context_markdown` | 前提資料＋要約＋選択ターンの一括Markdownエクスポート | 🔧 **Core実装済（TUI未接続）** |
 
 * **要約圧縮時の思考深度固定 (`ContextCompactor.compact`, `#025`)**: 圧縮リクエストは `GenerationConfig(..., include_thoughts=False, thinking_level=DEFAULT_THINKING_LEVEL)` を明示して構築し、セッションで設定中の思考深度を引き継ぎません（要約品質の安定とトークン消費の予測可能性を優先）。
-* **要約圧縮時の固定温度 (`ContextCompactor.compact`, `#026`)**: 定数 `COMPACTION_TEMPERATURE: float = 0.2` を定義し、圧縮リクエストは `temperature=COMPACTION_TEMPERATURE`（他 6 項目は未指定 `None`）固定で構築します。セッションのサンプリング設定は引き継ぎません。
+* **要約圧縮時のサンプリング全項目未指定 (`ContextCompactor.compact`, `#026`)**: 圧縮リクエストは `temperature` を含むサンプリング系 7 項目（`temperature`, `top_p`, `top_k`, `max_output_tokens`, `presence_penalty`, `frequency_penalty`, `seed`）すべてを既定値 `None`（未指定）のまま構築し、API リクエストへキー自体を送信せずにモデル／サーバー側の既定動作に委ねます（`temperature` 非対応モデルでも `/compact` がエラーなく動作します）。セッションのサンプリング設定・思考深度設定は引き継ぎません。なお初期実装で定義していた固定定数 `COMPACTION_TEMPERATURE` は廃止済みです。
 
 #### 履歴と前提資料のデータ構造のポイント
 * **`ChatTurn` による境界保護 (`history.py`)**:
@@ -600,9 +600,8 @@ PromptSubmitted ➔ GemioApp._start_chat_worker()
 * **プロンプト & モデル設定**: `SystemPromptComposer`, `DEFAULT_SYSTEM_INSTRUCTION`, `DEFAULT_COMPACTION_INSTRUCTION`, `PROJECT_SYSTEM_INSTRUCTION`, `DEVELOPER_PROJECT_INSTRUCTION`, `ProviderName`, `VALID_PROVIDERS`, `DEFAULT_AI_MODEL_NAME`, `MIN_SUPPORTED_GEMINI_MAJOR`, `EXCLUDED_MODEL_KEYWORDS`, `MODEL_PRESETS`, `MODEL_ALIASES`, `ModelInfo`, `extract_model_version`, `normalize_model_id`, `resolve_model_name`, `is_text_generation_model`, `is_thinking_supported`, `model_info_from_sdk`, `get_fallback_model_catalog`, `sort_model_catalog`, `AgentLogCategory`
 * **思考の深度（Thinking Depth）プリセット (`#025`、`gemio` / `gemio.core` から公開)**: `DEFAULT_THINKING_LEVEL`, `VALID_THINKING_LEVELS`, `GEMINI_THINKING_LEVELS`, `OPENAI_THINKING_LEVELS`, `get_supported_thinking_levels`, `normalize_thinking_level`（`GenerationConfig.thinking_level` は中立型のフィールドとして提供）
   * ※ TUI 層の `ModelSelectModal` / `ModelSelectResult` は `gemio.tui` からの公開 API です（トップレベル `gemio` の `__all__` には含めません）。
-* **推論サンプリングパラメータ (`#026`、`gemio` / `gemio.core` / `gemio.core.context` / `gemio.app` から公開)**:
-  * `gemio` / `gemio.core`: `SAMPLING_PARAM_FIELDS`, `SamplingConfig`, `COMPACTION_TEMPERATURE`（`gemio.core` は `validate_sampling_values` も公開）
-  * `gemio.core.context`: `COMPACTION_TEMPERATURE`
+* **推論サンプリングパラメータ (`#026`、`gemio` / `gemio.core` / `gemio.app` から公開)**:
+  * `gemio` / `gemio.core`: `SAMPLING_PARAM_FIELDS`, `SamplingConfig`（`gemio.core` は `validate_sampling_values` も公開）
   * `gemio.app`: `ALLOWED_MODEL_FIELDS`, `MAX_MODEL_ID_LENGTH`（既存の `ALLOWED_PROFILE_FIELDS`, `ALLOWED_TOP_LEVEL_FIELDS`, `ConnectionProfile`, `ProfileCatalog` 等と併せて公開）
 * **Skills & ツール基盤・ガバナンス**: `SkillLoader`, `SkillManager`, `SkillSpec`, `get_user_skills_dir`, `parse_skill_markdown`, `ApprovalRequirement`, `ToolPolicy`, `format_tool_approval_description`, `summarize_arg_value`, `ToolRuntimeContext`, `bind_tool_context`, `get_current_tool_context`, `reset_tool_context`, `CircuitBreaker`, `ToolQuotaManager`, `ToolExecutionGuard`, `apply_output_governance`, `truncate_tool_output`, `wrap_untrusted_external_output`, `TrustOrigin`, `ToolRegistry`, `Toolset`, `ToolSpec`, `ToolProvider`, `StaticToolProvider`, `DynamicToolsetProvider`, `get_builtin_toolset`, `ProjectToolCandidate`, `get_user_tools_dir`, `scan_project_tool_candidates`, `load_tool_candidate`, `load_user_toolsets`, `load_project_toolsets`, `agent_tools`, `get_current_date`, `get_current_time`
 * **プロジェクト & セキュリティ**: `Project`, `DeveloperProject`, `APPROVAL_MODE_NORMAL`, `APPROVAL_MODE_EDIT`, `APPROVAL_MODE_TRUST`, `AgentExecutionAborted`, `SandboxSecurityError`, `scrub_environment`, `is_sensitive_env_key`, `truncate_command_output`, `summarize_text_for_display`
@@ -698,3 +697,4 @@ finally:
 | 2026-12-11 | AI Agent | 運用中 | `#024` 完了に伴い、`core/llm_client.py` のキー識別子・URL 検証ヘルパー群（`GEMIO_API_KEY_PREFIX`, `API_KEY_NAME_PATTERN`, `normalize_api_key_name`, `key_name_to_env_var`, `resolve_api_key_by_name`, `validate_base_url`, `is_loopback_base_url`）、両クライアントの `key_name` 対応・`api_key_env` プロパティ、`project/developer.py` の `SCRUBBED_ENV_PREFIXES`、`app/profiles.py`（`ConnectionProfile` / `ProfileCatalog` / `load_profile_catalog` / `format_profiles_listing`）、`AppConfig` のプロファイル選択・4 層マージ、`GemioController` の `key_name` 結線・平文 HTTP 警告、`SessionSnapshot` の 3 フィールド、CLI の `--key-name` / `-p` / `--list-profiles`、`WelcomeBanner` の `Profile` / `KeyEnv` 表示、および全18テストモジュール構成を同期。 |
 | 2026-12-14 | AI Agent | 運用中 | `#025` 完了に伴い、`core/models.py` の思考深度プリセット（`DEFAULT_THINKING_LEVEL`, `VALID_THINKING_LEVELS`, `GEMINI_THINKING_LEVELS`, `OPENAI_THINKING_LEVELS`, `get_supported_thinking_levels`, `normalize_thinking_level`）、`GenerationConfig.thinking_level`、`GenAIClient._to_genai_config()` の `ThinkingConfig` 変換・境界チェック・明示指定時の 400 非フォールバック、`OpenAICompatClient._to_openai_kwargs()` の `reasoning_effort` 変換、`ChatAgent.thinking_level` / `set_thinking_level()`、`ContextCompactor` の `thinking_level="auto"` 固定、`app/profiles.py` の `thinking` キー、`AppConfig.thinking_level` とマージ、`ThinkingCommand`、`SessionSnapshot.thinking_level`、`GemioController` の 3 ケース整合制御（`_validate_initial_thinking_level` / `set_thinking_level` / `set_model_and_sync_thinking`）、`StatusHeader` の `model (level)` 併記と `#hdr-model` 幅制御、`WelcomeBanner` の `Thinking` 行、`ModelSelectModal` / `ModelSelectResult`、`GemioApp` / `GemioCommandProvider` / `HelpModal`、CLI `--thinking`、および公開シンボル一覧を同期。 |
 | 2026-12-17 | AI Agent | 運用中 | `#026` 完了に伴い、`core/llm_types.py` の `SAMPLING_PARAM_FIELDS` / `SamplingConfig` / `validate_sampling_values` と `GenerationConfig` の 7 項目拡張（既定 `None`）、`GenAIClient._to_genai_config()` / `OpenAICompatClient._to_openai_kwargs()` の 7 パラメータ変換（`max_tokens`・`extra_body={"top_k": ...}`）、`ChatAgent.sampling` / `set_sampling()` と `temperature=0.0` 撤廃、`ContextCompactor` の `COMPACTION_TEMPERATURE = 0.2` 固定、`app/profiles.py` の `ALLOWED_MODEL_FIELDS` / `MAX_MODEL_ID_LENGTH` / `ConnectionProfile.sampling` / `ProfileCatalog.model_sampling` / `[models."..."]` 厳格検証、`AppConfig` の `profile_sampling` / `profile_model_id` / `model_sampling_entries` / `resolve_sampling_for_model()`、`GemioController` の起動時適用・モデル切替時同期・`clear_session()` 維持、および公開エクスポート（`gemio`, `gemio.core`, `gemio.core.context`, `gemio.app`）を同期。 |
+| 2026-12-17 | AI Agent | 運用中 | `/compact` 要約圧縮の固定温度廃止（`#026` 拡張改訂）に伴い、`ContextCompactor` の `COMPACTION_TEMPERATURE` 定数およびその公開エクスポート（`gemio`, `gemio.core`, `gemio.core.context` から削除）を反映し、ディレクトリツリー注記・モジュール責務一覧表・要約圧縮の重要仕様要点・公開シンボル一覧を「サンプリング系 7 項目すべて未指定（`None`）」仕様へ同期。 |

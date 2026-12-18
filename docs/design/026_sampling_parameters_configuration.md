@@ -6,7 +6,7 @@
 **対象システム:** `src/gemio/core/{llm_types,client,openai_client,agent,context/compactor,__init__}.py`, `src/gemio/__init__.py`, `src/gemio/app/{profiles,config,controller,__init__}.py`, `tests/`  
 
 ### 【要約】
-Gemini API および OpenAI 互換 API の双方において、7 種の推論サンプリング・生成パラメータ（`temperature`, `top_p`, `top_k`, `max_output_tokens`, `presence_penalty`, `frequency_penalty`, `seed`）を `~/.gemio/profiles.toml` から設定できる機能を追加します。トップレベルのモデル別設定（`[models."<model_id>"]`）とプロファイル別設定（`[profiles.<name>]`）の双方に対応し、起動時および対話中のモデル切替時に自動適用します。未指定時は API へキー自体を送信しない（モデル／サーバー既定委譲）方針へ統一し、CLI・対話コマンド・TUI 表示への拡張は行わない内部適用専用設計とします。
+Gemini API および OpenAI 互換 API の双方において、7 種の推論サンプリング・生成パラメータ（`temperature`, `top_p`, `top_k`, `max_output_tokens`, `presence_penalty`, `frequency_penalty`, `seed`）を `~/.gemio/profiles.toml` から設定できる機能を追加します。トップレベルのモデル別設定（`[models."<model_id>"]`）とプロファイル別設定（`[profiles.<name>]`）の双方に対応し、起動時および対話中のモデル切替時に自動適用します。未指定時は API へキー自体を送信しない（モデル／サーバー既定委譲）方針へ統一し、CLI・対話コマンド・TUI 表示への拡張は行わない内部適用専用設計とします。`/compact` の要約圧縮リクエストにも同一原則を適用し、サンプリング系 7 項目すべてを未指定（`None`）とします（初期実装で導入した固定定数 `COMPACTION_TEMPERATURE` は後続改訂で廃止）。
 
 ---
 
@@ -29,7 +29,7 @@ Gemini API および OpenAI 互換 API の双方において、7 種の推論サ
    * トップレベルに `[models."<model_id>"]` を新設してモデル ID ごとの推奨パラメータ組み合わせを定義可能としつつ、`[profiles.<name>]` 側にも同じ 7 パラメータを記述して用途別の個別上書きを行える構造とする。
 4. **明示指定時の非フォールバックと要約圧縮の独立性（`#025` と一貫）**:
    * 明示指定したパラメータが接続先モデル・サーバーで非対応（400 エラー等）となった場合、自動フォールバック（除去リトライ）は行わず、エラーとして処理を中断する。
-   * `/compact`（`ContextCompactor.compact()`）にはセッションのサンプリング設定を引き継がず、`temperature=0.2`（その他 6 項目は未指定 `None`）固定とする。
+   * `/compact`（`ContextCompactor.compact()`）にはセッションのサンプリング設定を引き継がず、`temperature` を含むサンプリング系 7 項目すべてを未指定（`None`）とする（後続改訂。初期実装では固定定数 `COMPACTION_TEMPERATURE = 0.2` を定義していたが、`temperature` パラメータの指定自体が 400 エラーとなるモデル／プロバイダへの互換性確保のため廃止し、更新履歴参照）。
    * `/clear`（セッションリセット）時は現在のサンプリング設定を維持する。
 
 ---
@@ -142,7 +142,7 @@ description = "ローカル創作・ブレスト用"
 | :--- | :--- |
 | **通常対話 (`ChatAgent._build_generation_config`)** | `self.sampling` の 7 フィールドを `GenerationConfig` へそのまま渡す（未指定項目は `None`）。 |
 | **API エラー（400 系の非対応パラメータエラー等）** | Gemini / OpenAI 互換ともに自動フォールバック（パラメータ除去リトライ）を行わず、即座にエラー送出 ➔ `ChatAgent` が処理を中断する（直前までに実行済みのツール結果は保持）。 |
-| **要約圧縮 (`/compact` / `ContextCompactor.compact`)** | セッションのサンプリング設定を引き継がず、**`temperature=0.2`**・その他 6 パラメータは未指定（`None`）・`include_thoughts=False`・`thinking_level="auto"` 固定とする。 |
+| **要約圧縮 (`/compact` / `ContextCompactor.compact`)** | セッションのサンプリング設定を引き継がず、`temperature` を含む **サンプリング系 7 項目すべてを未指定（`None`・キー自体を送信しない）** とする。`include_thoughts=False`・`thinking_level="auto"` 固定。 |
 | **セッションリセット (`/clear`)** | 現在のサンプリング設定を維持する。 |
 | **表示・CLI・TUI** | CLI 引数・対話コマンド・TUI 編集 UI・画面表示追加（`WelcomeBanner` / `StatusHeader` / `--list-profiles`）はいずれも追加しない。 |
 
@@ -221,8 +221,9 @@ description = "ローカル創作・ブレスト用"
 * `_build_generation_config()` にて `temperature=0.0` ハードコードを撤廃し、`self.sampling` の 7 フィールドを `GenerationConfig` へ引き渡す。
 
 ### 3.5 `src/gemio/core/context/compactor.py` (`ContextCompactor`)
-* 定数 `COMPACTION_TEMPERATURE: float = 0.2` を定義。
-* `compact()` の `GenerationConfig` を `temperature=COMPACTION_TEMPERATURE`（他 6 項目は未指定 `None`）へ変更。
+* 固定温度用の定数は定義しない（初期実装で定義した `COMPACTION_TEMPERATURE: float = 0.2` は後続改訂で廃止。更新履歴参照）。
+* `compact()` の `GenerationConfig` は、`temperature` を含むサンプリング系 7 フィールドすべてを既定値 `None`（未指定）のままとし、API リクエストへキー自体を送信しない（モデル／サーバー側の既定動作に委ねる）。
+* `system_instruction=self.compaction_instruction`・`response_mime_type="text/plain"`・`include_thoughts=False`・`thinking_level=DEFAULT_THINKING_LEVEL`（`"auto"`）・`tools=()` の固定設定は従来通り維持し、セッションのサンプリング設定・思考深度設定は引き継がない。
 
 ### 3.6 `src/gemio/app/profiles.py`
 * `ALLOWED_TOP_LEVEL_FIELDS = frozenset({"default_profile", "profiles", "models"})`
@@ -250,7 +251,7 @@ description = "ローカル創作・ブレスト用"
 * `clear_session()`（`/clear`）では `self.sampling` および `self.chat_agent.sampling` を維持する。
 
 ### 3.9 公開エクスポート (`core/__init__.py`, `gemio/__init__.py`)
-* `SAMPLING_PARAM_FIELDS`, `SamplingConfig`, `COMPACTION_TEMPERATURE` を `gemio.core` および `gemio` の `__all__` に追加する。
+* `SAMPLING_PARAM_FIELDS`, `SamplingConfig` を `gemio.core` および `gemio` の `__all__` に追加する（`COMPACTION_TEMPERATURE` は初期版で一時的に `gemio` / `gemio.core` / `gemio.core.context` へ追加していたが、定数廃止に伴い後続改訂で削除済み。更新履歴参照）。
 
 ---
 
@@ -261,7 +262,7 @@ description = "ローカル創作・ブレスト用"
 2. `src/gemio/core/client.py`: `_to_genai_config()` の 7 パラメータ変換実装。
 3. `src/gemio/core/openai_client.py`: `_to_openai_kwargs()` の 7 パラメータ変換（`top_k` は `extra_body` 経由、`max_output_tokens` は `max_tokens`）実装。
 4. `src/gemio/core/agent.py`: `sampling` 引数・`set_sampling()` 追加、`temperature=0.0` ハードコード撤廃。
-5. `src/gemio/core/context/compactor.py`: `COMPACTION_TEMPERATURE = 0.2` 固定適用。
+5. `src/gemio/core/context/compactor.py`: 要約圧縮リクエストの固定温度適用（当初計画では `COMPACTION_TEMPERATURE = 0.2` 固定）。後続改訂で定数を廃止し、サンプリング系 7 項目すべてを未指定 `None` へ統一（更新履歴参照）。
 6. `src/gemio/core/__init__.py`, `src/gemio/__init__.py`: エクスポート追加。
 
 ### Stage 2: App 層（`profiles.toml`・`AppConfig`・`GemioController`）
@@ -274,12 +275,12 @@ description = "ローカル創作・ブレスト用"
    * `tests/test_core_llm_types.py`: `SamplingConfig` の正常系・境界値・型不正（`bool`/`float`/`NaN`/`Inf`）・範囲外・`merge_with()`・`GenerationConfig` 既定 `None` 検証。
    * `tests/test_core_client_and_models.py`: `GenAIClient._to_genai_config()` の 7 パラメータ送信・未指定時キー非送信・明示指定 400 エラー非フォールバック検証。
    * `tests/test_core_openai_client.py`: `OpenAICompatClient._to_openai_kwargs()` の 7 パラメータ送信・`top_k` の `extra_body` 経由送信・未指定時 `extra_body` 非付与・`max_tokens` 変換検証。
-   * `tests/test_core_agent_chat.py` / `tests/test_core_context.py`: `ChatAgent` の既定未指定（`temperature=None`）・`set_sampling()` 反映、`ContextCompactor` の `temperature=0.2` 固定・セッション設定非波及検証。
+   * `tests/test_core_agent_chat.py` / `tests/test_core_context.py`: `ChatAgent` の既定未指定（`temperature=None`）・`set_sampling()` 反映、`ContextCompactor` のサンプリング系 7 項目すべて未指定（`None`）・セッション設定非波及検証（初期計画では `temperature=0.2` 固定を検証したが、後続改訂で廃止）。
    * `tests/test_app_profiles.py`: `[models."..."]` と `[profiles.<name>]` の読込・厳格バリデーション・平文機密キー/未知キー拒否・`AppConfig` マージ（プロファイル > モデル別 > 未指定）・`--provider`/`--base-url` 指定時の `[models."..."]` 自動適用（かつ `default_profile` 非適用）。
    * `tests/test_app_controller_and_commands.py`: 起動時適用、`/model` 切替時の自動追従（別モデル切替時は旧プロファイル上書き解除、初期モデル復帰時は再適用）、`/clear` 時の維持。
    * `tests/test_architecture_boundaries.py`: AST 境界ガード（SDK 非依存・4 層単方向依存）の全通過確認。
 2. **既存テスト確認**:
-   * `ChatAgent` の既定 `temperature`（`0.0` ➔ `None`）および `ContextCompactor` の `temperature`（`0.0` ➔ `0.2`）変更に伴う既存テストのアサーション更新。
+   * `ChatAgent` の既定 `temperature`（`0.0` ➔ `None`）および `ContextCompactor` の `temperature`（初期実装時 `0.0` ➔ `0.2`、後続改訂で `COMPACTION_TEMPERATURE` を廃止し全項目未指定 `None` へ統一）変更に伴う既存テストのアサーション更新。
 3. **ドキュメント同期**:
    * `docs/README.md`, `docs/PROJECT_SUMMARY.md`, `CHANGELOG.md`, `README.md`, `manuals/{01,07,08}_*.md` を実装完了後に更新。
 
@@ -291,3 +292,4 @@ description = "ローカル創作・ブレスト用"
 | :--- | :--- | :--- | :--- |
 | 2026-12-16 | AI Agent | 設計完了（実装準備中） | 初版作成。7 種のサンプリングパラメータ仕様、`profiles.toml` の `[models."..."]` / `[profiles.<name>]` スキーマ、マージ優先順位、および Stage 1〜3 実装計画を策定。 |
 | 2026-12-17 | AI Agent | 実装完了（現行） | Stage 1〜3 実装完了。Core 層（`llm_types` / `client` / `openai_client` / `agent` / `context/compactor`）、App 層（`profiles` / `config` / `controller`）、テスト整備およびドキュメント同期を完了し、全 411 テスト PASS を確認。 |
+| 2026-12-17 | AI Agent | 実装完了（現行） | `/compact` 固定温度廃止の改訂：`context/compactor.py` の定数 `COMPACTION_TEMPERATURE = 0.2` およびその公開エクスポート（`gemio` / `gemio.core` / `gemio.core.context` の import・`__all__` エントリ）を削除し、要約圧縮リクエストのサンプリング系 7 項目すべてを未指定（`None`）へ統一。`#026` で確立した「未指定＝API リクエストへキー自体を送信せずモデル／サーバー側の既定動作に委ねる」原則を要約圧縮にも一律適用し、`temperature` パラメータの指定自体が 400 エラーとなるモデル／プロバイダでも `/compact` がエラーなく動作するようにした。`include_thoughts=False` / `thinking_level="auto"` / `tools=()` 固定およびセッション設定非継承は維持。テスト更新（`tests/test_core_context.py` の 7 項目 `None` 検証）および関連ドキュメント同期済み（全 411 テスト PASS）。 |

@@ -15,9 +15,6 @@ from gemio.core.models import DEFAULT_THINKING_LEVEL
 
 MAX_TURN_TEXT_FOR_COMPACTION = 4_000
 
-#: 要約圧縮リクエストに固定適用する temperature（セッションのサンプリング設定は引き継がない）。
-COMPACTION_TEMPERATURE: float = 0.2
-
 DEFAULT_COMPACTION_INSTRUCTION = """
 あなたはAIアシスタントの対話コンテキストを正確に引き継ぐための「履歴要約スペシャリスト」です。
 与えられた「これまでの要約（存在する場合）」と「古い対話ターン履歴」を統合し、
@@ -133,13 +130,15 @@ class ContextCompactor:
 
         request_messages = [ChatMessage.user(prompt_text)]
         # 要約圧縮リクエストにはセッションの思考深度・サンプリング設定を引き継がない
-        # （temperature のみ COMPACTION_TEMPERATURE 固定、他 6 項目は未指定 None、常に auto / 思考ログなし）
+        # （temperature を含むサンプリング系 7 項目すべてを既定値 None＝未指定とし、
+        #   API リクエストへキー自体を送信せずにモデル／サーバー側の既定動作に委ねる。
+        #   常に thinking_level="auto" / 思考ログなし / ツール不使用）
         config = GenerationConfig(
             system_instruction=self.compaction_instruction,
-            temperature=COMPACTION_TEMPERATURE,
             response_mime_type="text/plain",
             include_thoughts=False,
             thinking_level=DEFAULT_THINKING_LEVEL,
+            tools=(),
         )
 
         response = self.client.generate(

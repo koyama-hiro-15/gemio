@@ -494,7 +494,7 @@ python -m gemio --key-name gemini_work
   * **マージ優先順位**: **`[profiles.<name>]` の指定フィールド > `[models."<M>"]` の指定フィールド > 未指定（`None`）**。プロファイル側の上書きは、起動時に適用されたプロファイルの初期解決済みモデルと一致する場合のみ適用されます。
   * **モデル切替時の追従**: `/model` や `ModelSelectModal` で別モデルへ切り替えると、旧プロファイルの上書きを引きずらず切替先モデルの `[models."<M_new>"]` のみが適用されます。元の初期モデルへ戻すと、再びプロファイル上書きを含む設定が適用されます。
   * **`--provider` / `--base-url` 明示時**: `default_profile` は適用されませんが、`profiles.toml` が存在する場合は `[models."<model_id>"]` のみが自動適用されます。
-  * **`/compact` と `/clear`**: `/compact`（`ContextCompactor`）はセッションのサンプリング設定を引き継がず `temperature=0.2` 固定（他 6 項目は未指定）です。`/clear` 後は現在のサンプリング設定を維持します。
+  * **`/compact` と `/clear`**: `/compact`（`ContextCompactor`）はセッションのサンプリング設定を引き継ぎません。要約圧縮リクエストでは `temperature` を含む 7 パラメータすべてを未指定（`None`・API リクエストへキー自体を送らない）とし、モデル／サーバー側の既定動作に委ねるため、`temperature` の指定自体が 400 エラーとなるモデルでも `/compact` はエラーなく動作します。`/clear` 後は現在のサンプリング設定を維持します。
   * **明示指定エラー時の非フォールバック**: 明示指定したパラメータが接続先モデル・サーバーで非対応（400 エラー等）となった場合、自動フォールバック（除去リトライ）は行わず、エラーとして処理を中断します（実行済みツール結果は保持）。
   * **厳格バリデーション**: `[models."<model_id>"]` では平文の認証情報キー・未知キー・制御文字・256 文字超のモデル ID・重複モデル ID を拒否します。`--list-profiles` の出力にサンプリングパラメータは表示されません。
 * **`default_profile` の適用条件**: `-p` / `--profile` も `--provider` / `--base-url` も指定せずに起動した場合のみ適用されます。`--provider` または `--base-url` を明示指定した場合は、意図しないプロファイル混入を防ぐため `default_profile` は適用されません。
@@ -579,3 +579,4 @@ python -m gemio --key-name gemini_work
 | 2026-12-11 | AI Agent | 運用中 | `#024`（`--key-name` ＆ 接続先プロファイル設定）に伴い、起動オプション一覧へ `--key-name` / `-p`（`--profile`）/ `--list-profiles` を追加し、7.2 節「複数接続先・複数アカウントの切り替え」（`GEMIO_API_KEY_<NAME>` の設定方法・許容文字・Fail-Fast 仕様、`~/.gemio/profiles.toml` の配置場所と TOML 例・平文キー禁止・4 層マージ・`default_profile` 適用条件・`--list-profiles`、`WelcomeBanner` の `Profile` / `KeyEnv` 表示）を追記。 |
 | 2026-12-14 | AI Agent | 運用中 | `#025`（思考の深度設定機能）に伴い、6.4 節「思考の深度（Thinking Depth）の設定 (`/thinking`, `/think`)」（プリセット一覧表・Gemini の `none`/`max` 制約・明示指定エラー時の中断原則・非対応モデル切替時の `auto` 自動リセット・`/clear` 後の維持・`ModelSelectModal` 統合操作・`StatusHeader` / `WelcomeBanner` 表示仕様）を新設し、以降の節番号を繰り下げ。7.1 節へ `--thinking <LEVEL>`、7.2 節の `profiles.toml` 例・説明へ `thinking` キーとマージ優先順位、`WelcomeBanner` の `Thinking` 行を追記。 |
 | 2026-12-17 | AI Agent | 運用中 | `#026`（推論サンプリングパラメータ設定機能）に伴い、7.2 節の `~/.gemio/profiles.toml` 説明へ `[models."<model_id>"]` / `[profiles.<name>]` による 7 パラメータ設定（型・許容範囲・プロバイダ別変換・TOML 設定例・マージ優先順位・モデル切替追従・`/compact` の `temperature=0.2` 固定・`/clear` 維持・明示指定エラー時の非フォールバック・厳格バリデーション）を追記。 |
+| 2026-12-17 | AI Agent | 運用中 | `/compact` 要約圧縮の固定温度廃止（`#026` 拡張改訂）に伴い、7.2 節の「`/compact` と `/clear`」説明を最新仕様（`/compact` は `temperature` を含む 7 パラメータすべて未指定でリクエストし、`temperature` 非対応モデルでもエラーなく動作する）へ更新。 |

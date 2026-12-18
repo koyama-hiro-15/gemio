@@ -3,7 +3,6 @@ from dataclasses import fields
 from gemio.core.context import (
     DIAGNOSIS_CAUTION_CHARS,
     DIAGNOSIS_WARNING_CHARS,
-    COMPACTION_TEMPERATURE,
     ChatHistory,
     ChatSession,
     ChatTurn,
@@ -408,11 +407,12 @@ def test_context_compactor_always_uses_auto_thinking_level():
     assert sent_cfg.thinking_level == "auto"
 
 
-def test_context_compactor_uses_fixed_temperature_and_ignores_session_sampling():
+def test_context_compactor_sends_all_unspecified_sampling_and_ignores_session_settings():
     """
-    ContextCompactor.compact() が temperature=0.2（COMPACTION_TEMPERATURE）固定・
-    他 6 項目 None・include_thoughts=False・thinking_level="auto" でリクエストし、
+    ContextCompactor.compact() が temperature を含むサンプリング系 7 項目すべてを
+    未指定（None）・include_thoughts=False・thinking_level="auto" でリクエストし、
     セッションのサンプリング設定を引き継がないこと
+    （#026 の「未指定＝API リクエストへキー自体を送信しない」原則の適用確認）
     """
     from gemio.core.agent import ChatAgent
 
@@ -442,15 +442,17 @@ def test_context_compactor_uses_fixed_temperature_and_ignores_session_sampling()
     res = ContextCompactor(client).compact(session.history, keep_recent_turns=1)
 
     assert res.compacted is True
-    assert COMPACTION_TEMPERATURE == 0.2
     sent_cfg = client.generate_calls[0].config
     assert sent_cfg is not None
-    assert sent_cfg.temperature == 0.2
+    # サンプリング系 7 項目すべてが未指定（None）であること
+    assert sent_cfg.temperature is None
     assert sent_cfg.top_p is None
     assert sent_cfg.top_k is None
     assert sent_cfg.max_output_tokens is None
     assert sent_cfg.presence_penalty is None
     assert sent_cfg.frequency_penalty is None
     assert sent_cfg.seed is None
+    # セッションの思考深度・サンプリング設定以外の固定設定が維持されていること
     assert sent_cfg.include_thoughts is False
     assert sent_cfg.thinking_level == "auto"
+    assert sent_cfg.tools == ()
