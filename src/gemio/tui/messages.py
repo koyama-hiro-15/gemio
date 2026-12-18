@@ -6,7 +6,7 @@ from typing import Literal
 
 from textual.message import Message
 
-HeaderBadgeTarget = Literal["sandbox", "approval", "model", "tokens"]
+HeaderBadgeTarget = Literal["sandbox", "approval", "model", "thinking", "tokens"]
 
 
 class PromptSubmitted(Message):

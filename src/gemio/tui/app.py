@@ -426,6 +426,8 @@ class GemioApp(App[int]):
             self.action_cycle_approval()
         elif message.target == "model":
             self.action_select_model()
+        elif message.target == "thinking":
+            self.action_select_model(initial_focus="thinking")
         elif message.target == "tokens":
             self.action_show_tokens()
 

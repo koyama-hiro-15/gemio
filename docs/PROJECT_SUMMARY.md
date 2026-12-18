@@ -587,3 +587,15 @@
     - `gemio` / `gemio.core` / `gemio.core.context` の各 `__init__.py` から `COMPACTION_TEMPERATURE` の import および `__all__` エントリを削除。
     - `tests/test_core_context.py` を送信 `GenerationConfig` のサンプリング系 7 項目すべてが `None` であることの検証へ更新（`include_thoughts=False` / `thinking_level="auto"` 固定およびセッション設定非波及の検証は維持）。`tests/` の全 18 モジュール・**411 テスト PASS（失敗 0・エラー 0）** を確認。
     - `docs/design/026_sampling_parameters_configuration.md`（更新履歴追記済み）、`docs/README.md`, `docs/PROJECT_SUMMARY.md`, `README.md`, `CHANGELOG.md`, `manuals/{01,07,08}_*.md` を最新仕様（全サンプリング項目未指定 `None`・`COMPACTION_TEMPERATURE` 廃止）へ同期。
+- **2026年12月18日**: StatusHeader のモデル名・思考深度表示方法の改善（`#025` 拡張改訂）
+  - **背景・課題**:
+    - `StatusHeader` の `#hdr-model` が `model (level)` 形式結合＋固定 `max-width: 28` で表示していたため、長いモデル名（例: `anthropic/claude-3.7-sonnet`）のときに末尾の `(level)` が `...` で省略され確認できず、広い端末でもモデル名が固定幅で省略されてしまう課題があった。
+  - **TUI 層実装 (`src/gemio/tui/widgets/header.py`, `styles/app.tcss`, `messages.py`, `app.py`)**:
+    - `StatusHeader` の `Horizontal` 内に `#hdr-model-group`（`Horizontal`, `width: 1fr`）を新設し、クリック可能バッジ 2 つを区切り線なしで隣接配置：`#hdr-model`（モデル名のみ表示・`text-overflow: ellipsis` の省略対象）と `#hdr-thinking`（`thinking_level != "auto"` のときのみ `(<level>)` を `width: auto`・省略なしで表示・配色は `$accent` に統一、`auto` 時は `display = False` で非表示）。従来の `#hdr-model { max-width: 28 }` 上限は撤廃。
+    - `_apply_snapshot` および `on_resize` でグループの利用可能幅と「モデル名＋思考バッジの必要幅」を比較する自動伸縮切り替えを実装：収まる場合（ワイド端末・短いモデル名）は `#hdr-model` を `width: auto` のままモデル名の直後に `(level)` を隙間なく隣接表示、収まらない場合（80 列端末・長いモデル名）は `#hdr-model` に `hdr-model-shrink` クラス（`width: 1fr`）を付与して思考バッジの表示領域を確保しつつモデル名側だけを `...` で省略。右端の `#hdr-tokens` は `width: auto` のままで 80 列時も押し出されない。パディングは思考バッジ表示時にモデル名と `(level)` の間が半角スペース 1 文字分となるよう調整（`#hdr-model` 右パディング 0・`#hdr-thinking` 左右パディング 1。Textual では片側のみの padding ロングハンド指定だと他側面値も破棄されるため完全な `padding` shorthand で定義）。
+    - `#hdr-model` と `#hdr-thinking` の双方に `f"{snap.current_model}({snap.thinking_level})"` のホバーツールチップを常時設定（`Model:` / `Thinking:` プレフィックス・改行なし。`auto` 時も `(<level>)` を含む。例: `anthropic/claude-3.7-sonnet(high)`, `gemini-4-neon(auto)`）。
+    - `HeaderBadgeTarget` に `"thinking"` を追加し、`GemioApp.on_header_badge_clicked` で `#hdr-thinking` クリック時に `ModelSelectModal` を思考深度フォーカス（`initial_focus="thinking"`）で開く分岐を追加（`#hdr-model` クリック時は従来通り `action_select_model()`）。
+  - **テスト (`tests/test_tui_app.py`, `tests/test_tui_modals.py`)**:
+    - 既存の `#hdr-model` 表示文字列アサーションを新構造（`#hdr-model`＝モデル名のみ・`#hdr-thinking`＝`(level)`／`auto` 時は `display is False`）へ更新。あわせて 80×24 × 長いモデル名（30 文字超）× 非 `auto` 思考深度（`minimal`）での全ヘッダーバッジの 80 列内収まりと `#hdr-thinking` の完全表示、ワイド端末（140×24）でのモデル名省略なし隣接表示、`#hdr-thinking` クリック時に思考深度フォーカスで `ModelSelectModal` が開くこと、双方の `tooltip` の `<モデル名>(<level>)` 形式（`auto` / 非 `auto` 双方）の新規テストを追加（外部 SDK インポートなし・既存 `FakeLLMClient` 使用）。`tests/` の全 18 モジュール・**415 テスト PASS（失敗 0・エラー 0・警告 0）** を確認（`test_architecture_boundaries.py` の AST 境界ガード含む）。
+  - **ドキュメント同期**:
+    - `docs/design/025_thinking_depth_configuration.md`（§1.2 改訂注記・§2.4 `StatusHeader` 行・§3.4 TUI 層詳細設計・§4 テスト計画・更新履歴）、`manuals/01_USER_MANUAL.md`（6.4 節「表示仕様」と 7.2 節③の `Thinking` 行説明）、`manuals/07_ARCHITECTURE_REFERENCE.md`（§2.2 責務一覧表・§5.2 `StatusHeader` 仕様・`messages.py` 注記）を現行仕様へ同期。

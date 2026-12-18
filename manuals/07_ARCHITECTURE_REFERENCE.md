@@ -1,7 +1,7 @@
 # 🏗️ Gemio アーキテクチャ & 内部仕様リファレンスマニュアル
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年12月17日  
+**最終更新日:** 2026年12月18日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 全パッケージ (`src/gemio/core/`, `src/gemio/project/`, `src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/__init__.py`)  
 
@@ -213,7 +213,7 @@ gemio/
 │   │   ├── app.py                       # GemioApp(textual.app.App): メイン画面・Worker・アクション
 │   │   ├── bridge.py                    # ThreadModalBridge (Workerスレッド ⇄ ModalScreen 同期確認)
 │   │   ├── commands_palette.py          # GemioCommandProvider (Ctrl+P コマンドパレット統合)
-│   │   ├── messages.py                  # カスタム Message 定義
+│   │   ├── messages.py                  # カスタム Message 定義 (HeaderBadgeTarget 等)
 │   │   ├── styles/app.tcss              # Textual CSS スタイルシート (256色・80x24互換)
 │   │   ├── screens/                     # 全16種 ModalScreen (tools, trust, quota, secret, materials 等)
 │   │   └── widgets/                     # 4ゾーン・タイムライン用 Widget (header, turn, composer 等)
@@ -263,7 +263,7 @@ gemio/
 | **App** | `app/secrets.py` | `SecretStore`, `TrustedProjectToolsStore` | メモリ内シークレット保持、プロジェクトツールの TOFU ハッシュ永続記録・検証 |
 | **App** | `app/controller.py`, `callbacks.py` | `GemioController`, `InteractionHandler` | コンポーネント結線（`client_factory` DI対応・`key_name` 結線）、非ループバック平文 HTTP 警告、思考深度の 3 ケース整合制御（`_validate_initial_thinking_level` / `set_thinking_level` / `set_model_and_sync_thinking`・`#025`）、サンプリングの起動時適用・モデル切替時同期・`clear_session()` 維持（`#026`）、拡張ツールガバナンス（TOFU・シークレット・クォータ・ON/OFF）、ターン中断 |
 | **TUI** | `tui/app.py`, `bridge.py` | `GemioApp`, `ThreadModalBridge` | Textual メインアプリ、Worker管理、ワーカースレッド⇄ModalScreen間の同期確認ブリッジ、`/thinking` 処理と `ModelSelectResult` 反映（`#025`） |
-| **TUI** | `tui/widgets/*`, `screens/*` | `StatusHeader`, `TurnWidget`, `WelcomeBanner`, `ModelSelectModal`, `ModelSelectResult`, 15種 `ModalScreen` | ユーザー生テキスト表示＋AI Markdown描画、`StatusHeader` の `model (level)` 併記（`#hdr-model` 幅制御）、`WelcomeBanner` の `Profile` / `KeyEnv` / `Thinking` 表示、思考深度統合 `ModelSelectModal`、`ToolsModal`, `ProjectToolsTrustModal`, `ToolQuotaModal`, `SecretInputModal` 等 |
+| **TUI** | `tui/widgets/*`, `screens/*` | `StatusHeader`, `TurnWidget`, `WelcomeBanner`, `ModelSelectModal`, `ModelSelectResult`, 15種 `ModalScreen` | ユーザー生テキスト表示＋AI Markdown描画、`StatusHeader` のモデル名・思考深度の独立隣接バッジ（`#hdr-model` / `#hdr-thinking`・自動伸縮切り替え・ツールチップ）、`WelcomeBanner` の `Profile` / `KeyEnv` / `Thinking` 表示、思考深度統合 `ModelSelectModal`、`ToolsModal`, `ProjectToolsTrustModal`, `ToolQuotaModal`, `SecretInputModal` 等 |
 | **CLI** | `cli/main.py` | `parse_args`, `check_tty_available`, `run_cli`, `main`, `_run_list_profiles` | CLI引数解析（`--key-name`, `-p`/`--profile`, `--list-profiles`, `--thinking`）、TTY・パス・サンドボックスのプリフライト検証、`--list-profiles` の非 TTY 実行、`GemioApp` 起動と終了コード管理 |
 
 ---
@@ -510,7 +510,7 @@ gemio/
 `src/gemio/tui/` は最小 `80×24` 端末・256色環境・特殊フォント非依存を満たす Textual フルスクリーンTUI実装です。
 * **4ゾーン構成 (`app.py`, `widgets/`)**:
   1. `StatusHeader`: プロジェクト名、動作モード、承認モード、モデル名、コンテキスト健全性（`Ctx`）＋保持資料数（`M`）をリアルタイム表示（`WelcomeBanner` は `provider_name != "gemini"` 時にプロバイダ名と `BaseURL` も表示）。
-     * **思考深度の併記 (`#025`)**: `#hdr-model` バッジは `snap.thinking_level == "auto"` のときモデル名のみ、`auto` 以外のとき `f"{current_model} ({thinking_level})"`（例: `gemini-4-neon (high)`）で表示します。`styles/app.tcss` の `#hdr-model` には `max-width: 28`（`text-wrap: nowrap` / `text-overflow: ellipsis` / `overflow: hidden`）を設定し、併記で横幅が伸びても `#hdr-tokens` を押し出さず最小 `80×24` レイアウトを維持します。
+     * **思考深度の独立バッジ表示 (`#025`・2026-12-18 改訂)**: `#hdr-model-group`（`Horizontal`, `width: 1fr`）内に、クリック可能な 2 つのバッジを区切り線なしで隣接配置します。`#hdr-model`（`target="model"`）はモデル名のみを表示（`text-overflow: ellipsis` で省略対象）、`#hdr-thinking`（`target="thinking"`）は `snap.thinking_level != "auto"` のときのみ `f"({thinking_level})"` を `width: auto`・省略なしで表示し、`auto` 時は `display = False` で非表示になります（配色は `$accent` で統一）。`_apply_snapshot` および `on_resize` がグループの利用可能幅と「モデル名＋思考バッジの必要幅」を比較し、収まる場合は `#hdr-model` を `width: auto` のまま `(level)` と隙間なく隣接表示、収まらない場合（80 列端末・長いモデル名）は `#hdr-model` に `hdr-model-shrink` クラス（`width: 1fr`）を付与して思考バッジの表示領域を確保しつつモデル名側だけを `...` で省略します（従来の `#hdr-model { max-width: 28 }` 上限は撤廃済み。右端 `#hdr-tokens` は `width: auto` のまま押し出されません）。パディングは思考バッジ表示時に `#hdr-model` の右パディングを 0 へ調整し、モデル名と `(level)` の間に半角スペース 1 文字分の隙間を作ります（※ Textual では片側のみの padding ロングハンド指定だと他側面も破棄されるため、完全な `padding` shorthand で定義します）。双方のバッジには `f"{current_model}({thinking_level})"`（`Model:` / `Thinking:` プレフィックス・改行なし、`auto` 時も `(<level>)` 含む）のホバーツールチップが常時設定されます。`HeaderBadgeTarget` に `"thinking"` が追加されており、`GemioApp.on_header_badge_clicked` は `#hdr-thinking` クリック時に `action_select_model(initial_focus="thinking")` でモデル選択モーダルを思考深度フォーカスで開きます（`#hdr-model` クリックは従来通りモデル一覧フォーカス）。
      * **`WelcomeBanner` の `Profile` / `KeyEnv` 表示 (`#024`)**: `snap.profile_name` がある場合に `Profile : <name>`、`snap.api_key_env` がある場合に `KeyEnv  : GEMIO_API_KEY_<NAME>` を表示します。**環境変数の「値」は一切表示せず**、未指定項目は行ごと省略されます（既存表示と 100% 互換）。
      * **`WelcomeBanner` の `Thinking` 行 (`#025`)**: `snap.thinking_level` が `auto` 以外のときのみ `Thinking: <level>` 行を `Model` 行の直後に表示します（`auto` 時は行ごと省略）。
   2. `ChatTimeline` & `TurnWidget`:
@@ -698,3 +698,4 @@ finally:
 | 2026-12-14 | AI Agent | 運用中 | `#025` 完了に伴い、`core/models.py` の思考深度プリセット（`DEFAULT_THINKING_LEVEL`, `VALID_THINKING_LEVELS`, `GEMINI_THINKING_LEVELS`, `OPENAI_THINKING_LEVELS`, `get_supported_thinking_levels`, `normalize_thinking_level`）、`GenerationConfig.thinking_level`、`GenAIClient._to_genai_config()` の `ThinkingConfig` 変換・境界チェック・明示指定時の 400 非フォールバック、`OpenAICompatClient._to_openai_kwargs()` の `reasoning_effort` 変換、`ChatAgent.thinking_level` / `set_thinking_level()`、`ContextCompactor` の `thinking_level="auto"` 固定、`app/profiles.py` の `thinking` キー、`AppConfig.thinking_level` とマージ、`ThinkingCommand`、`SessionSnapshot.thinking_level`、`GemioController` の 3 ケース整合制御（`_validate_initial_thinking_level` / `set_thinking_level` / `set_model_and_sync_thinking`）、`StatusHeader` の `model (level)` 併記と `#hdr-model` 幅制御、`WelcomeBanner` の `Thinking` 行、`ModelSelectModal` / `ModelSelectResult`、`GemioApp` / `GemioCommandProvider` / `HelpModal`、CLI `--thinking`、および公開シンボル一覧を同期。 |
 | 2026-12-17 | AI Agent | 運用中 | `#026` 完了に伴い、`core/llm_types.py` の `SAMPLING_PARAM_FIELDS` / `SamplingConfig` / `validate_sampling_values` と `GenerationConfig` の 7 項目拡張（既定 `None`）、`GenAIClient._to_genai_config()` / `OpenAICompatClient._to_openai_kwargs()` の 7 パラメータ変換（`max_tokens`・`extra_body={"top_k": ...}`）、`ChatAgent.sampling` / `set_sampling()` と `temperature=0.0` 撤廃、`ContextCompactor` の `COMPACTION_TEMPERATURE = 0.2` 固定、`app/profiles.py` の `ALLOWED_MODEL_FIELDS` / `MAX_MODEL_ID_LENGTH` / `ConnectionProfile.sampling` / `ProfileCatalog.model_sampling` / `[models."..."]` 厳格検証、`AppConfig` の `profile_sampling` / `profile_model_id` / `model_sampling_entries` / `resolve_sampling_for_model()`、`GemioController` の起動時適用・モデル切替時同期・`clear_session()` 維持、および公開エクスポート（`gemio`, `gemio.core`, `gemio.core.context`, `gemio.app`）を同期。 |
 | 2026-12-17 | AI Agent | 運用中 | `/compact` 要約圧縮の固定温度廃止（`#026` 拡張改訂）に伴い、`ContextCompactor` の `COMPACTION_TEMPERATURE` 定数およびその公開エクスポート（`gemio`, `gemio.core`, `gemio.core.context` から削除）を反映し、ディレクトリツリー注記・モジュール責務一覧表・要約圧縮の重要仕様要点・公開シンボル一覧を「サンプリング系 7 項目すべて未指定（`None`）」仕様へ同期。 |
+| 2026-12-18 | AI Agent | 運用中 | `#025` の `StatusHeader` 表示方法改善に伴い、5.2 節の思考深度表記を `#hdr-model` / `#hdr-thinking` の独立隣接バッジ仕様（`#hdr-model-group` の `width: 1fr`・自動伸縮切り替え（`hdr-model-shrink` クラス）・`f"{model}({level})"` ツールチップ・半角スペース 1 文字分のパディング調整）へ同期。`HeaderBadgeTarget` への `"thinking"` 追加と `GemioApp.on_header_badge_clicked` の思考深度フォーカス分岐、`messages.py` の責務注記、モジュール責務一覧表の `StatusHeader` 記述を更新。 |

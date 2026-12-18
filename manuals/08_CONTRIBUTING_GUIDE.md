@@ -1,12 +1,12 @@
 # 🛠️ Gemio コントリビューション & 拡張開発ガイド
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年12月17日  
+**最終更新日:** 2026年12月18日  
 **ステータス:** 運用中  
 **対象システム:** Gemio リポジトリ全体 (`src/gemio/`, `examples/`, `tests/`, `manuals/`, `docs/`, `Dockerfile`, `compose.yaml`)  
 
 ### 【要約】
-本マニュアルは、Gemio本体への機能追加・バグ修正・コードレビューを行うコントリビューター向けの実践開発ガイドです。開発環境の構築、厳守すべきアーキテクチャ制約、よく行う機能拡張（スラッシュコマンド追加、Projectツール追加、標準スキル追加、Core基盤APIのUI接続）の具体的な実装手順、セキュリティ定数変更時の同期チェックリスト、全18モジュール（全 411 テスト）の単体・AST境界テスト設計、およびドキュメント運用ルールを定めます。
+本マニュアルは、Gemio本体への機能追加・バグ修正・コードレビューを行うコントリビューター向けの実践開発ガイドです。開発環境の構築、厳守すべきアーキテクチャ制約、よく行う機能拡張（スラッシュコマンド追加、Projectツール追加、標準スキル追加、Core基盤APIのUI接続）の具体的な実装手順、セキュリティ定数変更時の同期チェックリスト、全18モジュール（全 415 テスト）の単体・AST境界テスト設計、およびドキュメント運用ルールを定めます。
 （※内部構造や各クラスの仕様詳細については、先に **[`07_ARCHITECTURE_REFERENCE.md`](./07_ARCHITECTURE_REFERENCE.md)** を参照してください。）
 
 ---
@@ -183,7 +183,7 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 
 ### 5.1 全18テストモジュールの責務一覧
 
-`tests/` 配下は、パッケージ構造・リファレンス拡張ツール・アーキテクチャ境界ガードに対応する18モジュール（＋共通フェイク `tests/helpers/fake_client.py`）に整理されています。現在のテストスイートは全 411 テストで構成され、全件 PASS を確認しています。
+`tests/` 配下は、パッケージ構造・リファレンス拡張ツール・アーキテクチャ境界ガードに対応する18モジュール（＋共通フェイク `tests/helpers/fake_client.py`）に整理されています。現在のテストスイートは全 415 テストで構成され、全件 PASS を確認しています。
 
 | レイヤー | テストファイル | 主な検証内容 |
 | :--- | :--- | :--- |
@@ -199,8 +199,8 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 | **Project** | `tests/test_project_developer.py` | コンテナ実体判定、脱獄構成の `SandboxSecurityError` 拒否、環境変数スクラブ、値非保持の機密キー名検出、`parse_proc_mountinfo` / `classify_workspace_entry` / `inspect_sandbox_status`、`run_sandbox_command` 全文表示・タイムアウト・プロセスキル |
 | **App** | `tests/test_app_controller_and_commands.py` | `app/` のUI非依存AST検査、`AppConfig`、全スラッシュコマンド解析（`/tools`, `/materials`, `/thinking` 含む）、`GemioController` の `client_factory` DI・APIキー遅延設定・TOFU 信頼ストア・オンデマンドシークレット・クォータ制御・資料管理API・安全なターン中断、`#025`（`ThinkingCommand` 解析、`AppConfig` の `--thinking` > プロファイル > 既定値マージ、起動時ケース A の `auto` リセット＋警告、対話中ケース B の `auto` 維持＋警告、モデル切替ケース C の `auto` 自動リセット、`/clear` 後の設定維持）、および `#026`（起動時サンプリング適用、`/model` 切替時の自動追従（別モデル切替時の旧プロファイル上書き解除・初期モデル復帰時の再適用）、`clear_session()` 後の設定維持） |
 | **App** | `tests/test_app_profiles.py` | `~/.gemio/profiles.toml` の読込・検証（`ConnectionProfile` / `ProfileCatalog` / `load_profile_catalog` / `format_profiles_listing`）、未知キー・平文シークレット・シンボリックリンク・サイズ超過の拒否、`default_profile` 検証、`--list-profiles` 出力、`#025`（`thinking` キーの読込・不正値拒否・Gemini での `none`/`max` 拒否・`thinking=<level>` 表示）、および `#026`（`[models."<model_id>"]` / `[profiles.<name>]` の読込・厳格バリデーション・平文機密キー/未知キー拒否・`AppConfig` のマージ優先順位（プロファイル > モデル別 > 未指定）・`--provider`/`--base-url` 指定時の `[models."..."]` 自動適用） |
-| **TUI** | `tests/test_tui_app.py` | `FakeLLMClient` 注入による最小 `80×24` 4ゾーンマウント、`PromptComposer` キー操作・Undo全消去、生テキスト保持描画 vs Markdown描画、`ActivityGroup` / `SummaryCard` 折りたたみ、`MaterialsModal` 登録資料の注入、`Esc` ターン中断、および `#025`（`StatusHeader` の `auto` 省略 / 非 `auto` 併記、`WelcomeBanner` の `Thinking` 行、`/thinking` コマンド実行） |
-| **TUI** | `tests/test_tui_modals.py` | `FakeLLMClient` 注入による全 `ModalScreen`（`ToolsModal`, `ProjectToolsTrustModal`, `ToolQuotaModal`, `SecretInputModal`, `MaterialsModal`, `ModelSelectModal` 等）の80×24表示・TOFU・オンデマンド入力・クォータ・`Ctrl+P` コマンドパレット往復検証、および `#025`（`ModelSelectModal` のプロバイダ別プリセット表示（Gemini 6 種 / OpenAI 8 種）・注記表示・モデル非変更での深度のみ適用・`ModelSelectResult` 返却・非対応モデル切替時の `auto` リセット） |
+| **TUI** | `tests/test_tui_app.py` | `FakeLLMClient` 注入による最小 `80×24` 4ゾーンマウント、`PromptComposer` キー操作・Undo全消去、生テキスト保持描画 vs Markdown描画、`ActivityGroup` / `SummaryCard` 折りたたみ、`MaterialsModal` 登録資料の注入、`Esc` ターン中断、および `#025`（`StatusHeader` の独立隣接バッジ `#hdr-model` / `#hdr-thinking`・`auto` 時非表示・80×24／ワイド端末での自動伸縮切り替え・`<モデル名>(<level>)` ツールチップ、`WelcomeBanner` の `Thinking` 行、`/thinking` コマンド実行） |
+| **TUI** | `tests/test_tui_modals.py` | `FakeLLMClient` 注入による全 `ModalScreen`（`ToolsModal`, `ProjectToolsTrustModal`, `ToolQuotaModal`, `SecretInputModal`, `MaterialsModal`, `ModelSelectModal` 等）の80×24表示・TOFU・オンデマンド入力・クォータ・`Ctrl+P` コマンドパレット往復検証、および `#025`（`ModelSelectModal` のプロバイダ別プリセット表示（Gemini 6 種 / OpenAI 8 種）・注記表示・モデル非変更での深度のみ適用・`ModelSelectResult` 返却・非対応モデル切替時の `auto` リセット・`#hdr-thinking` クリック時の思考深度フォーカス起動） |
 | **TUI** | `tests/test_tui_links_and_redraw.py` | `FakeLLMClient` 注入による Markdown リンククリック一元処理（Webリンク / ローカルファイルプレビュー / 機密ブロック）および画面復旧（`Ctrl+L` / `F8` / `/redraw` / Footer） |
 | **CLI** | `tests/test_cli_main.py` | `prompt_toolkit` 完全撤去＆トップレベルUI非依存AST検査、`parse_args`、非TTY/不正パス/セキュリティ違反/APIキーエラー時のプリフライト検証、`GemioApp` 起動・終了コード伝播・`close()` 呼び出し、および `#025`（`--thinking` 引数パースと不正指定時の終了コード `1`） |
 | **Examples** | `tests/test_example_tavily_tools.py` | `examples/tools/tavily_search.py` のローダー互換・`inspect.signature` パラメータ検証、`POST /search`・`POST /extract` モック通信、プリフライト機密/SSRF検証、リダイレクト禁止、2MB上限、シークレットスクラブ、`[TAG_REMOVED]` 無害化、セッションLRUキャッシュ、および `ToolExecutionGuard` 連携 |
@@ -283,3 +283,4 @@ pytest  # ホスト側でも docker exec gemio-sandbox pytest でも実行可能
 | 2026-12-14 | AI Agent | 運用中 | `#025`（思考の深度設定機能）完了に伴い、5.1 節を **全18テストモジュール**構成へ同期し、`tests/test_app_profiles.py` の行を追加。各テストファイルの検証観点へ `#025`（`GenerationConfig.thinking_level`、`normalize_thinking_level` / `get_supported_thinking_levels`、`_to_genai_config()` / `_to_openai_kwargs()` の深度変換と非フォールバック、`ContextCompactor` の `auto` 固定、`ChatAgent` の深度伝播、`ThinkingCommand` と 3 ケース整合制御、`--thinking`、`StatusHeader` / `WelcomeBanner` / `ModelSelectModal` の表示・操作）を反映。 |
 | 2026-12-17 | AI Agent | 運用中 | `#026`（推論サンプリングパラメータ設定機能）完了に伴い、テストスイートが全 18 モジュール・**全 411 テスト PASS** である旨を反映し、各テストファイルの検証観点へ `#026`（`SamplingConfig` の厳格バリデーション・`merge_with()`、`_to_genai_config()` / `_to_openai_kwargs()` の 7 パラメータ変換と非フォールバック、`ContextCompactor` の `temperature=0.2` 固定、`ChatAgent` の `sampling` / `set_sampling()`、`[models."..."]` / `[profiles.<name>]` の読込・検証・マージ優先順位、`GemioController` の起動時適用・モデル切替追従・`clear_session()` 維持）を追記。 |
 | 2026-12-17 | AI Agent | 運用中 | `/compact` 要約圧縮の固定温度廃止（`#026` 拡張改訂）に伴い、`tests/test_core_context.py` の検証観点を更新（`temperature=0.2`（`COMPACTION_TEMPERATURE`）固定 ➔ `temperature` を含むサンプリング系 7 項目すべて未指定（`None`）の検証へ変更）。 |
+| 2026-12-18 | AI Agent | 運用中 | `#025` の `StatusHeader` 独立思考バッジ化・自動伸縮・ツールチップ・クリック連携テスト追加に伴い、テスト総数を全 415 テストへ更新し、`tests/test_tui_app.py` および `tests/test_tui_modals.py` の検証観点を最新仕様へ同期。 |

@@ -997,8 +997,11 @@ async def test_model_select_modal_gemini_thinking_presets_note_and_apply_only_th
         assert ctrl.thinking_level == "high"
         assert ctrl.chat_agent.thinking_level == "high"
         assert str(app.status_header.query_one("#hdr-model", Static).render()) == (
-            "gemini-4-neon (high)"
+            "gemini-4-neon"
         )
+        assert str(
+            app.status_header.query_one("#hdr-thinking", Static).render()
+        ) == "(high)"
 
 
 async def test_model_select_modal_openai_shows_all_eight_thinking_presets(tmp_path):
@@ -1088,8 +1091,11 @@ async def test_model_select_modal_applies_model_and_thinking_together(tmp_path):
         assert ctrl.current_model == "gemini-4-carbon"
         assert ctrl.thinking_level == "medium"
         assert str(app.status_header.query_one("#hdr-model", Static).render()) == (
-            "gemini-4-carbon (medium)"
+            "gemini-4-carbon"
         )
+        assert str(
+            app.status_header.query_one("#hdr-thinking", Static).render()
+        ) == "(medium)"
 
 
 async def test_model_select_modal_resets_thinking_on_unsupported_model_switch(tmp_path):
@@ -1126,6 +1132,7 @@ async def test_model_select_modal_resets_thinking_on_unsupported_model_switch(tm
         assert str(app.status_header.query_one("#hdr-model", Static).render()) == (
             "gemini-3.8-flash"
         )
+        assert app.status_header.query_one("#hdr-thinking", Static).display is False
 
 
 async def test_command_palette_registers_and_runs_thinking_entries(tmp_path):
@@ -1195,3 +1202,43 @@ async def test_command_palette_registers_and_runs_thinking_entries(tmp_path):
         titles = [title for title, _, _ in provider._collect_commands()]
         for level in ("auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"):
             assert f"Thinking Level: {level}" in titles
+
+
+async def test_hdr_badge_clicks_open_model_modal_with_matching_initial_focus(tmp_path):
+    """
+    ヘッダーバッジのクリック連携:
+    1. `#hdr-thinking` クリック時に ModelSelectModal が思考深度フォーカス
+       （initial_focus="thinking"、現在選択中プリセットボタンにフォーカス）で開くこと
+    2. `#hdr-model` クリック時は従来通りモデル一覧フォーカスで開くこと
+    """
+    from textual.widgets import Button, OptionList
+
+    cfg = AppConfig(project_path=tmp_path, thinking_level="medium")
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(thinking_models=["gemini-4-neon"]),
+    )
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+
+        # 1. #hdr-thinking クリック -> 思考深度プリセット（現在値 medium）へフォーカス
+        await pilot.click("#hdr-thinking")
+        await pilot.pause()
+        assert isinstance(app.screen, ModelSelectModal)
+        focused = app.screen.focused
+        assert isinstance(focused, Button)
+        assert focused.id == "btn-think-medium"
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, ModelSelectModal)
+
+        # 2. #hdr-model クリック -> モデル一覧フォーカスで開く
+        await pilot.click("#hdr-model")
+        await pilot.pause()
+        assert isinstance(app.screen, ModelSelectModal)
+        assert isinstance(app.screen.focused, OptionList)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, ModelSelectModal)

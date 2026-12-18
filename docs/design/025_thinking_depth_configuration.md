@@ -1,12 +1,12 @@
 # #025 思考の深度（Thinking Depth）設定機能 設計書
 
 **作成日:** 2026年12月14日  
-**最終更新日:** 2026年12月14日  
+**最終更新日:** 2026年12月18日  
 **ステータス:** 実装完了（現行）  
-**対象システム:** `src/gemio/core/{models,llm_types,llm_client,client,openai_client,agent,context/compactor,__init__}.py`, `src/gemio/__init__.py`, `src/gemio/app/{profiles,config,commands,state,controller,__init__}.py`, `src/gemio/cli/main.py`, `src/gemio/tui/{app,commands_palette,widgets/header,widgets/welcome,screens/model,screens/help}.py`, `src/gemio/tui/styles/app.tcss`, `tests/`  
+**対象システム:** `src/gemio/core/{models,llm_types,llm_client,client,openai_client,agent,context/compactor,__init__}.py`, `src/gemio/__init__.py`, `src/gemio/app/{profiles,config,commands,state,controller,__init__}.py`, `src/gemio/cli/main.py`, `src/gemio/tui/{app,commands_palette,messages,widgets/header,widgets/welcome,screens/model,screens/help}.py`, `src/gemio/tui/styles/app.tcss`, `tests/`  
 
 ### 【要約】
-Gemini（`ThinkingConfig.thinking_level`）および OpenAI 互換（`reasoning_effort`）の双方において、AI の推論深度をプリセット（`auto` / `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`、数値指定は非対応）で設定できる機能を追加します。起動引数（`--thinking`）、`~/.gemio/profiles.toml`（`thinking` キー）、対話コマンド（`/thinking` / `/think`）、コマンドパレット（`Ctrl+P`）、および `ModelSelectModal` 内の統合 UI を通じて設定可能とし、明示指定時の API エラー非フォールバック（即時中断）と Gemini 非対応モデル時の安全な `auto` リセットを両立します。
+Gemini（`ThinkingConfig.thinking_level`）および OpenAI 互換（`reasoning_effort`）の双方において、AI の推論深度をプリセット（`auto` / `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`、数値指定は非対応）で設定できる機能を追加します。起動引数（`--thinking`）、`~/.gemio/profiles.toml`（`thinking` キー）、対話コマンド（`/thinking` / `/think`）、コマンドパレット（`Ctrl+P`）、および `ModelSelectModal` 内の統合 UI を通じて設定可能とし、明示指定時の API エラー非フォールバック（即時中断）と Gemini 非対応モデル時の安全な `auto` リセットを両立します。`StatusHeader` ではモデル名と思考深度を独立バッジ（`#hdr-model` / `#hdr-thinking`）として隣接表示し、利用可能幅に応じた自動伸縮切り替えと `<モデル名>(<level>)` ツールチップを備えます（2026-12-18 改訂）。
 
 ---
 
@@ -29,6 +29,8 @@ Gemini（`ThinkingConfig.thinking_level`）および OpenAI 互換（`reasoning_
    * ユーザーが `auto` 以外を明示指定して送信した結果、モデル固有の非対応エラー（例: あるモデルで `xhigh` や `minimal` が未サポート等）が返った場合は、**別レベルへの自動解決や `thinking_config` の自動解除を行わず、即座にエラーとして中断する**。
 4. **`ModelSelectModal` への統合と `StatusHeader` の省スペース併記**:
    * 最小 `80×24` 端末レイアウトを維持するため、独立した思考深度モーダルや新規ヘッダーバッジは増やさず、`ModelSelectModal` 内に思考深度選択 UI を統合し、`StatusHeader` ではモデル名バッジへ `auto` 以外のときのみ `model (level)` 形式で併記する。
+
+   > **💡 実装後改訂の注記（2026-12-18）:** 上記の「新規ヘッダーバッジを増やさない・`model (level)` 併記」方針は、長いモデル名時に末尾の `(level)` が `...` で省略され確認できないという課題により見直されました。現行では `#hdr-model`（モデル名のみ）と `#hdr-thinking`（`(level)`・`auto` 時非表示）の**独立隣接バッジ**へ分離し、利用可能幅に応じた自動伸縮切り替えと `<モデル名>(<level>)` ツールチップを備えています。最新の確定仕様は 2.4 節・3.4 節および [`manuals/07_ARCHITECTURE_REFERENCE.md`](../../manuals/07_ARCHITECTURE_REFERENCE.md) を参照してください。
 
 ---
 
@@ -96,7 +98,7 @@ OpenAI 互換クライアントは事前モデルメタデータ取得を行わ�
 | **スラッシュコマンド** | **`/thinking [level]`** および短縮エイリアス **`/think [level]`**：<br>・引数あり: 指定した深度を適用（不正値や Gemini での `none`/`max` はエラー通知、非対応モデル時は `auto` 維持＋警告通知）。<br>・引数なし: `ModelSelectModal` を**思考深度セレクタに初期フォーカスを当てた状態**で開く。 |
 | **コマンドパレット (`Ctrl+P`)** | ・`Thinking: 思考の深度を設定 (/thinking)` ➔ 思考深度フォーカスで `ModelSelectModal` を開く。<br>・現在プロバイダで選択可能な各プリセットへの即時切替項目（例: `Thinking Level: high`）。 |
 | **`ModelSelectModal`**<br>(`/model`, `F2`, `/thinking`) | ・モデル一覧（＋直接入力欄）に加えて、**思考深度選択 UI** を同一モーダル内に配置する。<br>・Gemini 時は `none` / `max` を非表示または選択不可とする。<br>・思考深度選択 UI の近くに **「※ モデルが非対応の深度を指定するとAPIエラーで処理が中断されます」** の注記を常時表示する。<br>・モデルを変えずに深度だけ変更して確定すること、モデルと深度を同時に変更して確定することの双方に対応する。 |
-| **`StatusHeader`** | `#hdr-model` バッジに思考深度を併記する：<br>・`thinking_level == "auto"` 時: `<current_model>`（併記省略）<br>・`thinking_level != "auto"` 時: `<current_model> (<thinking_level>)`（例: `gemini-4-neon (high)`） |
+| **`StatusHeader`**<br>(2026-12-18 改訂) | モデル名と思考深度を `#hdr-model-group`（`Horizontal`, `width: 1fr`）内のクリック可能な 2 つの独立隣接バッジで表示する：<br>・`#hdr-model`（`target="model"`）: `<current_model>` のみを表示（`text-overflow: ellipsis` で省略対象）。<br>・`#hdr-thinking`（`target="thinking"`）: `thinking_level != "auto"` 時のみ `(<thinking_level>)`（例: `(high)`）を `width: auto`・省略なしで表示。`auto` 時は `display = False` で非表示。<br>・自動伸縮切り替え: グループ利用可能幅と必要幅を比較し、収まる場合は `#hdr-model` を `width: auto` のまま `(level)` と隣接表示、収まらない場合は `#hdr-model` に `hdr-model-shrink` クラス（`width: 1fr`）付与でモデル名側だけを `...` 省略（思考バッジ領域を確保。右端 `#hdr-tokens` は `width: auto` で押し出されない）。<br>・パディング: 思考バッジ表示時は `#hdr-model` 右パディング 0 ＋ `#hdr-thinking` 左右パディング 1 で、モデル名と `(level)` の間に半角スペース 1 文字分の隙間。<br>・ホバーツールチップ: 双方とも `f"{current_model}({thinking_level})"`（`Model:` / `Thinking:`・改行なし。`auto` 時も `(<level>)` 含む。例: `anthropic/claude-3.7-sonnet(high)`, `gemini-4-neon(auto)`）。<br>・クリック連携: `HeaderBadgeTarget` に `"thinking"` を追加。`#hdr-thinking` クリック ➔ `action_select_model(initial_focus="thinking")`、`#hdr-model` クリック ➔ 従来通り `action_select_model()`。 |
 | **`WelcomeBanner`** | `Model` 行の直後（または併記）に `Thinking: <level>`（`auto` 以外のとき表示、または `(thinking: <level>)` 併記）を表示する。 |
 | **ファンクションキー** | 新規ファンクションキーは割り当てない。 |
 
@@ -248,15 +250,25 @@ OpenAI 互換クライアントは事前モデルメタデータ取得を行わ�
 
 ### 3.4 `gemio.tui` 層
 
-#### 1. `src/gemio/tui/widgets/header.py` ＆ `welcome.py`
-* `StatusHeader._apply_snapshot(self, snap: SessionSnapshot)`:
+#### 1. `src/gemio/tui/widgets/header.py` ＆ `welcome.py`（2026-12-18 改訂）
+* `StatusHeader.compose()` は `Horizontal` 内に **`#hdr-model-group`（`Horizontal`, `width: 1fr`）** を配置し、その内部に `_ClickableBadge` の `#hdr-model`（`target="model"`・モデル名のみ）と `#hdr-thinking`（`target="thinking"`・配色は `$accent`＝`badge-model` 相当）を区切り線なしで隣接配置する。
+* `StatusHeader._apply_snapshot(self, snap: SessionSnapshot)`（抜粋）:
   ```python
-  model_label = snap.current_model
-  if snap.thinking_level and snap.thinking_level != "auto":
-      model_label = f"{snap.current_model} ({snap.thinking_level})"
-  model_w.update(model_label)
+  model_w.update(snap.current_model)                      # モデル名のみ
+  show_thinking = bool(snap.thinking_level) and snap.thinking_level != "auto"
+  thinking_w.display = show_thinking                      # auto 時は display=False
+  if show_thinking:
+      thinking_w.update(f"({snap.thinking_level})")       # 例: "(high)"
+  tooltip = f"{snap.current_model}({snap.thinking_level})"  # 双方とも常時設定
+  model_w.tooltip = tooltip
+  thinking_w.tooltip = tooltip
+  self._sync_model_group_layout()
   ```
-* `styles/app.tcss` の `#hdr-model` に **`max-width: 28`**（`text-wrap: nowrap` / `text-overflow: ellipsis` / `overflow: hidden`）を設定し、`model (level)` 併記で横幅が伸びても `#hdr-tokens` を押し出さないようにする（最小 `80×24` レイアウト維持）。
+* `StatusHeader._sync_model_group_layout()` が `#hdr-model-group` の利用可能幅（`region.width`）と「モデル名＋思考バッジの必要幅」（思考表示時 `len(model) + len("(level)") + 3`・非表示時 `len(model) + 2`。いずれもパディング込み）を比較し、`_apply_snapshot` および `on_resize`（`StatusHeader` リサイズ時）から呼び出す：
+  * 収まる場合 ➔ `#hdr-model` は `width: auto` のままモデル名の直後に `(level)` を隙間なく隣接表示。
+  * 収まらない場合 ➔ `#hdr-model` に `hdr-model-shrink` クラス（`width: 1fr`）を付与してグループ内の残余幅のみを占有させ、思考バッジ（`width: auto`）の表示領域を確保したうえでモデル名側だけを `...` で省略。
+  * グループには思考バッジ表示時のみ `hdr-thinking-visible` クラスを付与し、`#hdr-model` の右パディングを 0 へ調整してモデル名と `(level)` の間に半角スペース 1 文字分の隙間を作る（`#hdr-thinking` は左右パディング 1）。
+* `styles/app.tcss`: 旧来仕様だった `#hdr-model { max-width: 28 }` 上限は**撤廃**し、`#hdr-model-group` が `width: 1fr` で余剰幅を受け取る構成へ変更する（右端の `#hdr-tokens` は `width: auto` のままで 80 列時も押し出されない）。モデル名側の省略は `text-wrap: nowrap` / `text-overflow: ellipsis` / `overflow: hidden` による。※ Textual では片側のみの padding ロングハンド（`padding-right: 0` 等）を指定すると同一グループの他側面値も破棄されるため、併記時パディングは完全な `padding` shorthand（`padding: 0 0 0 1`）で定義する。
 * `WelcomeBanner.update_snapshot(self, snap: SessionSnapshot)`:
   * `Model` 行に `snap.thinking_level != "auto"` のとき `  [thinking: {snap.thinking_level}]` 等を併記（または `Thinking: {snap.thinking_level}` 行を表示）。
 
@@ -308,7 +320,7 @@ OpenAI 互換クライアントは事前モデルメタデータ取得を行わ�
 | `tests/test_app_profiles.py` | `profiles.toml` の `thinking` フィールド読込・不正値拒否・Gemini での `none`/`max` 拒否、`--list-profiles` 出力 |
 | `tests/test_app_controller_and_commands.py` | `ThinkingCommand`（`/thinking`, `/think`）解析、`AppConfig` マージ優先順位、起動時ケース A（非対応モデル時 `auto` リセット＋警告）、対話中ケース B（`auto` 維持＋警告）、モデル切替ケース C（`auto` 自動リセット）、`/clear` 後の設定維持 |
 | `tests/test_cli_main.py` | `--thinking` 引数パースと不正指定時の終了コード 1 検証 |
-| `tests/test_tui_app.py` / `tests/test_tui_modals.py` | `80×24` 環境での `StatusHeader` 併記（`auto` 省略 / 非 `auto` 併記）、`WelcomeBanner` 表示、`/thinking` コマンド実行、`ModelSelectModal` の思考深度 UI（Gemini で `none`/`max` 非選択、OpenAI で全 8 種選択、注記表示、モデル非変更での深度のみ適用）、コマンドパレット操作 |
+| `tests/test_tui_app.py` / `tests/test_tui_modals.py` | `80×24`／ワイド端末での `StatusHeader` 独立思考バッジ表示（`#hdr-model`＝モデル名のみ・`#hdr-thinking`＝`(level)`・`auto` 時 `display=False`、長いモデル名のとき モデル側のみ省略・思考バッジ完全表示・隣接配置、双方の `tooltip` が `<モデル名>(<level>)`）、`#hdr-thinking` クリック時の思考深度フォーカス開く動作、`WelcomeBanner` 表示、`/thinking` コマンド実行、`ModelSelectModal` の思考深度 UI（Gemini で `none`/`max` 非選択、OpenAI で全 8 種選択、注記表示、モデル非変更での深度のみ適用）、コマンドパレット操作 |
 | `tests/test_architecture_boundaries.py` | 既存 AST 境界ガード（`google` / `openai` 依存局所化・中立モジュール非依存・4 層単方向依存）の全パス確認 |
 
 ---
@@ -328,3 +340,4 @@ OpenAI 互換クライアントは事前モデルメタデータ取得を行わ�
 | :--- | :--- | :--- | :--- |
 | 2026-12-14 | AI Agent | 設計完了（実装準備中） | 初版作成。思考の深度（Thinking Depth）設定機能の全レイヤー設計・プロバイダ別仕様・UI統合・テスト計画を策定。 |
 | 2026-12-14 | AI Agent | 実装完了（現行） | Stage 1〜4 完了。実装結果（`ModelSelectResult`、`set_model_and_sync_thinking()`、`#hdr-model` の `max-width: 28` 制御、`_to_genai_config()` の `normalize_thinking_level()` による防御的境界チェック、`ChatAgent._normalize_thinking_level()`）に合わせて本文を整合し、ステータスを `実装完了（現行）` へ更新。全 312 テスト PASS（失敗 0・警告 0）を確認し、`docs/README.md`・`docs/PROJECT_SUMMARY.md`・`README.md`・`CHANGELOG.md`・`manuals/{01,07,08,09}` を同期。 |
+| 2026-12-18 | AI Agent | 実装完了（現行） | `StatusHeader` のモデル名・思考深度表示方法を改善。`#hdr-model` の `model (level)` 併記と `max-width: 28` 上限を撤廃し、`#hdr-model-group`（`width: 1fr`）内の独立隣接バッジ `#hdr-model`（モデル名のみ・`text-overflow: ellipsis`）＋ `#hdr-thinking`（`(<level>)`・`auto` 時 `display=False`・配色 `$accent`）へ分離。利用可能幅と比較する自動伸縮切り替え（`hdr-model-shrink` クラスで 80 列端末・長いモデル名のときはモデル側だけを `...` 省略し思考バッジ領域を確保、収まるときは半角スペース 1 文字分の隙間で隣接表示）と、双方への `f"{model}({level})"` ホバーツールチップを追加。`HeaderBadgeTarget` に `"thinking"` を追加し、`#hdr-thinking` クリックで `ModelSelectModal` を思考深度フォーカス（`initial_focus="thinking"`）で開くよう `GemioApp.on_header_badge_clicked` を拡張。Tests: 既存アサーションを新構造へ更新のうえ、80×24・長いモデル名・`minimal` の全バッジ収まり／ワイド端末 adjacency／クリック連携／`tooltip` 形式のテストを追加。全 415 テスト PASS（失敗 0・エラー 0・警告 0）。`manuals/{01,07}`・`docs/PROJECT_SUMMARY.md` を同期。 |

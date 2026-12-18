@@ -800,10 +800,10 @@ async def test_status_header_and_welcome_banner_reflect_thinking_level_at_80x24(
     tmp_path,
 ):
     """
-    1. 80x24 環境で `#hdr-model` が `model (level)` 形式で思考深度を併記し、
-       全バッジがヘッダー領域内に収まること
+    1. 80x24 環境で `#hdr-model` はモデル名のみを表示し、独立バッジ `#hdr-thinking` が
+       `(high)` を表示して全バッジがヘッダー領域内に収まること
     2. WelcomeBanner の Model 行直後に `Thinking: <level>` 行が表示されること
-    3. `auto` へ戻すとヘッダーの併記とバナー行がともに消えること
+    3. `auto` へ戻すと `#hdr-thinking` が display=False で丸ごと非表示となり、バナー行も消えること
     """
     from gemio.tui.widgets import WelcomeBanner
 
@@ -820,12 +820,16 @@ async def test_status_header_and_welcome_banner_reflect_thinking_level_at_80x24(
 
         hdr = app.status_header
         model_badge = hdr.query_one("#hdr-model", Static)
-        assert str(model_badge.render()) == "gemini-4-neon (high)"
+        thinking_badge = hdr.query_one("#hdr-thinking", Static)
+        assert str(model_badge.render()) == "gemini-4-neon"
+        assert thinking_badge.display is True
+        assert str(thinking_badge.render()) == "(high)"
         for wid in (
             "#hdr-project",
             "#hdr-mode",
             "#hdr-approval",
             "#hdr-model",
+            "#hdr-thinking",
             "#hdr-tokens",
         ):
             badge = hdr.query_one(wid)
@@ -838,13 +842,14 @@ async def test_status_header_and_welcome_banner_reflect_thinking_level_at_80x24(
         assert "  Model   : gemini-4-neon\n" in welcome_text
         assert "  Thinking: high\n" in welcome_text
 
-        # auto へ戻すと併記・バナー行がともに消えること
+        # auto へ戻すと思考バッジが非表示となり、バナー行も消えること
         app.composer.editor.insert("/thinking auto")
         await pilot.press("ctrl+j")
         await pilot.pause()
 
         assert ctrl.thinking_level == "auto"
         assert str(model_badge.render()) == "gemini-4-neon"
+        assert thinking_badge.display is False
         welcome_text_auto = str(app.query_one(WelcomeBanner).content)
         assert "Thinking:" not in welcome_text_auto
         assert "  Model   : gemini-4-neon\n" in welcome_text_auto
@@ -880,8 +885,11 @@ async def test_thinking_command_immediate_update_invalid_value_and_unsupported_m
             "information",
         ) in _notify_records(spy)
         assert str(app.status_header.query_one("#hdr-model", Static).render()) == (
-            "gemini-4-neon (high)"
+            "gemini-4-neon"
         )
+        assert str(
+            app.status_header.query_one("#hdr-thinking", Static).render()
+        ) == "(high)"
         assert "  Thinking: high\n" in str(app.query_one(WelcomeBanner).content)
 
         # /think エイリアスでも即時更新されること
@@ -946,6 +954,10 @@ async def test_thinking_command_immediate_update_invalid_value_and_unsupported_m
         assert str(
             unsupported_app.status_header.query_one("#hdr-model", Static).render()
         ) == "gemini-4-neon"
+        assert (
+            unsupported_app.status_header.query_one("#hdr-thinking", Static).display
+            is False
+        )
 
 
 async def test_thinking_command_without_args_opens_modal_focused_on_thinking(tmp_path):
@@ -1014,8 +1026,11 @@ async def test_clear_session_keeps_thinking_level_in_header_and_banner(tmp_path)
         assert ctrl.thinking_level == "xhigh"
         assert ctrl.chat_agent.thinking_level == "xhigh"
         assert str(app.status_header.query_one("#hdr-model", Static).render()) == (
-            "gemini-4-neon (xhigh)"
+            "gemini-4-neon"
         )
+        assert str(
+            app.status_header.query_one("#hdr-thinking", Static).render()
+        ) == "(xhigh)"
         welcome_text = str(app.query_one(WelcomeBanner).content)
         assert "  Thinking: xhigh\n" in welcome_text
 
@@ -1024,8 +1039,8 @@ async def test_status_header_keeps_all_badges_visible_with_long_model_and_thinki
     tmp_path,
 ):
     """
-    長いモデル名＋思考深度併記（OpenAI 互換）でも 80x24 で
-    StatusHeader の全バッジがヘッダー領域内に収まること
+    長いモデル名＋独立した思考深度バッジ（OpenAI 互換）でも 80x24 で
+    StatusHeader の全バッジがヘッダー領域内に収まり、`#hdr-thinking` は完全表示されること
     """
     long_project = tmp_path / "some_long_project_name_here"
     long_project.mkdir()
@@ -1051,6 +1066,7 @@ async def test_status_header_keeps_all_badges_visible_with_long_model_and_thinki
             "#hdr-mode",
             "#hdr-approval",
             "#hdr-model",
+            "#hdr-thinking",
             "#hdr-tokens",
         ):
             badge = hdr.query_one(wid)
@@ -1059,5 +1075,141 @@ async def test_status_header_keeps_all_badges_visible_with_long_model_and_thinki
                 f"{wid} がヘッダー外にはみ出しています"
             )
         assert str(hdr.query_one("#hdr-model", Static).render()) == (
-            "anthropic/claude-3.7-sonnet (high)"
+            "anthropic/claude-3.7-sonnet"
         )
+        assert str(hdr.query_one("#hdr-thinking", Static).render()) == "(high)"
+
+
+async def test_header_model_group_truncates_only_model_on_80x24_with_long_model(
+    tmp_path,
+):
+    """
+    80x24 端末 × 長いモデル名（30 文字超）× 非 auto 思考深度（minimal）で:
+    1. ヘッダー全バッジ（#hdr-project / #hdr-mode / #hdr-approval / #hdr-model /
+       #hdr-thinking / #hdr-tokens）が 80 列内に収まること
+    2. `#hdr-thinking` は width: auto により `(minimal)` を省略されずに完全表示すること
+    3. モデル名側だけが `...` で省略されること（hdr-model-shrink クラス付与・幅が全文より小さい）
+    """
+    long_project = tmp_path / "some_long_project_name_here"
+    long_project.mkdir()
+    cfg = AppConfig(
+        project_path=long_project,
+        provider="openai",
+        base_url="http://localhost:11434/v1",
+        initial_model="anthropic/claude-3.7-sonnet-20250219-experimental",
+        thinking_level="minimal",
+    )
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(provider="openai"),
+    )
+    assert ctrl.thinking_level == "minimal"
+    assert len(ctrl.current_model) > 30
+
+    app = GemioApp(ctrl)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        hdr = app.status_header
+        for wid in (
+            "#hdr-project",
+            "#hdr-mode",
+            "#hdr-approval",
+            "#hdr-model",
+            "#hdr-thinking",
+            "#hdr-tokens",
+        ):
+            badge = hdr.query_one(wid)
+            assert badge.region.width > 0
+            assert hdr.region.contains_region(badge.region), (
+                f"{wid} がヘッダー外にはみ出しています"
+            )
+
+        thinking_badge = hdr.query_one("#hdr-thinking", Static)
+        model_badge = hdr.query_one("#hdr-model", Static)
+        assert thinking_badge.display is True
+        assert str(thinking_badge.render()) == "(minimal)"
+        # width: auto ⇒ テキスト幅＋左右パディング 1 文字分の自然幅で完全表示（省略なし）
+        assert thinking_badge.region.width == len("(minimal)") + 2
+        # モデル名側だけ #hdr-model-group の残余幅を占有して ... 省略される
+        assert model_badge.has_class("hdr-model-shrink")
+        assert model_badge.region.width < len(ctrl.current_model) + 2
+
+
+async def test_header_model_and_thinking_are_adjacent_without_truncation_on_wide_terminal(
+    tmp_path,
+):
+    """
+    ワイド端末（140x24）× 長いモデル名 × 非 auto 思考深度で:
+    モデル名が省略されず（hdr-model-shrink 不在・自然幅）、`#hdr-model` と `#hdr-thinking` が
+    隣接表示されること（モデル右パディング 0 ＋ 思考バッジ左パディング 1 の半角スペース 1 文字分）
+    """
+    cfg = AppConfig(
+        project_path=tmp_path,
+        provider="openai",
+        base_url="http://localhost:11434/v1",
+        initial_model="anthropic/claude-3.7-sonnet-20250219-experimental",
+        thinking_level="minimal",
+    )
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(provider="openai"),
+    )
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(140, 24)) as pilot:
+        await pilot.pause()
+        hdr = app.status_header
+        model_badge = hdr.query_one("#hdr-model", Static)
+        thinking_badge = hdr.query_one("#hdr-thinking", Static)
+
+        assert not model_badge.has_class("hdr-model-shrink")
+        # 省略なし ⇒ 左パディング 1 文字＋モデル名全文の自然幅（右パディングは 0 へ調整済み）
+        assert model_badge.region.width == len(ctrl.current_model) + 1
+        # 思考バッジの先頭がモデルバッジの末尾と一致し、隙間なく隣接していること
+        assert (
+            thinking_badge.region.x == model_badge.region.x + model_badge.region.width
+        )
+        assert str(model_badge.render()) == ctrl.current_model
+        assert str(thinking_badge.render()) == "(minimal)"
+
+        for wid in (
+            "#hdr-project",
+            "#hdr-mode",
+            "#hdr-approval",
+            "#hdr-model",
+            "#hdr-thinking",
+            "#hdr-tokens",
+        ):
+            badge = hdr.query_one(wid)
+            assert hdr.region.contains_region(badge.region), (
+                f"{wid} がヘッダー外にはみ出しています"
+            )
+
+
+async def test_header_model_and_thinking_tooltips_show_compact_model_and_level(
+    tmp_path,
+):
+    """
+    `#hdr-model` と `#hdr-thinking` の双方の tooltip が常に `<モデル名>(<level>)` 形式であること
+    （"Model:" / "Thinking:" プレフィックスや改行を含まない。auto 時も gemini-4-neon(auto) となる）
+    """
+    cfg = AppConfig(project_path=tmp_path, thinking_level="high")
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(thinking_models=["gemini-4-neon"]),
+    )
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        for wid in ("#hdr-model", "#hdr-thinking"):
+            assert app.status_header.query_one(wid).tooltip == "gemini-4-neon(high)"
+
+        # auto 時も (<level>) を含む同一形式の tooltip が維持され、バッジは非表示になること
+        app.composer.editor.insert("/thinking auto")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert ctrl.thinking_level == "auto"
+        assert app.status_header.query_one("#hdr-thinking").display is False
+        for wid in ("#hdr-model", "#hdr-thinking"):
+            assert app.status_header.query_one(wid).tooltip == "gemini-4-neon(auto)"

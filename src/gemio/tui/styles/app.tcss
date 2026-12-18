@@ -77,12 +77,38 @@ StatusHeader Horizontal {
     color: $accent;
 }
 
-/* 思考深度併記（model (level)）で横幅が伸びても #hdr-tokens を押し出さないよう上限を設ける */
+/* モデル名 (#hdr-model) と思考深度バッジ (#hdr-thinking) を束ねるグループ。
+ * 余剰幅を width: 1fr で受け取り、右端の #hdr-tokens（width: auto）は
+ * 最小 80x24 端末でも押し出されない（旧来の上限 max-width は撤廃済み）。 */
+#hdr-model-group {
+    width: 1fr;
+    height: auto;
+}
+
+/* モデル名のみを表示するバッジ。収まらない場合はモデル名側だけを ... で省略する */
 #hdr-model {
-    max-width: 28;
     text-wrap: nowrap;
     text-overflow: ellipsis;
     overflow: hidden;
+}
+
+/* 思考深度バッジ（auto 時は display: False）。常に自然幅で完全表示（省略なし） */
+#hdr-thinking {
+    width: auto;
+    text-wrap: nowrap;
+}
+
+/* 思考深度バッジ表示時はモデル名と (level) の間にちょうど半角スペース 1 文字分の隙間を作る
+ * （#hdr-model 左パディング 1 を維持・右パディング 0、#hdr-thinking は左右パディング 1）。
+ * ※ 単独の padding-right ロングハンドでは他側面も破棄されるため完全な shorthand で指定する */
+#hdr-model-group.hdr-thinking-visible #hdr-model {
+    padding: 0 0 0 1;
+}
+
+/* ワイド端末に収まらない場合（80 列端末・長いモデル名）は残余幅のみを占有して
+ * モデル名側を省略し、思考バッジの表示領域を確保する */
+#hdr-model.hdr-model-shrink {
+    width: 1fr;
 }
 
 .badge-ctx-normal {
