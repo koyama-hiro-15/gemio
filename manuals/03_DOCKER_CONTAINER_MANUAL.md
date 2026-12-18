@@ -337,13 +337,14 @@ services:
       - PYTHONUNBUFFERED=1
     # リソース制限（ホストリソースの枯渇・Fork爆弾防止）
     # Compose v2 標準設定および互換プロパティの両方を指定
+    # ※ 論理 4 コア未満の環境では、利用可能なコア数（例: 2.0）へ引き下げてください
     mem_limit: 2g
-    cpus: 2.0
+    cpus: 4.0
     pids_limit: 128
     deploy:
       resources:
         limits:
-          cpus: '2.0'
+          cpus: '4.0'
           memory: 2G
           pids: 128
     # 非特権ユーザー実行（非root）
@@ -677,4 +678,4 @@ python -m gemio . --dev --container gemio-sandbox --trust
 | 2026-11-24 | AI Agent | 運用中 | Web検索支援機能の全面廃止（`#018`）に伴い、6.3節を `/materials` 手動資料登録との連携手順へ更新。 |
 | 2026-12-07 | AI Agent | 運用中 | `#022`（`in_container` モード廃止）に伴い、Dev Container 利用時の起動手順をホストOS側ターミナルからの `docker exec` 委譲へ一本化。 |
 | 2026-12-12 | AI Agent | 運用中 | Git ワークツリー環境向けのオーバーライド設定 `compose.worktree.yaml`（`/dev/null:/app/.git:ro` マスク）の併用手順・注意点、および `compose.yaml` / `.dockerignore` への `compose.worktree.yaml` 保護設定を追記。 |
-| 2026-12-19 | AI Agent | 運用中 | Gemio 同梱の `requirements.txt` 廃止・`pyproject.toml` への依存管理統一に伴い、`Dockerfile` および `compose.yaml` テンプレートを `pyproject.toml` ベースへ同期。 |
+| 2026-12-19 | AI Agent | 運用中 | Gemio 同梱の `requirements.txt` 廃止・`pyproject.toml` への依存管理統一、および標準 `compose.yaml` の `cpus: 4.0` 化（4 コア未満環境向け注記追加）に伴いテンプレートを同期。 |

@@ -638,3 +638,7 @@
     - `compose.yaml` から `./requirements.txt:/app/requirements.txt:ro` のマウント行を削除。
   - **ドキュメント同期 (`README.md`, `manuals/03, 04, 07, 08`, `docs/PROJECT_SUMMARY.md`)**:
     - インストール手順を `pip install -e .` / `pip install -e ".[dev]"` へ統一し、Docker 構築マニュアル・保護ガイドライン・アーキテクチャ仕様書を最新構成へ同期。
+  - **PEP 639 ライセンス表記更新・最新依存互換修正・サンドボックス 4 コア基準化 (`pyproject.toml`, `compose.yaml`, `tests/`)**:
+    - `pyproject.toml` を PEP 639 準拠（`setuptools>=77.0`, `license = "Apache-2.0"`, `license-files = ["LICENSE"]`）へ更新し、ビルド時非推奨警告を解消。
+    - 最新 `openai`（`httpx2` 依存）環境向けに `tests/test_core_openai_client.py` を `httpx2` 優先（`httpx` フォールバック）へ更新し、`tests/test_tui_links_and_redraw.py` に高負荷並列時の `FooterKey` レイアウト確定待機を追加。
+    - `compose.yaml` の既定 `cpus` を `4.0`（4 コア未満環境向け注記付き）へ引き上げ、`manuals/03`, `08` にコンテナ内 `pytest -n 4` 推奨を追記。

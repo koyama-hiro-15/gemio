@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -361,7 +362,14 @@ async def test_redraw_screen_four_entry_points_and_footer_layout_80x24(tmp_path)
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.pause()
         footer = app.query_one(Footer)
+        # 高負荷並列実行時でも FooterKey の初期レイアウト確定を待機してから検証する
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if footer.children and all(c.region.width > 0 for c in footer.children):
+                break
+            await pilot.pause(0.02)
         assert footer.region.height == 1
+        assert len(footer.children) > 0
         for child in footer.children:
             assert footer.region.contains_region(child.region)
 
