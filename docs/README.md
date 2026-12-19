@@ -1,7 +1,7 @@
 # 🗂️ Gemio 設計書・技術ドキュメント一覧（インデックス）
 
 **作成日:** 2026年11月17日  
-**最終更新日:** 2026年12月17日  
+**最終更新日:** 2026年12月19日  
 **ステータス:** 運用中  
 **対象範囲:** `docs/` 配下の設計書（`design/`）、技術調査資料（`tech_docs/`）、運用ルール、および開発履歴サマリー  
 
@@ -63,6 +63,7 @@
 | **#024** | **[024_key_name_and_profiles.md](./design/024_key_name_and_profiles.md)**<br>プレフィックス固定キー識別子（`--key-name`）＆ 接続先プロファイル設定（`--profile`） | 2026-12-10 | Core / Project / App / CLI / TUI | ✅ **実装完了（現行）** | ライト層向け `--key-name`（`GEMIO_API_KEY_<NAME>` 固定・英数字＋`_` 最大 32 文字）とヘビー層向け `~/.gemio/profiles.toml`（`-p/--profile`・`default_profile`・`--list-profiles`・平文キー記載拒否）、`base_url` 検証、`--dev` 自動サニタイズの統合設計。 |
 | **#025** | **[025_thinking_depth_configuration.md](./design/025_thinking_depth_configuration.md)**<br>思考の深度（Thinking Depth）設定機能 | 2026-12-14 | Core / App / CLI / TUI | ✅ **実装完了（現行）** | Gemini（`thinking_level`）および OpenAI 互換（`reasoning_effort`）のプリセット（`auto`/`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`）設定、`--thinking`・`profiles.toml`・`/thinking` (`/think`)・`ModelSelectModal` 統合・`StatusHeader` 併記・明示指定エラー時の中断（非フォールバック）を実装完了。 |
 | **#026** | **[026_sampling_parameters_configuration.md](./design/026_sampling_parameters_configuration.md)**<br>推論サンプリングパラメータ設定機能 | 2026-12-16 | Core / App | ✅ **実装完了（現行）** | 7 種の推論サンプリング・生成パラメータ（`temperature`, `top_p`, `top_k`, `max_output_tokens`, `presence_penalty`, `frequency_penalty`, `seed`）を `~/.gemio/profiles.toml`（`[models."..."]`＋`[profiles.<name>]`）から内部適用する設計。未指定時非送信・`/compact` のサンプリング系全項目未指定（`None`）・モデル切替時自動追従を規定。 |
+| **#027** | **[027_openai_dynamic_model_list_and_modal_redesign.md](./design/027_openai_dynamic_model_list_and_modal_redesign.md)**<br>OpenAI 互換 動的モデル一覧取得 ＆ モデル／思考深度モーダル刷新 | 2026-12-19 | Core / App / TUI | 📝 設計完了（実装準備中） | OpenAI 互換 `GET /models` 動的取得・キャッシュ・拡張フィールド安全取得、`ModelSelectModal` と `ThinkingSelectModal` の分離、ファジー検索・入力欄主導操作・固定高さ・表示件数上限・コマンドパレット整理の設計。 |
 
 ---
 
@@ -123,3 +124,4 @@
 | 2026-12-16 | AI Agent | 運用中 | `#026`（`026_sampling_parameters_configuration.md`：推論サンプリングパラメータ設定機能、ステータス: `設計完了（実装準備中）`）を作成し一覧表へ登録。 |
 | 2026-12-17 | AI Agent | 運用中 | `#026`（推論サンプリングパラメータ設定機能）の Stage 1〜3 実装完了に伴い、一覧表のステータスを `実装完了（現行）` へ更新し、レイヤー別クイック逆引き（Core / App・TUI・CLI）へ `#026` へのリンクを追加。 |
 | 2026-12-17 | AI Agent | 運用中 | `/compact` 要約圧縮の固定温度廃止（`#026` 拡張改訂）に伴い、`#026` の概要記述を「`/compact` の `temperature=0.2` 固定」から「`/compact` のサンプリング系全項目未指定（`None`）」へ同期更新（設計書本体の仕様記述および更新履歴も同時改訂）。 |
+| 2026-12-19 | AI Agent | 運用中 | `#027`（`027_openai_dynamic_model_list_and_modal_redesign.md`：OpenAI 互換 動的モデル一覧取得 ＆ モデル／思考深度モーダル刷新、ステータス: `設計完了（実装準備中）`）を作成し一覧表へ登録。 |
