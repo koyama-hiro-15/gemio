@@ -1,12 +1,14 @@
 # #025 思考の深度（Thinking Depth）設定機能 設計書
 
 **作成日:** 2026年12月14日  
-**最終更新日:** 2026年12月18日  
-**ステータス:** 実装完了（現行）  
+**最終更新日:** 2026年12月20日  
+**ステータス:** 一部更新（#027 参照）  
 **対象システム:** `src/gemio/core/{models,llm_types,llm_client,client,openai_client,agent,context/compactor,__init__}.py`, `src/gemio/__init__.py`, `src/gemio/app/{profiles,config,commands,state,controller,__init__}.py`, `src/gemio/cli/main.py`, `src/gemio/tui/{app,commands_palette,messages,widgets/header,widgets/welcome,screens/model,screens/help}.py`, `src/gemio/tui/styles/app.tcss`, `tests/`  
 
 ### 【要約】
 Gemini（`ThinkingConfig.thinking_level`）および OpenAI 互換（`reasoning_effort`）の双方において、AI の推論深度をプリセット（`auto` / `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`、数値指定は非対応）で設定できる機能を追加します。起動引数（`--thinking`）、`~/.gemio/profiles.toml`（`thinking` キー）、対話コマンド（`/thinking` / `/think`）、コマンドパレット（`Ctrl+P`）、および `ModelSelectModal` 内の統合 UI を通じて設定可能とし、明示指定時の API エラー非フォールバック（即時中断）と Gemini 非対応モデル時の安全な `auto` リセットを両立します。`StatusHeader` ではモデル名と思考深度を独立バッジ（`#hdr-model` / `#hdr-thinking`）として隣接表示し、利用可能幅に応じた自動伸縮切り替えと `<モデル名>(<level>)` ツールチップを備えます（2026-12-18 改訂）。
+
+> **💡 後続仕様に関する注記（2026-12-20）:** 本設計書のプリセット定義・プロバイダ別制約・エラー時中断原則・3 ケース整合制御は現在も有効ですが、思考深度選択 UI は後続の [`#027` OpenAI 互換 動的モデル一覧取得 ＆ モデル／思考深度モーダル刷新](./027_openai_dynamic_model_list_and_modal_redesign.md) により `ModelSelectModal` 内統合から独立した **`ThinkingSelectModal`**（`src/gemio/tui/screens/thinking.py`）へ分離されました。`/thinking`（引数なし）・`StatusHeader` の `#hdr-thinking` クリック・コマンドパレットの `Thinking: 思考の深度を設定 (/thinking)` はそれぞれ `GemioApp.action_select_thinking()` から独立モーダルを開きます。あわせて旧 `ModelSelectResult` は廃止され、`ModelSelectModal` / `ThinkingSelectModal` はそれぞれ `ModalScreen[str | None]`（確定時はモデル名／深度、キャンセル時は `None`）を返します。現行の正確な仕様は [`manuals/07_ARCHITECTURE_REFERENCE.md`](../../manuals/07_ARCHITECTURE_REFERENCE.md) および設計書 `#027` を参照してください。
 
 ---
 
@@ -341,3 +343,4 @@ OpenAI 互換クライアントは事前モデルメタデータ取得を行わ�
 | 2026-12-14 | AI Agent | 設計完了（実装準備中） | 初版作成。思考の深度（Thinking Depth）設定機能の全レイヤー設計・プロバイダ別仕様・UI統合・テスト計画を策定。 |
 | 2026-12-14 | AI Agent | 実装完了（現行） | Stage 1〜4 完了。実装結果（`ModelSelectResult`、`set_model_and_sync_thinking()`、`#hdr-model` の `max-width: 28` 制御、`_to_genai_config()` の `normalize_thinking_level()` による防御的境界チェック、`ChatAgent._normalize_thinking_level()`）に合わせて本文を整合し、ステータスを `実装完了（現行）` へ更新。全 312 テスト PASS（失敗 0・警告 0）を確認し、`docs/README.md`・`docs/PROJECT_SUMMARY.md`・`README.md`・`CHANGELOG.md`・`manuals/{01,07,08,09}` を同期。 |
 | 2026-12-18 | AI Agent | 実装完了（現行） | `StatusHeader` のモデル名・思考深度表示方法を改善。`#hdr-model` の `model (level)` 併記と `max-width: 28` 上限を撤廃し、`#hdr-model-group`（`width: 1fr`）内の独立隣接バッジ `#hdr-model`（モデル名のみ・`text-overflow: ellipsis`）＋ `#hdr-thinking`（`(<level>)`・`auto` 時 `display=False`・配色 `$accent`）へ分離。利用可能幅と比較する自動伸縮切り替え（`hdr-model-shrink` クラスで 80 列端末・長いモデル名のときはモデル側だけを `...` 省略し思考バッジ領域を確保、収まるときは半角スペース 1 文字分の隙間で隣接表示）と、双方への `f"{model}({level})"` ホバーツールチップを追加。`HeaderBadgeTarget` に `"thinking"` を追加し、`#hdr-thinking` クリックで `ModelSelectModal` を思考深度フォーカス（`initial_focus="thinking"`）で開くよう `GemioApp.on_header_badge_clicked` を拡張。Tests: 既存アサーションを新構造へ更新のうえ、80×24・長いモデル名・`minimal` の全バッジ収まり／ワイド端末 adjacency／クリック連携／`tooltip` 形式のテストを追加。全 415 テスト PASS（失敗 0・エラー 0・警告 0）。`manuals/{01,07}`・`docs/PROJECT_SUMMARY.md` を同期。 |
+| 2026-12-20 | AI Agent | 一部更新（#027 参照） | 後続設計書 [`#027`](./027_openai_dynamic_model_list_and_modal_redesign.md) により、思考深度選択 UI が `ModelSelectModal` 内統合から独立した `ThinkingSelectModal`（`/thinking` 引数なし・`#hdr-thinking` クリック・コマンドパレットから起動）へ分離された旨、および `ModelSelectResult` 廃止（各モーダルは `str \| None` を返却）の注記を追記し、ステータスを `一部更新（#027 参照）` へ更新。 |

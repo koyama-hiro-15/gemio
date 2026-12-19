@@ -642,3 +642,18 @@
     - `pyproject.toml` を PEP 639 準拠（`setuptools>=77.0`, `license = "Apache-2.0"`, `license-files = ["LICENSE"]`）へ更新し、ビルド時非推奨警告を解消。
     - 最新 `openai`（`httpx2` 依存）環境向けに `tests/test_core_openai_client.py` を `httpx2` 優先（`httpx` フォールバック）へ更新し、`tests/test_tui_links_and_redraw.py` に高負荷並列時の `FooterKey` レイアウト確定待機を追加。
     - `compose.yaml` の既定 `cpus` を `4.0`（4 コア未満環境向け注記付き）へ引き上げ、`manuals/03`, `08` にコンテナ内 `pytest -n 4` 推奨を追記。
+- **2026年12月20日**: OpenAI 互換 動的モデル一覧取得 ＆ モデル／思考深度モーダル刷新の実装完了およびドキュメント同期（設計書 `#027` / Stage 1〜3 完了）
+  - **Core 層：OpenAI 互換 `GET /models` 動的取得・キャッシュ・フォールバック (`src/gemio/core/openai_client.py`)**:
+    - `DEFAULT_OPENAI_MODELS_TIMEOUT = 10.0` を追加し、`list_available_models(force_refresh=False)` で `_sdk_client.models.list(timeout=...)`（`timeout` 未対応モック等では引数なしへフォールバック）からモデル一覧を動的取得。`model_id` 昇順ソート・重複排除（先勝ち）・空 ID スキップ後、スレッドセーフな `_cached_model_list` / `_model_info_cache` へ保存。
+    - `_model_info_from_openai()` で `owned_by` ➔ `description`、独自拡張 `name` ➔ `display_name`、`context_length` / `max_model_len` / `context_window` / `input_token_limit` ➔ `input_token_limit`、`max_output_tokens` / `max_completion_tokens` / `top_provider.max_completion_tokens` / `output_token_limit` ➔ `output_token_limit` を型検証付きで安全取得（`bool` 除外・不正値無視）。`supports_thinking=False` 固定・`is_dynamic=True`。
+    - 例外・タイムアウト・空一覧時はキャッシュを書き換えず現在モデル 1 件（`is_dynamic=False`）へフォールバック。`get_cached_models()` は未取得時 `None`、`get_cached_model_info()` はキャッシュ参照のみ、`get_model_info(force_refresh=True)` は `list_available_models(force_refresh=True)` 後にキャッシュ値を返す。
+  - **App 層：未キャッシュ時フォールバックの非ブロッキング化 (`src/gemio/app/controller.py`)**:
+    - `GemioController.get_cached_models()` で OpenAI 互換の未キャッシュ時に `list_available_models()` を同期実行せず、現在モデル 1 件のフォールバックを即返却。`fetch_available_models(force_refresh=...)` は全プロバイダ共通で `list_available_models(force_refresh=...)` へ委譲。
+  - **TUI 層：モーダル分離・ファジー検索・入力欄主導操作・コマンドパレット整理 (`src/gemio/tui/`)**:
+    - `ModelSelectModal` をモデル選択専用へ刷新し、戻り値を `ModalScreen[str | None]` へ簡素化（`ModelSelectResult` 廃止）。`ThinkingSelectModal`（`screens/thinking.py` 新設、戻り値 `str | None`）を追加し、`/thinking`（引数なし）・`#hdr-thinking` クリック・コマンドパレットから独立モーダルを起動。
+    - `ModelSelectModal` は入力欄 `#model-custom-input` を初期フォーカスに配置し、`textual.fuzzy.Matcher` によるリアルタイムファジー検索（`model_id` / `description` / `display_name`、スコア降順・安定ソート、一致箇所ハイライト）、表示件数上限 `MAX_DISPLAYED_MODELS = 100`、画面高のみで決まる固定高さ（`max(16, min(int(screen_height * 0.85), 32))`）、`↑` / `↓` の入力欄内候補送り（再絞り込み抑止）、入力欄 `Enter` による現在文字列の確定、`Tab` での一覧移動、`[一覧更新]` ボタン、使用中モデルのハイライト・自動スクロール、取得失敗案内を実装。`R` キーおよび数字キー `1-9` の選択ショートカットは廃止。
+    - `ThinkingSelectModal` は `get_supported_thinking_levels()` に従い Gemini 6 種 / OpenAI 互換 8 種のプリセットボタンを表示し、左右矢印フォーカス移動・クリック/`Enter` 一時選択・`[適用]` 確定・`Esc` キャンセル・注記常時表示を実装。
+    - `GemioCommandProvider` から個別モデル切替項目（`Model Switch: <id>`）を OpenAI 互換・Gemini 双方で削除し、モデル切替を `Model: AIモデルを選択して切り替え (/model)` に一本化。`Thinking: 思考の深度を設定 (/thinking)` のコールバックを `action_select_thinking` に変更。
+  - **ドキュメント同期（Stage 3）・検証**:
+    - 設計書 `#027` を `実装済み` へ更新し、`#023` / `#025` へ後続仕様注記（相互リンク付き、`#023`・`#025` は `一部更新（#027 参照）`）、`docs/README.md`・`docs/PROJECT_SUMMARY.md`・`manuals/{01,07,08}_*.md` を最新仕様へ同期。
+    - `tests/` 全 18 モジュール・**全 466 テスト PASS**（失敗 0・エラー 0）を確認（`test_architecture_boundaries.py` の AST 境界ガード含む）。

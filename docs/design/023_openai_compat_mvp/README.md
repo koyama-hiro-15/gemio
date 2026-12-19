@@ -1,12 +1,14 @@
 # #023 OpenAI 互換クライアント実装（MVP）全体設計 ＆ 作業計画書
 
 **作成日:** 2026年12月07日  
-**最終更新日:** 2026年12月09日  
-**ステータス:** 実装完了（現行）  
+**最終更新日:** 2026年12月20日  
+**ステータス:** 一部更新（#027 参照）  
 **対象システム:** `src/gemio/core/tools/schema.py` *(新)*, `src/gemio/core/openai_client.py` *(新)*, `src/gemio/core/{llm_types,agent,models,__init__}.py`, `src/gemio/app/{config,controller,state}.py`, `src/gemio/cli/main.py`, `src/gemio/tui/{app.py,screens/model.py,widgets/welcome.py}`, `src/gemio/__init__.py`, `pyproject.toml`, `requirements.txt`, `tests/`  
 
 ### 【要約】
 `#021`（`google-genai` 依存局所化）および `#022`（`in_container` 廃止）の完了を前提に、Gemio から公式 OpenAI API および OpenAI 互換サーバー（Ollama / LM Studio / vLLM / OpenRouter / LiteLLM 等）を利用してコーディングエージェントの自律開発ループを実行できるようにする **MVP（最小必須構成）** の全体設計および段階的作業計画です。必須機能と未サポート範囲を明確に切り分け、`openai` SDK 依存を `src/gemio/core/openai_client.py` の 1 ファイルへ局所化します。
+
+> **💡 後続仕様に関する注記（2026-12-20）:** 本設計書は MVP 時点の設計記録です。MVP 時の「`GET /models` 非呼び出し・現在モデル 1 件のみ返す」暫定仕様（`OpenAICompatClient.list_available_models()` / `get_cached_models()`）は、後続の [`#027` OpenAI 互換 動的モデル一覧取得 ＆ モデル／思考深度モーダル刷新](../027_openai_dynamic_model_list_and_modal_redesign.md) により、`GET /models` からの動的モデル一覧取得・キャッシュ・エラー時フォールバック・独自拡張フィールド（コンテキスト上限等）の安全取得へ拡張されています。あわせて `ModelSelectModal` はファジー検索・入力欄主導操作・固定高さ・表示件数上限・`[一覧更新]` ボタン対応へ刷新され、思考深度選択は独立した `ThinkingSelectModal` へ分離されています。現行の正確な仕様は [`manuals/07_ARCHITECTURE_REFERENCE.md`](../../../manuals/07_ARCHITECTURE_REFERENCE.md) および設計書 `#027` を参照してください。
 
 ---
 
@@ -220,3 +222,4 @@
 | :--- | :--- | :--- | :--- |
 | 2026-12-07 | AI Agent | 設計完了（実装準備中） | 初版作成。確定仕様 5 項目、MVP 機能仕分け（Must vs Skip）、コンポーネント詳細設計、および `#022` 完了後の 4 ステージ作業計画を策定。 |
 | 2026-12-09 | AI Agent | 実装完了（現行） | Stage 1〜4 実装・全テスト PASS・`v0.5.0` 更新およびドキュメント同期完了に伴いステータスを `実装完了（現行）` へ更新。 |
+| 2026-12-20 | AI Agent | 一部更新（#027 参照） | 後続設計書 [`#027`](../027_openai_dynamic_model_list_and_modal_redesign.md) により、MVP 時の `GET /models` 非呼び出し暫定仕様が動的モデル一覧取得・キャッシュ・フォールバック対応へ拡張された旨の注記を追記し、ステータスを `一部更新（#027 参照）` へ更新。 |

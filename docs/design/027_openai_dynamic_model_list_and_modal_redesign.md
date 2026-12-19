@@ -1,8 +1,8 @@
 # #027 OpenAI 互換 動的モデル一覧取得 ＆ モデル／思考深度モーダル刷新 設計書
 
 **作成日:** 2026年12月19日  
-**最終更新日:** 2026年12月19日  
-**ステータス:** 設計完了（実装準備中）  
+**最終更新日:** 2026年12月20日  
+**ステータス:** 実装済み  
 **対象システム:** `src/gemio/core/openai_client.py`, `src/gemio/app/controller.py`, `src/gemio/tui/screens/model.py`, `src/gemio/tui/screens/thinking.py`（新設）, `src/gemio/tui/screens/help.py`, `src/gemio/tui/app.py`, `src/gemio/tui/commands_palette.py`, `src/gemio/tui/styles/app.tcss`, `tests/`  
 
 ### 【要約】
@@ -80,6 +80,7 @@ OpenAI 互換エンドポイント（公式 OpenAI API / Ollama / LM Studio / vL
   * 対象モデル（省略時は `self.model_name`）が `self._model_info_cache` にあれば返す。なければ `None`。
 * **`get_model_info(model: str | None = None, *, force_refresh: bool = False) -> ModelInfo | None`**:
   * `force_refresh=False` の場合はまず `get_cached_model_info(model)` を返す（`GET /models` で一括取得済みのメタデータを `/tokens` 等から再利用可能にする）。個別 `models.retrieve` は互換サーバー非対応が多いため本設計では行わない。
+  * `force_refresh=True` の場合は `list_available_models(force_refresh=True)` を呼び出して `GET /models` を再取得・キャッシュ更新した後、`get_cached_model_info(model)` を返す（再取得した一覧に対象モデルが存在しない場合は `None`）。
 * **`list_available_models(*, force_refresh: bool = False) -> list[ModelInfo]`**:
   1. `not force_refresh` かつキャッシュ済みなら `get_cached_models()` のコピーを即返却。
   2. `self._sdk_client.models.list(timeout=DEFAULT_OPENAI_MODELS_TIMEOUT)` を呼び出す（`timeout` キーワード未対応のテストモック等に備え、`TypeError` 時は引数なしでフォールバック可）。
@@ -128,6 +129,7 @@ return get_fallback_model_catalog()
 * **`ThinkingSelectModal`**（`src/gemio/tui/screens/thinking.py` 新設）:
   * 戻り値型は `ModalScreen[str | None]`。
   * 引数: `current_model: str`, `current_thinking: str = DEFAULT_THINKING_LEVEL`, `provider_name: str = "gemini"`。
+  * 初期値は `normalize_thinking_level(current_thinking, provider=provider_name)` で正規化し、不正値・プロバイダ非対応値は `auto` へ安全に退避する（タイトル表示にも正規化後の値を使用）。
   * 表示内容:
     * タイトル: `思考の深度設定 (現在: <current_model> / <current_thinking>)`
     * プリセットボタン行（`#thinking-preset-row`）: `get_supported_thinking_levels(provider_name)` に従い Gemini は 6 種 / OpenAI は 8 種を表示。選択中プリセットを `variant="primary"` で強調し、初期フォーカスを当てる。
@@ -261,3 +263,4 @@ return get_fallback_model_catalog()
 | 日付 | 更新者 | ステータス | 変更内容の要約 |
 | :--- | :--- | :--- | :--- |
 | 2026-12-19 | AI Agent | 設計完了（実装準備中） | 初版作成。OpenAI 互換 `GET /models` 動的取得、モデル／思考深度モーダル分離、`ModelSelectModal` のファジー検索・入力欄主導操作・固定高さ・表示上限・コマンドパレット整理の確定仕様を策定。 |
+| 2026-12-20 | AI Agent | 実装済み | Stage 1〜3（Core / App / TUI 実装およびドキュメント同期）完了に伴い、ステータスを `実装済み` へ更新。実装時の確定詳細（`get_model_info(force_refresh=True)` が `list_available_models(force_refresh=True)` で再取得後にキャッシュ値を返す挙動、`ThinkingSelectModal` 初期値のプロバイダ別正規化と不正値時の `auto` 退避）を補足。全 466 テスト通過を確認し、`docs/README.md`・`docs/PROJECT_SUMMARY.md`・`#023` / `#025` 注記・`manuals/{01,07,08}` を同期。 |
