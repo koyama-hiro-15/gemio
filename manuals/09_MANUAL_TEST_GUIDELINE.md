@@ -1,7 +1,7 @@
 # 📝 手動テスト（マニュアルテスト）ガイドライン
 
 **作成日:** 2026年10月28日  
-**最終更新日:** 2026年12月18日  
+**最終更新日:** 2026年12月20日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 全般 (`src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/core/`, `src/gemio/project/`)  
 
@@ -106,7 +106,7 @@ git worktree prune
 | A-1 | **TUIの起動・`/help`・コマンドパレット** | 端末で `python -m gemio` を実行し、`F1`（または `/help`）および `Ctrl+P` を押す。 | 4ゾーンTUI画面とウェルカムバナーが表示され、`F1` で3タブ構成のヘルプモーダル、`Ctrl+P` でコマンドパレットが開閉できること。 |
 | A-2 | **複数行入力・Undo/Redo・フォーカス移動・生テキスト表示** | `# 見出し __init__.py *記号*` を複数行入力してエディタが即伸長することを確認後、`F7` ➔ `Backspace` ➔ `Ctrl+Z` / `Ctrl+Y` を試し、`Ctrl+J` で送信する（タイムライン選択後に `F4` も試す）。 | 改行ごとに即伸長し、`F7`➔`Backspace` で全消去・Undo/Redo が効き、`F4` で入力欄へフォーカス復帰でき、ユーザーカードで記号類が生テキストのまま表示されること。 |
 | A-3 | **AI実行中の安全なターン中断 (`Esc`)** | 重い調査指示を送信し、AI思考・ツール実行中に `Esc` キー（または `[Esc: ターン中断]` ボタン）を押す。 | **アプリ自体は終了せず**、現在のターンと子プロセスのみが安全に停止し、次のプロンプト入力が可能な状態へ戻ること。 |
-| A-4 | **動的モデル一覧取得と切替 (`/model` / `F2`)** | `F2`（または `/model`）を開いてAPIカタログ表示・`R` 再取得・数字キー選択を試し、続けて `/model lite` を送信する。 | 利用可能モデル一覧と `[Think]` / コンテキスト上限バッジが表示され、切替後に上部 `StatusHeader` のモデル表記が即時更新されること。 |
+| A-4 | **動的モデル一覧取得とファジー検索切替 (`/model` / `F2`)** | `F2`（または `/model`）を開いて入力欄へ文字を入力しファジー絞り込み、`↑`/`↓` で候補移動（一覧維持）、`[一覧更新]` ボタン押下、`Enter`（または `Tab` で一覧移動して選択）を試し、続けて `/model lite` を送信する（`R` や数字 `1-9` が入力欄にそのまま入力できることも確認）。 | 固定高さの `ModelSelectModal` が入力欄初期フォーカスで開き、絞り込み中も高さが変動しないこと。利用可能モデル一覧と `[Think]` / コンテキスト上限バッジが表示され、切替後に上部 `StatusHeader` のモデル表記が即時更新されること（コマンドパレット `Ctrl+P` に個別モデル `Model Switch:` が列挙されず `/model` に一本化されていること）。 |
 | A-5 | **トークン診断・コピー・巻き戻し・リセット** | 数回対話後に各カードの `[Copy]` ボタン・`/cp` (`/copy`)、`/tokens`、`/rewind`、`/clear` を順に試す。 | 回答コピー、内容高さにフィットしたトークン内訳モーダル表示、`/rewind` による直近ターン除去、`/clear` によるタイムライン初期化が正常に行われること。 |
 | A-6 | **終了操作 (`Ctrl+Q` / `/exit`)** | `Ctrl+Q` を押すか、`/exit`（`exit`, `quit`）を送信する。 | 端末表示が崩れることなく TUI がクリーン終了すること。 |
 
@@ -168,7 +168,7 @@ git worktree prune
 | No. | テスト項目 | 操作手順 | 期待される結果 |
 | :--- | :--- | :--- | :--- |
 | F-1 | **起動プリフライト・自動判定** | ① `python -m gemio --base-url http://localhost:11434/v1`（`-m` なし）で起動する。<br>② `OPENAI_API_KEY` を未設定のまま `python -m gemio --base-url http://localhost:11434/v1 -m <モデル名>` で起動する。 | ① `--model` 必須のエラーメッセージで終了コード `1` 終了すること。<br>② `OPENAI_API_KEY` 未設定でも起動し、`WelcomeBanner` に `<モデル名> (openai)` と `BaseURL` が表示されること。 |
-| F-2 | **Gemini エイリアス非適用と `/model`** | `--provider openai -m default` または対話中に `F2` / `/model latest` を実行する。 | `gemini-4-neon` や `gemini-flash-latest` へ誤変換されず、`default` / `latest` のままモデル名が適用されること。 |
+| F-2 | **OpenAI 動的モデル一覧取得・Gemini エイリアス非適用 (`/model`)** | ① `--provider openai -m default` または対話中に `/model latest` を実行する。<br>② `F2`（または `/model`）を開き、サーバーの `GET /models` から取得された一覧の `model_id` 昇順表示・ファジー検索絞り込み・`[一覧更新]` を確認する（非対応サーバー時はフォールバックと直接入力可案内を確認）。 | ① `gemini-4-neon` や `gemini-flash-latest` へ誤変換されず、`default` / `latest` のままモデル名が適用されること。<br>② `GET /models` 取得成功時は `model_id` 昇順で一覧表示・絞り込み選択でき、取得失敗時も現在モデル 1 件フォールバック＋失敗案内が出て入力欄から直接指定できること。 |
 | F-3 | **ツール呼び出し往復（公式 OpenAI / ローカル互換サーバー）** | 「`今日の日付とプロジェクト構成を確認して`」等、ツール実行を伴う指示を送信する。 | `get_current_date` / `get_structure` の JSON Schema が受け付けられ、ツール実行結果（`role="tool"`, `tool_call_id`）を踏まえた最終回答が返ること（壊れた引数 JSON が出た場合も中断せず再試行で回復すること）。 |
 | F-4 | **`/compact`・`/tokens`・`/materials` 連携** | 数ターン対話後、`/materials` 資料追加、`/tokens` 表示、および `/compact` 要約圧縮を実行する。 | `/tokens` に `usage` の集計値が反映され、`/compact` 完了後に `SummaryCard` が挿入され次ターン応答でコンテキスト長が更新されること（`count_tokens()` 未計測により一時的に前回値が維持されてもクラッシュしないこと）。 |
 
@@ -191,18 +191,18 @@ git worktree prune
 
 ---
 
-### 🟢 テストグループ H: 思考の深度（Thinking Depth）設定 手動チェックリスト（`#025`）
-**目的**: 思考の深度プリセット（`auto` / `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`）が、CLI・プロファイル・スラッシュコマンド・コマンドパレット・`ModelSelectModal` の各導線から正しく設定でき、プロバイダ別制約・非フォールバック原則・非対応モデル時の `auto` リセットが仕様どおりに動作するか確認する。
+### 🟢 テストグループ H: 思考の深度（Thinking Depth）設定 手動チェックリスト（`#025` / `#027`）
+**目的**: 思考の深度プリセット（`auto` / `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`）が、CLI・プロファイル・スラッシュコマンド・コマンドパレット・独立した `ThinkingSelectModal` の各導線から正しく設定でき、プロバイダ別制約・非フォールバック原則・非対応モデル時の `auto` リセットが仕様どおりに動作するか確認する。
 
 | No. | テスト項目 | 操作手順 | 期待される結果 |
 | :--- | :--- | :--- | :--- |
-| H-1 | **`--thinking` 正常値での起動とヘッダー表示** | `python -m gemio --thinking high`（Gemini）および `python -m gemio --provider openai -m <長いモデル名> --thinking none` で起動し、モデル名／思考深度バッジへのマウスホバー・クリック・端末幅伸縮を試す。 | いずれも起動に成功し、`WelcomeBanner` に `Thinking: high` / `Thinking: none` 行が表示されること。`StatusHeader` ではモデル名と思考深度が隣接する独立バッジとして表示され、狭い端末や長いモデル名でもモデル名側のみが `...` 省略されて `(high)` / `(none)` は常に完全表示されること。ホバーで `<モデル名>(<level>)` ツールチップが表示され、深度バッジクリックで思考深度フォーカスの `ModelSelectModal` が開くこと。 |
+| H-1 | **`--thinking` 正常値での起動とヘッダー表示** | `python -m gemio --thinking high`（Gemini）および `python -m gemio --provider openai -m <長いモデル名> --thinking none` で起動し、モデル名／思考深度バッジへのマウスホバー・クリック・端末幅伸縮を試す。 | いずれも起動に成功し、`WelcomeBanner` に `Thinking: high` / `Thinking: none` 行が表示されること。`StatusHeader` ではモデル名と思考深度が隣接する独立バッジとして表示され、狭い端末や長いモデル名でもモデル名側のみが `...` 省略されて `(high)` / `(none)` は常に完全表示されること。ホバーで `<モデル名>(<level>)` ツールチップが表示され、深度バッジクリックで独立した `ThinkingSelectModal`（現在深度フォーカス）が開くこと。 |
 | H-2 | **`--thinking` 不正値・プロバイダ非対応値のエラー終了** | ① `python -m gemio --thinking ultra`（プリセット外）<br>② `python -m gemio --thinking 4096`（数値バジェット）<br>③ `python -m gemio --thinking none`（Gemini）<br>④ `python -m gemio --thinking max`（Gemini） | いずれも起動エラーとなり終了コード `1` で終了すること。③④ では「Gemini プロバイダでは `none` / `max` は指定できません」旨と指定可能値一覧（`auto`, `minimal`, `low`, `medium`, `high`, `xhigh`）が案内されること。 |
 | H-3 | **`profiles.toml` の `thinking` キーと CLI 上書き** | `~/.gemio/profiles.toml` のプロファイルに `thinking = "medium"` を追記し、① `python -m gemio -p <name>`、② `python -m gemio -p <name> --thinking low`、③ `python -m gemio --list-profiles` を実行する。 | ① `Thinking: medium` が表示されること。<br>② CLI 明示が優先され `Thinking: low` になること。<br>③ 一覧の詳細行に `thinking=medium` が表示されること。Gemini プロファイルに `thinking = "none"` を書いた場合は設定読込エラーで終了コード `1` になること。 |
-| H-4 | **`/thinking [level]` / `/think` と引数なし起動時の初期フォーカス** | ① `/thinking high` を送信する。<br>② `/think auto` を送信する。<br>③ `/thinking`（引数なし）を送信する。<br>④ `/thinking ultra` を送信する。 | ① 深度が `high` になり成功通知が出て `StatusHeader` / `WelcomeBanner` が更新されること。<br>② `auto` に戻り、`StatusHeader` の思考深度バッジと `WelcomeBanner` の `Thinking` 行が非表示になること。<br>③ `ModelSelectModal` が開き、**思考深度セレクタに初期フォーカス**が当たっていること。<br>④ 不正値としてエラー通知され、設定が変わらないこと。 |
-| H-5 | **`Ctrl+P` コマンドパレット項目** | `Ctrl+P` を押し、`Thinking` で検索する。 | `Thinking: 思考の深度を設定 (/thinking)` と、現在プロバイダで選択可能な `Thinking Level: <level>` の各項目が表示され、実行すると深度セレクタ付きモーダル表示または即時切替が行われること。 |
-| H-6 | **`ModelSelectModal` のプロバイダ別プリセット表示・注記** | ① Gemini で `/model`（または `F2`）を開く。<br>② OpenAI 互換で `/model` を開く。 | ① 思考深度ボタンが **6 種**（`auto`, `minimal`, `low`, `medium`, `high`, `xhigh`）のみ表示され、`none` / `max` は表示されないこと。<br>② **8 種すべて**表示されること。いずれも選択 UI 直下に「※ 非対応の値を指定するとAPIエラーとなり処理が中断されます」の注記が常時表示されること。 |
-| H-7 | **深度のみ変更の適用とモデル同時変更** | ① `ModelSelectModal` でモデルを変更せず深度だけ変更して `[設定を適用]` を押す。<br>② モデル一覧から別モデルを選択（Enter / 数字キー）する。 | ① モデルは変わらず深度のみが適用され、`StatusHeader` / `WelcomeBanner` が更新されること。<br>② 「選択したモデル＋現在選択中の深度」で確定されること。 |
+| H-4 | **`/thinking [level]` / `/think` と引数なし起動時の独立モーダル** | ① `/thinking high` を送信する。<br>② `/think auto` を送信する。<br>③ `/thinking`（引数なし）を送信する。<br>④ `/thinking ultra` を送信する。 | ① 深度が `high` になり成功通知が出て `StatusHeader` / `WelcomeBanner` が更新されること。<br>② `auto` に戻り、`StatusHeader` の思考深度バッジと `WelcomeBanner` の `Thinking` 行が非表示になること。<br>③ 独立した `ThinkingSelectModal` が開き、**現在選択中のプリセットに初期フォーカス**が当たっていること。<br>④ 不正値としてエラー通知され、設定が変わらないこと。 |
+| H-5 | **`Ctrl+P` コマンドパレット項目** | `Ctrl+P` を押し、`Thinking` で検索する。 | `Thinking: 思考の深度を設定 (/thinking)` と、現在プロバイダで選択可能な `Thinking Level: <level>` の各項目が表示され、実行すると独立した `ThinkingSelectModal` の表示または即時切替が行われること。 |
+| H-6 | **`ThinkingSelectModal` のプロバイダ別プリセット表示・注記** | ① Gemini で `/thinking`（引数なし）を開く。<br>② OpenAI 互換で `/thinking`（引数なし）を開く（`80×24` 相当の狭い端末サイズでも確認）。 | ① 思考深度ボタンが **6 種**（`auto`, `minimal`, `low`, `medium`, `high`, `xhigh`）のみ表示され、`none` / `max` は表示されないこと。<br>② **8 種すべて**表示されること。いずれも選択 UI 直下に「※ 非対応の値を指定するとAPIエラーとなり処理が中断されます」の注記が常時表示され、ボタンが見切れず収まること。 |
+| H-7 | **`ThinkingSelectModal` のキーボード選択・適用・キャンセル** | ① `/thinking` を開き、`←`/`→` で別プリセットへ移動して `Enter`（またはクリック）で一時選択し、`[適用]` を押す。<br>② 再度開き、別プリセットを選択後に `Esc`（または `[キャンセル (Esc)]`）を押す。 | ① モデルは変わらず選択した深度のみが適用され、`StatusHeader` / `WelcomeBanner` が更新されること。<br>② 変更が破棄され、直前の思考深度が維持されること。 |
 | H-8 | **非対応モデル切替時の `auto` リセット** | Gemini で `--thinking high` を設定した状態から、Thinking 非対応モデル（`[Think]` 表示のないモデル）へ `/model` または `ModelSelectModal` で切り替える。 | 思考深度が自動的に `auto` へリセットされ、「Thinking 非対応モデル '<model>' へ切り替えたため思考深度を 'auto' にリセットしました。」旨の警告が表示されること。`StatusHeader` の思考深度バッジと `WelcomeBanner` の `Thinking` 行が非表示になること。 |
 | H-9 | **起動時・対話中の非対応モデル挙動** | ① Thinking 非対応モデルを `-m` で指定し `--thinking high` を付けて起動する。<br>② Thinking 非対応モデル使用中に `/thinking high` を送信する。 | ① 起動は成功し、`auto` へリセットされた旨の警告が起動直後に表示されること（起動エラーにならない）。<br>② 設定値は `auto` のまま維持され、「現在のモデル '<model>' は Thinking 非対応のため思考深度を設定できません（auto を維持します）。」旨の警告が表示されること。 |
 | H-10 | **`/clear` 後の維持と `/compact` の固定** | `--thinking high` で起動し、数ターン対話後に `/clear` を実行、続けて `/compact` を実行する。 | `/clear` 後も思考深度 `high` が維持され `StatusHeader` / `WelcomeBanner` の表示が変わらないこと。`/compact` の要約リクエストには深度設定が引き継がれず（`include_thoughts=False` / `thinking_level="auto"` 固定）、要約カードが正常に挿入されること。 |
@@ -238,3 +238,4 @@ git worktree prune
 | 2026-12-12 | AI Agent | 運用中 | ワークツリー手順（2章 Step 3）・テストグループ E（E-1）・テスト後確認事項に、`compose.worktree.yaml` を併用した開発者モード（`--dev`）コンテナ起動・停止手順を追記。 |
 | 2026-12-14 | AI Agent | 運用中 | `#025`（思考の深度設定機能）に伴い、テストグループ H（`--thinking` 正常値・不正値/プロバイダ非対応値のエラー終了、`profiles.toml` の `thinking` キーと CLI 上書き・`--list-profiles` 表示、`/thinking` / `/think` と引数なし時の初期フォーカス、`StatusHeader` / `WelcomeBanner` 表示、`Ctrl+P` コマンドパレット、`ModelSelectModal` のプロバイダ別プリセット表示・注記・深度のみ適用・非対応モデル切替時 `auto` リセット、非対応モデル使用時の挙動、`/clear` 後の維持と `/compact` 固定、実 API 環境でのエラー中断確認）を追加。 |
 | 2026-12-18 | AI Agent | 運用中 | `#025` の `StatusHeader` 独立思考バッジ化・自動伸縮・ツールチップ・クリック連携に伴い、テストケース H-1 / H-4 / H-8 の期待結果を最新仕様へ同期。 |
+| 2026-12-20 | AI Agent | 運用中 | `#027`（OpenAI 互換 動的モデル一覧取得 ＆ モデル／思考深度モーダル刷新）に伴い、テストケース A-4（ファジー検索・入力欄主導操作・`R`/`1-9` 廃止・コマンドパレット整理）、F-2（OpenAI `GET /models` 動的取得・フォールバック）、および H-1 / H-4 / H-5 / H-6 / H-7（独立 `ThinkingSelectModal` 分離仕様）を最新化。 |

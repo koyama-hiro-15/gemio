@@ -1,12 +1,14 @@
 # #015 動的モデルカタログ・スペック取得と Thinking（思考ログ）統合 設計書
 
 **作成日:** 2026年11月21日  
-**最終更新日:** 2026年11月22日  
-**ステータス:** 実装完了（現行）  
+**最終更新日:** 2026年12月20日  
+**ステータス:** 一部更新（#027 参照）  
 **対象システム:** `src/gemio/core/` (`models.py`, `client.py`, `agent.py`), `src/gemio/app/controller.py`, `src/gemio/tui/` (`screens/model.py`, `widgets/turn.py`, `commands_palette.py`)  
 
 ### 【要約】
 従来の静的なモデル名プリセット管理を刷新し、`google-genai` SDK の `models.list()` / `models.get()` を活用した**動的モデルカタログおよびモデルスペック（Thinking対応可否・最大入出力トークン上限等）の取得・キャッシュ基盤**を導入します。あわせて、Thinking 対応モデルでのみ `ThinkingConfig(include_thoughts=True)` を自動有効化し、推論過程（思考ログ）を TUI の折りたたみログ（`ActivityGroup`）へリアルタイム表示する仕組みを統合します。
+
+> **💡 後続仕様に関する注記（2026-12-20）:** 本設計書の Gemini 動的モデルカタログ・スペックキャッシュ・Thinking 自動統合の基盤は現在も有効ですが、`ModelSelectModal` および `GemioCommandProvider` の UI 仕様は後続の [`#027` OpenAI 互換 動的モデル一覧取得 ＆ モデル／思考深度モーダル刷新](./027_openai_dynamic_model_list_and_modal_redesign.md) により刷新されています。具体的には、`ModelSelectModal` は入力欄初期フォーカス＋リアルタイムファジー検索・固定高さ・表示上限 100 件・`↑↓` 候補選択へ変更され、旧 `R` キー（一覧更新）および数字キー `1-9` ショートカットとコマンドパレットの個別モデル項目（`Model Switch: <id>`）は廃止されています。現行の正確な仕様は [`manuals/07_ARCHITECTURE_REFERENCE.md`](../../manuals/07_ARCHITECTURE_REFERENCE.md) および設計書 `#027` を参照してください。
 
 ---
 
@@ -120,3 +122,4 @@ class ModelInfo:
 | :--- | :--- | :--- | :--- |
 | 2026-11-21 | AI Agent | 実装完了（現行） | 初版作成。`models.list()` / `models.get()` による動的モデルカタログ・スペックキャッシュ基盤（`ModelInfo` / `GenAIClient`）、Thinking 自動有効化・リアルタイム思考ログ表示、および `ModelSelectModal` 動的更新の設計を策定。 |
 | 2026-11-22 | AI Agent | 実装完了（現行） | 抽出条件の厳密化（`gemini-3` 以上＋7除外語部分一致除外）、ソート仕様変更（動的取得優先➔バージョン降順・同一バージョン順序維持）、新デフォルト `"gemini-4-neon"` と `carbon`/`hydrogen` 追加、および `ModelSelectModal` のワイド化・下部余白解消を反映。 |
+| 2026-12-20 | AI Agent | 一部更新（#027 参照） | 後続設計書 [`#027`](./027_openai_dynamic_model_list_and_modal_redesign.md) により、`ModelSelectModal` のファジー検索刷新・`R`/`1-9` ショートカット廃止およびコマンドパレット個別モデル項目廃止が行われた旨の注記を追記し、ステータスを `一部更新（#027 参照）` へ更新。 |
