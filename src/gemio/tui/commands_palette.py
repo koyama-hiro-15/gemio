@@ -35,7 +35,7 @@ class GemioCommandProvider(Provider):
             (
                 "Thinking: 思考の深度を設定 (/thinking)",
                 "AIの推論深度（Thinking Depth）プリセットを選択・変更します",
-                lambda: app.action_select_model(initial_focus="thinking"),
+                app.action_select_thinking,
             ),
             (
                 "Sandbox: サンドボックス・マウント保護診断 (/sandbox)",
@@ -113,22 +113,6 @@ class GemioCommandProvider(Provider):
                 app.action_quit_app,
             ),
         ]
-
-        for info in app.controller.get_cached_models():
-            tags: list[str] = []
-            if info.supports_thinking:
-                tags.append("Thinking対応")
-            ctx = info.format_context_limit()
-            if ctx:
-                tags.append(f"Ctx:{ctx}")
-            tag_prefix = f"[{' / '.join(tags)}] " if tags else ""
-            items.append(
-                (
-                    f"Model Switch: {info.model_id}",
-                    f"AIモデルを {info.model_id} ({tag_prefix}{info.summary_label()}) に即時変更します",
-                    partial(app._switch_model_directly, info.model_id),
-                )
-            )
 
         for level in get_supported_thinking_levels(app.controller.config.provider):
             items.append(

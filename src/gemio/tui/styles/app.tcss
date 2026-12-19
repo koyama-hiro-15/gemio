@@ -466,6 +466,7 @@ ProjectToolsTrustModal,
 ToolQuotaEditModal,
 ToolsModal,
 ModelSelectModal,
+ThinkingSelectModal,
 SandboxStatusModal,
 TokenUsageModal,
 HelpModal,
@@ -644,7 +645,74 @@ AskUserModal .modal-option-list {
 .model-select-option-list {
     width: 100%;
     height: 1fr;
-    margin-bottom: 1;
+    margin-bottom: 0;
+}
+
+#model-modal-title {
+    height: 1;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+
+#model-custom-input {
+    width: 100%;
+    margin: 0;
+}
+
+#model-list-status {
+    width: 100%;
+    height: 1;
+    margin: 0;
+    color: $text-muted;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+
+#model-modal-hint {
+    width: 100%;
+    height: 1;
+    margin-top: 1;
+    color: $text-muted;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+
+/* ThinkingSelectModal 専用レイアウト (80x24 対応・固定コンパクト) */
+#thinking-select-dialog {
+    width: 94%;
+    max-width: 92;
+    height: auto;
+    max-height: 94%;
+    padding: 0 2;
+}
+
+#thinking-modal-title {
+    height: 1;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+
+#thinking-modal-note {
+    width: 100%;
+    height: 1;
+    color: $text-muted;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+
+#thinking-modal-hint {
+    width: 100%;
+    height: 1;
+    margin-top: 1;
+    color: $text-muted;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
 }
 
 /* ModelSelectModal 内の思考深度（Thinking Depth）選択セクション */

@@ -6,7 +6,7 @@ ModalScreen 群、コマンドパレット (Ctrl+P)、ワーカースレッド�
 およびアプリを終了させない安全なターン中断（Esc）を統合管理します。
 """
 
-from typing import Any, Callable, Literal
+from typing import Any, Callable
 
 from textual import work
 from textual.app import App, ComposeResult, SuspendNotSupported
@@ -66,10 +66,10 @@ from gemio.tui.screens import (
     LinkActionModal,
     MaterialsModal,
     ModelSelectModal,
-    ModelSelectResult,
     ProjectToolsTrustModal,
     SandboxStatusModal,
     SecretInputModal,
+    ThinkingSelectModal,
     TokenUsageModal,
     ToolQuotaModal,
     ToolsModal,
@@ -448,7 +448,7 @@ class GemioApp(App[int]):
         elif message.target == "model":
             self.action_select_model()
         elif message.target == "thinking":
-            self.action_select_model(initial_focus="thinking")
+            self.action_select_thinking()
         elif message.target == "tokens":
             self.action_show_tokens()
 
@@ -505,7 +505,7 @@ class GemioApp(App[int]):
             if parsed.level:
                 self._apply_thinking_level(parsed.level)
             else:
-                self.action_select_model(initial_focus="thinking")
+                self.action_select_thinking()
         elif isinstance(parsed, RewindCommand):
             self._execute_rewind(parsed.steps)
         elif isinstance(parsed, CompactCommand):
@@ -943,62 +943,54 @@ class GemioApp(App[int]):
         self.refresh_status()
         self.composer.focus_editor()
 
-    def action_select_model(
-        self,
-        initial_focus: Literal["model", "thinking"] = "model",
-    ) -> None:
-        """モデル選択モーダルを開きます（`initial_focus="thinking"` で思考深度へ初期フォーカス）。"""
+    def action_select_model(self) -> None:
+        """AIモデル選択モーダルを開きます。"""
         provider_name = self.controller.config.provider
-        fetch_cb = (
-            (lambda force: self.controller.fetch_available_models(force_refresh=force))
-            if provider_name == "gemini"
-            else None
-        )
         self.push_screen(
             ModelSelectModal(
                 self.controller.current_model,
                 models=self.controller.get_cached_models(),
                 provider_name=provider_name,
-                fetch_callback=fetch_cb,
-                auto_fetch=(
-                    provider_name == "gemini" and not self.controller.has_cached_models
+                fetch_callback=lambda force: self.controller.fetch_available_models(
+                    force_refresh=force
                 ),
-                current_thinking=self.controller.thinking_level,
-                initial_focus=initial_focus,
+                auto_fetch=not self.controller.has_cached_models,
             ),
             callback=self._on_model_selected,
         )
 
-    def _on_model_selected(self, result: ModelSelectResult | None) -> None:
-        if result is None:
+    def _on_model_selected(self, model_id: str | None) -> None:
+        if not model_id:
             self.composer.focus_editor()
             return
 
-        prev_thinking = self.controller.thinking_level
-        thinking_reset = False
-
-        if result.model_id:
-            new_model, thinking_reset = self.controller.set_model_and_sync_thinking(
-                result.model_id
-            )
-            self.notify(f"AIモデルを切り替えました: {new_model}")
-            if thinking_reset:
-                self.notify(
-                    f"Thinking 非対応モデル '{new_model}' へ切り替えたため"
-                    "思考深度を 'auto' にリセットしました。",
-                    severity="warning",
-                )
-
-        if result.thinking_level is not None and (
-            result.thinking_level != prev_thinking
-            or (
-                not thinking_reset
-                and result.thinking_level != self.controller.thinking_level
-            )
-        ):
-            self._apply_thinking_level(result.thinking_level)
-
+        new_model, thinking_reset = self.controller.set_model_and_sync_thinking(
+            model_id
+        )
         self.refresh_status_and_welcome()
+        self.notify(f"AIモデルを切り替えました: {new_model}")
+        if thinking_reset:
+            self.notify(
+                f"Thinking 非対応モデル '{new_model}' へ切り替えたため"
+                "思考深度を 'auto' にリセットしました。",
+                severity="warning",
+            )
+        self.composer.focus_editor()
+
+    def action_select_thinking(self) -> None:
+        """思考の深度（Thinking Depth）選択モーダルを開きます。"""
+        self.push_screen(
+            ThinkingSelectModal(
+                self.controller.current_model,
+                current_thinking=self.controller.thinking_level,
+                provider_name=self.controller.config.provider,
+            ),
+            callback=self._on_thinking_selected,
+        )
+
+    def _on_thinking_selected(self, level: str | None) -> None:
+        if level is not None:
+            self._apply_thinking_level(level)
         self.composer.focus_editor()
 
     def action_show_tokens(self) -> None:

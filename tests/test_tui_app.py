@@ -983,12 +983,12 @@ async def test_thinking_command_immediate_update_invalid_value_and_unsupported_m
 
 async def test_thinking_command_without_args_opens_modal_focused_on_thinking(tmp_path):
     """
-    `/thinking`（引数なし）および `/think`（引数なし）で ModelSelectModal が
-    思考深度選択 UI へ初期フォーカスされた状態で開くこと
+    `/thinking`（引数なし）および `/think`（引数なし）で ThinkingSelectModal が
+    現在選択中プリセットへ初期フォーカスされた状態で開くこと
     """
     from textual.widgets import Button
 
-    from gemio.tui import ModelSelectModal
+    from gemio.tui import ThinkingSelectModal
 
     cfg = AppConfig(project_path=tmp_path, thinking_level="medium")
     ctrl = GemioController(
@@ -1002,7 +1002,7 @@ async def test_thinking_command_without_args_opens_modal_focused_on_thinking(tmp
         await pilot.press("ctrl+j")
         await pilot.pause()
 
-        assert isinstance(app.screen, ModelSelectModal)
+        assert isinstance(app.screen, ThinkingSelectModal)
         focused = app.screen.focused
         assert isinstance(focused, Button)
         assert focused.id == "btn-think-medium"
@@ -1010,13 +1010,13 @@ async def test_thinking_command_without_args_opens_modal_focused_on_thinking(tmp
 
         await pilot.press("escape")
         await pilot.pause()
-        assert not isinstance(app.screen, ModelSelectModal)
+        assert not isinstance(app.screen, ThinkingSelectModal)
 
         # /think エイリアスでも同様に開くこと
         app.composer.editor.insert("/think")
         await pilot.press("ctrl+j")
         await pilot.pause()
-        assert isinstance(app.screen, ModelSelectModal)
+        assert isinstance(app.screen, ThinkingSelectModal)
         assert app.screen.focused is not None
         assert app.screen.focused.id == "btn-think-medium"
         await pilot.press("escape")

@@ -25,6 +25,7 @@ from gemio.tui import (
     ProjectToolsTrustModal,
     SandboxStatusModal,
     SecretInputModal,
+    ThinkingSelectModal,
     TokenUsageModal,
     ToolQuotaEditModal,
     ToolQuotaModal,
@@ -280,11 +281,13 @@ async def test_help_model_tokens_modals_and_command_palette(tmp_path):
         await pilot.pause()
         assert not isinstance(app.screen, HelpModal)
 
-        # 2. F2 -> ModelSelectModal -> '2' キーで gemini-4-carbon を選択
+        # 2. F2 -> ModelSelectModal -> 入力欄から gemini-4-carbon を直接指定して切替
         await pilot.press("f2")
         await pilot.pause()
         assert isinstance(app.screen, ModelSelectModal)
-        await pilot.press("2")
+        custom_in = app.screen.query_one("#model-custom-input", Input)
+        custom_in.value = "gemini-4-carbon"
+        await pilot.press("enter")
         await pilot.pause()
         assert ctrl.current_model == "gemini-4-carbon"
 
@@ -392,6 +395,7 @@ async def test_modals_fit_content_height_and_keep_buttons_visible(
         elif modal_group == "status_and_config":
             modals = [
                 ModelSelectModal("gemini-4-neon"),
+                ThinkingSelectModal("gemini-4-neon", current_thinking="medium"),
                 SandboxStatusModal(ctrl.inspect_sandbox()),
                 SandboxStatusModal(dev_small),
                 TokenUsageModal(ctrl.get_token_usage()),
@@ -435,20 +439,29 @@ async def test_modals_fit_content_height_and_keep_buttons_visible(
             assert dlg.region.contains_region(btns.region)
             if size == (100, 48) and not isinstance(
                 modal,
-                (HelpModal, MaterialsModal, ToolsModal, FilePreviewModal),
+                (
+                    HelpModal,
+                    MaterialsModal,
+                    ToolsModal,
+                    FilePreviewModal,
+                    ModelSelectModal,
+                ),
             ):
                 # 内容が少ないダイアログが大画面一杯(92%=44行)に引き伸ばされていないこと
                 assert dlg.region.height <= 26
+            if isinstance(modal, ModelSelectModal) and size == (100, 48):
+                # モデル件数に依存しない固定高さ (max(16, min(int(48*0.85), 32)) = 32)
+                assert dlg.region.height == 32
             modal.dismiss(None)
             await pilot.pause()
 
 
-async def test_model_select_modal_fetches_dynamic_catalog_and_fills_dialog_without_bottom_gap(
+async def test_model_select_modal_fetches_dynamic_catalog_with_fixed_height(
     tmp_path,
 ):
     """
     F2 (ModelSelectModal) がクライアントの動的カタログを取得して更新し、
-    ダイアログ下部に不要な空白を残さず1行ずつ整列表示して選択適用できること
+    モデル件数に依存しない固定高さのダイアログ内で1行ずつ整列表示・選択適用できること
     """
     from textual.widgets import OptionList
 
@@ -495,6 +508,7 @@ async def test_model_select_modal_fetches_dynamic_catalog_and_fills_dialog_witho
         await _wait_for_condition(
             pilot, lambda: ctrl.has_cached_models, desc="cached models loaded"
         )
+        await pilot.pause()
 
         assert isinstance(app.screen, ModelSelectModal)
         dlg = app.screen.query_one("#model-select-dialog")
@@ -504,12 +518,11 @@ async def test_model_select_modal_fetches_dynamic_catalog_and_fills_dialog_witho
         assert opt_list.option_count == 3
         # 1項目1行で折り返しが発生していないこと
         assert opt_list.virtual_size.height == 3
-        # ダイアログ下枠のすぐ上にボタン行が配置され、下部に無駄な余白がないこと
         assert dlg.region.contains_region(btns.region)
-        bottom_gap = (dlg.region.y + dlg.region.height - 1) - (
-            btns.region.y + btns.region.height
-        )
-        assert bottom_gap == 0
+        # 固定高さ: max(16, min(int(40 * 0.85), 32)) == 32
+        assert dlg.region.height == 32
+        # 初期フォーカスは入力欄
+        assert app.screen.focused is app.screen.query_one("#model-custom-input", Input)
 
         first_prompt_plain = str(opt_list.get_option_at_index(0).prompt)
         second_prompt_plain = str(opt_list.get_option_at_index(1).prompt)
@@ -520,8 +533,14 @@ async def test_model_select_modal_fetches_dynamic_catalog_and_fills_dialog_witho
         assert "gemini-4-neon" in second_prompt_plain
         assert "gemini-3.8-flash" in third_prompt_plain
 
-        # '1' キーで動的取得した gemini-4-carbon へ切り替えられること
-        await pilot.press("1")
+        # 入力欄での ↑ キーで 1 件上の gemini-4-carbon を候補選択して Enter 確定
+        await pilot.press("up")
+        await pilot.pause()
+        assert (
+            app.screen.query_one("#model-custom-input", Input).value
+            == "gemini-4-carbon"
+        )
+        await pilot.press("enter")
         await pilot.pause()
         assert ctrl.current_model == "gemini-4-carbon"
 
@@ -530,7 +549,6 @@ async def test_model_select_modal_fetches_dynamic_catalog_and_fills_dialog_witho
         await pilot.pause()
         assert isinstance(app.screen, ModelSelectModal)
         custom_in = app.screen.query_one("#model-custom-input", Input)
-        custom_in.focus()
         custom_in.value = "gemini-flash-latest"
         await pilot.press("enter")
         await pilot.pause()
@@ -930,15 +948,15 @@ def _notify_records(spy) -> list[tuple[str, str]]:
     return records
 
 
-async def test_model_select_modal_gemini_thinking_presets_note_and_apply_only_thinking(
+async def test_thinking_modal_gemini_presets_note_navigation_and_apply(
     tmp_path,
 ):
     """
-    1. Gemini プロバイダでは none / max を除く 6 種の思考深度ボタンのみ表示されること
-    2. 注記テキストが常時表示されていること
+    1. `/thinking`（引数なし）で独立した ThinkingSelectModal が開き、
+       Gemini プロバイダでは none / max を除く 6 種の思考深度ボタンのみ表示されること
+    2. 初期フォーカスが現在選択中プリセット（auto）に当たり、注記テキストが常時表示されること
     3. 思考深度ボタン押下では即座に閉じず、選択状態とハイライトのみ更新されること
-    4. モデルを変更せず思考深度だけ変更して [設定を適用] で確定でき、
-       controller.thinking_level と StatusHeader が更新されること
+    4. 左右矢印キーでフォーカスが移動し、[適用] で確定できること
     """
     from textual.widgets import Button, Static
 
@@ -953,8 +971,14 @@ async def test_model_select_modal_gemini_thinking_presets_note_and_apply_only_th
         app.composer.editor.insert("/thinking")
         await pilot.press("ctrl+j")
         await pilot.pause()
-        assert isinstance(app.screen, ModelSelectModal)
+        assert isinstance(app.screen, ThinkingSelectModal)
         modal = app.screen
+
+        title = modal.query_one("#thinking-modal-title", Static)
+        assert (
+            str(title.render())
+            == "思考の深度設定 (現在: gemini-4-neon / auto)"
+        )
 
         preset_ids = [b.id for b in modal.query("#thinking-preset-row Button")]
         assert preset_ids == [
@@ -968,6 +992,10 @@ async def test_model_select_modal_gemini_thinking_presets_note_and_apply_only_th
         assert len(modal.query("#btn-think-none")) == 0
         assert len(modal.query("#btn-think-max")) == 0
 
+        # 初期フォーカスは現在選択中プリセット (auto)
+        assert modal.focused is modal.query_one("#btn-think-auto", Button)
+        assert modal.query_one("#btn-think-auto", Button).variant == "primary"
+
         note = modal.query_one("#thinking-modal-note", Static)
         assert str(note.render()) == _THINKING_NOTE
         assert note.region.height == 1
@@ -975,7 +1003,7 @@ async def test_model_select_modal_gemini_thinking_presets_note_and_apply_only_th
         # 思考深度ボタン押下では即座に閉じないこと
         await pilot.click("#btn-think-high")
         await pilot.pause()
-        assert isinstance(app.screen, ModelSelectModal)
+        assert isinstance(app.screen, ThinkingSelectModal)
         assert modal._selected_thinking == "high"
         assert modal.query_one("#btn-think-high", Button).variant == "primary"
         assert modal.query_one("#btn-think-auto", Button).variant == "default"
@@ -990,10 +1018,10 @@ async def test_model_select_modal_gemini_thinking_presets_note_and_apply_only_th
         await pilot.pause()
         assert modal.focused is modal.query_one("#btn-think-high", Button)
 
-        # モデルを変更せず深度だけ変更して確定
-        await pilot.click("#btn-apply-custom")
+        # [適用] で確定
+        await pilot.click("#btn-apply")
         await pilot.pause()
-        assert not isinstance(app.screen, ModelSelectModal)
+        assert not isinstance(app.screen, ThinkingSelectModal)
         assert ctrl.current_model == "gemini-4-neon"
         assert ctrl.thinking_level == "high"
         assert ctrl.chat_agent.thinking_level == "high"
@@ -1005,10 +1033,13 @@ async def test_model_select_modal_gemini_thinking_presets_note_and_apply_only_th
         ) == "(high)"
 
 
-async def test_model_select_modal_openai_shows_all_eight_thinking_presets(tmp_path):
+async def test_thinking_modal_openai_shows_all_eight_presets_cancel_and_apply(
+    tmp_path,
+):
     """
     OpenAI 互換プロバイダでは none / max を含む全 8 種の思考深度ボタンが
-    80x24 のダイアログ内に収まって表示され、none を選択して確定できること
+    80x24 のダイアログ内に収まって表示され、
+    Esc / [キャンセル] は None でキャンセル、[適用] は選択値を返すこと
     """
     from textual.widgets import Button
 
@@ -1025,10 +1056,19 @@ async def test_model_select_modal_openai_shows_all_eight_thinking_presets(tmp_pa
     app = GemioApp(ctrl)
 
     async with app.run_test(size=(80, 24)) as pilot:
-        await pilot.press("f2")
+        # 1. Esc キャンセル
+        results: list[str | None] = []
+        app.push_screen(
+            ThinkingSelectModal(
+                "default",
+                current_thinking="none",
+                provider_name="openai",
+            ),
+            callback=results.append,
+        )
         await pilot.pause()
-        assert isinstance(app.screen, ModelSelectModal)
         modal = app.screen
+        assert isinstance(modal, ThinkingSelectModal)
 
         preset_ids = [b.id for b in modal.query("#thinking-preset-row Button")]
         assert preset_ids == [
@@ -1043,27 +1083,62 @@ async def test_model_select_modal_openai_shows_all_eight_thinking_presets(tmp_pa
         ]
 
         row = modal.query_one("#thinking-preset-row")
-        dlg = modal.query_one("#model-select-dialog")
+        dlg = modal.query_one("#thinking-select-dialog")
         for btn in row.query(Button):
             assert row.region.contains_region(btn.region), (
                 f"{btn.id} が思考深度選択行からはみ出しています"
             )
             assert dlg.region.contains_region(btn.region)
+        assert modal.focused is modal.query_one("#btn-think-none", Button)
 
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, ThinkingSelectModal)
+        assert results == [None]
+
+        # 2. [キャンセル] ボタン
+        app.push_screen(
+            ThinkingSelectModal("default", current_thinking="auto", provider_name="openai"),
+            callback=results.append,
+        )
+        await pilot.pause()
+        await pilot.click("#btn-cancel")
+        await pilot.pause()
+        assert results == [None, None]
+
+        # 3. none を選択して [適用]
+        app.push_screen(
+            ThinkingSelectModal("default", current_thinking="auto", provider_name="openai"),
+            callback=results.append,
+        )
+        await pilot.pause()
+        modal = app.screen
+        await pilot.click("#btn-think-max")
+        await pilot.pause()
+        assert modal._selected_thinking == "max"
+        await pilot.click("#btn-apply")
+        await pilot.pause()
+        assert results == [None, None, "max"]
+
+        # 4. /thinking（引数なし）から開いて none を適用すると Controller へ反映されること
+        app.composer.editor.insert("/thinking")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert isinstance(app.screen, ThinkingSelectModal)
         await pilot.click("#btn-think-none")
         await pilot.pause()
-        assert modal._selected_thinking == "none"
-        await pilot.click("#btn-apply-custom")
+        await pilot.click("#btn-apply")
         await pilot.pause()
         assert ctrl.thinking_level == "none"
         assert ctrl.chat_agent.thinking_level == "none"
 
 
-async def test_model_select_modal_applies_model_and_thinking_together(tmp_path):
+async def test_model_select_modal_is_model_only_without_thinking_controls(tmp_path):
     """
-    モデル一覧の選択（数字キー）と思考深度の同時変更が 1 回の確定で反映されること
+    ModelSelectModal がモデル選択専用に分離されており、
+    思考深度関連の UI・引数が存在せず、モデル確定のみを返すこと
     """
-    from textual.widgets import Static
+    from textual.widgets import Button, Static
 
     cfg = AppConfig(project_path=tmp_path)
     ctrl = GemioController(
@@ -1080,23 +1155,26 @@ async def test_model_select_modal_applies_model_and_thinking_together(tmp_path):
         assert isinstance(app.screen, ModelSelectModal)
         modal = app.screen
 
-        await pilot.click("#btn-think-medium")
-        await pilot.pause()
-        assert modal._selected_thinking == "medium"
+        # 思考深度関連のウィジェットが存在しないこと
+        assert len(modal.query("#thinking-preset-row")) == 0
+        assert len(modal.query("#thinking-modal-note")) == 0
+        assert all(
+            not (btn.id or "").startswith("btn-think-")
+            for btn in modal.query(Button)
+        )
 
-        # 数字キー '2' で gemini-4-carbon を選択（深度も同時に確定）
-        await pilot.press("2")
+        # モデル確定後も思考深度は変更されないこと
+        custom_in = modal.query_one("#model-custom-input", Input)
+        custom_in.value = "gemini-4-carbon"
+        await pilot.press("enter")
         await pilot.pause()
 
         assert not isinstance(app.screen, ModelSelectModal)
         assert ctrl.current_model == "gemini-4-carbon"
-        assert ctrl.thinking_level == "medium"
+        assert ctrl.thinking_level == "auto"
         assert str(app.status_header.query_one("#hdr-model", Static).render()) == (
             "gemini-4-carbon"
         )
-        assert str(
-            app.status_header.query_one("#hdr-thinking", Static).render()
-        ) == "(medium)"
 
 
 async def test_model_select_modal_resets_thinking_on_unsupported_model_switch(tmp_path):
@@ -1119,8 +1197,10 @@ async def test_model_select_modal_resets_thinking_on_unsupported_model_switch(tm
             await pilot.press("f2")
             await pilot.pause()
             assert isinstance(app.screen, ModelSelectModal)
-            # 5 番目 = gemini-3.8-flash (Thinking 非対応)
-            await pilot.press("5")
+            # 直接入力で gemini-3.8-flash (Thinking 非対応) へ切替
+            custom_in = app.screen.query_one("#model-custom-input", Input)
+            custom_in.value = "gemini-3.8-flash"
+            await pilot.press("enter")
             await pilot.pause()
 
         assert ctrl.current_model == "gemini-3.8-flash"
@@ -1140,7 +1220,8 @@ async def test_command_palette_registers_and_runs_thinking_entries(tmp_path):
     """
     Ctrl+P コマンドパレットのプロバイダに
     `Thinking: 思考の深度を設定 (/thinking)` とプロバイダ別の `Thinking Level: <level>` が
-    登録され、実行できること
+    登録され、独立モーダルを開けること。
+    また個別モデル項目（`Model Switch: <id>`）が OpenAI / Gemini 双方で生成されないこと
     """
     from textual.widgets import Button
 
@@ -1158,6 +1239,8 @@ async def test_command_palette_registers_and_runs_thinking_entries(tmp_path):
         commands = provider._collect_commands()
         titles = [title for title, _, _ in commands]
 
+        assert "Model: AIモデルを選択して切り替え (/model)" in titles
+        assert not any(title.startswith("Model Switch:") for title in titles)
         assert "Thinking: 思考の深度を設定 (/thinking)" in titles
         for level in ("auto", "minimal", "low", "medium", "high", "xhigh"):
             assert f"Thinking Level: {level}" in titles
@@ -1172,7 +1255,7 @@ async def test_command_palette_registers_and_runs_thinking_entries(tmp_path):
         await pilot.pause()
         assert ctrl.thinking_level == "high"
 
-        # 設定モーダルを思考深度フォーカスで開く項目の実行
+        # 思考深度専用モーダルを現在選択中プリセットへフォーカスして開く項目の実行
         open_cb = next(
             cb
             for title, _, cb in commands
@@ -1180,14 +1263,14 @@ async def test_command_palette_registers_and_runs_thinking_entries(tmp_path):
         )
         open_cb()
         await pilot.pause()
-        assert isinstance(app.screen, ModelSelectModal)
+        assert isinstance(app.screen, ThinkingSelectModal)
         focused = app.screen.focused
         assert isinstance(focused, Button)
         assert focused.id == "btn-think-high"
         await pilot.press("escape")
         await pilot.pause()
 
-    # OpenAI プロバイダでは none / max も登録されること
+    # OpenAI プロバイダでは none / max も登録され、Model Switch 項目は出ないこと
     openai_ctrl = GemioController(
         AppConfig(
             project_path=tmp_path,
@@ -1201,18 +1284,19 @@ async def test_command_palette_registers_and_runs_thinking_entries(tmp_path):
     async with openai_app.run_test(size=(80, 24)) as pilot:
         provider = GemioCommandProvider(openai_app.screen)
         titles = [title for title, _, _ in provider._collect_commands()]
+        assert not any(title.startswith("Model Switch:") for title in titles)
         for level in ("auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"):
             assert f"Thinking Level: {level}" in titles
 
 
-async def test_hdr_badge_clicks_open_model_modal_with_matching_initial_focus(tmp_path):
+async def test_hdr_badge_clicks_open_model_and_thinking_modals(tmp_path):
     """
     ヘッダーバッジのクリック連携:
-    1. `#hdr-thinking` クリック時に ModelSelectModal が思考深度フォーカス
-       （initial_focus="thinking"、現在選択中プリセットボタンにフォーカス）で開くこと
-    2. `#hdr-model` クリック時は従来通りモデル一覧フォーカスで開くこと
+    1. `#hdr-thinking` クリック時に ThinkingSelectModal が
+       現在選択中プリセットボタン（medium）へフォーカスして開くこと
+    2. `#hdr-model` クリック時に ModelSelectModal が入力欄フォーカスで開くこと
     """
-    from textual.widgets import Button, OptionList
+    from textual.widgets import Button, Input
 
     cfg = AppConfig(project_path=tmp_path, thinking_level="medium")
     ctrl = GemioController(
@@ -1227,19 +1311,479 @@ async def test_hdr_badge_clicks_open_model_modal_with_matching_initial_focus(tmp
         # 1. #hdr-thinking クリック -> 思考深度プリセット（現在値 medium）へフォーカス
         await pilot.click("#hdr-thinking")
         await pilot.pause()
-        assert isinstance(app.screen, ModelSelectModal)
+        assert isinstance(app.screen, ThinkingSelectModal)
         focused = app.screen.focused
         assert isinstance(focused, Button)
         assert focused.id == "btn-think-medium"
         await pilot.press("escape")
         await pilot.pause()
-        assert not isinstance(app.screen, ModelSelectModal)
+        assert not isinstance(app.screen, ThinkingSelectModal)
 
-        # 2. #hdr-model クリック -> モデル一覧フォーカスで開く
+        # 2. #hdr-model クリック -> 入力欄へ初期フォーカスで開く
         await pilot.click("#hdr-model")
         await pilot.pause()
         assert isinstance(app.screen, ModelSelectModal)
-        assert isinstance(app.screen.focused, OptionList)
+        assert isinstance(app.screen.focused, Input)
+        assert app.screen.focused.id == "model-custom-input"
         await pilot.press("escape")
         await pilot.pause()
         assert not isinstance(app.screen, ModelSelectModal)
+
+
+# =========================================================================
+# ModelSelectModal 刷新仕様 - ファジー検索・固定高さ・表示上限・操作体系
+# =========================================================================
+
+
+async def test_model_select_modal_fuzzy_search_order_highlight_and_fixed_height(
+    tmp_path,
+):
+    """
+    1. 未検索時は Gemini の sort_model_catalog（新バージョン優先・同版元順）で並び、
+       現在使用中モデルがハイライトされること
+    2. 入力によるリアルタイムファジー絞り込みで一致候補のみに絞られ、
+       一致箇所にハイライト span が付与されること
+    3. 絞り込み前後でダイアログの固定高さが変動しないこと
+    4. 入力欄フォーカス時の ↑↓ で候補が移動し、モデル名が入力欄へ反映され、
+       元の絞り込み一覧が維持されること
+    5. ユーザーが再び文字入力すると新しいクエリで再絞り込みされること
+    """
+    from textual.content import Content
+    from textual.widgets import OptionList
+
+    gemini_models = [
+        ModelInfo(
+            model_id="gemini-4-neon",
+            description="Balanced general",
+            supports_thinking=True,
+            is_dynamic=True,
+        ),
+        ModelInfo(
+            model_id="gemini-4-carbon",
+            description="Most capable",
+            supports_thinking=True,
+            is_dynamic=True,
+        ),
+        ModelInfo(
+            model_id="gemini-3.8-flash",
+            description="Fast standard",
+            is_dynamic=True,
+        ),
+        ModelInfo(
+            model_id="gemini-3.5-flash-lite",
+            description="Lightweight fast",
+            is_dynamic=True,
+        ),
+    ]
+
+    cfg = AppConfig(project_path=tmp_path)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
+    results: list[str | None] = []
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        modal = ModelSelectModal("gemini-4-neon", models=gemini_models)
+        app.push_screen(modal, callback=results.append)
+        await pilot.pause()
+
+        opt_list = modal.query_one("#model-option-list", OptionList)
+        inp = modal.query_one("#model-custom-input", Input)
+        dlg = modal.query_one("#model-select-dialog")
+        assert modal.focused is inp
+
+        assert [m.model_id for m in modal._visible_models] == [
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
+        ]
+        assert opt_list.highlighted == 0
+        height_before = dlg.region.height
+
+        # ファジー絞り込み
+        inp.value = "flash"
+        await pilot.pause()
+        visible_ids = [m.model_id for m in modal._visible_models]
+        assert set(visible_ids) == {
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
+        }
+        prompt = opt_list.get_option_at_index(0).prompt
+        assert isinstance(prompt, Content)
+        assert any(
+            getattr(span.style, "reverse", False) for span in prompt.spans
+        )
+        # 固定高さが絞り込みで変動しないこと
+        assert dlg.region.height == height_before
+        assert opt_list.highlighted == 0
+
+        # ↑↓ で候補選択（入力欄へ反映・再絞り込み抑止）
+        await pilot.press("down")
+        await pilot.pause()
+        assert modal.focused is inp
+        assert inp.value == visible_ids[1]
+        assert opt_list.highlighted == 1
+        assert [m.model_id for m in modal._visible_models] == visible_ids
+
+        await pilot.press("up")
+        await pilot.pause()
+        assert inp.value == visible_ids[0]
+        assert opt_list.highlighted == 0
+        assert [m.model_id for m in modal._visible_models] == visible_ids
+
+        # ユーザーが再入力すると再絞り込みされること
+        inp.value = ""
+        await pilot.pause()
+        await pilot.press("l", "i", "t", "e")
+        await pilot.pause()
+        assert inp.value == "lite"
+        assert "gemini-3.5-flash-lite" in [
+            m.model_id for m in modal._visible_models
+        ]
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert results == [None]
+
+
+async def test_model_select_modal_openai_order_fuzzy_and_current_model_absence(
+    tmp_path,
+):
+    """
+    1. OpenAI 互換では未検索時に model_id 昇順で並び、現在使用中モデルがハイライトされること
+    2. 説明文も含めたファジー検索がプロバイダ共通で動作すること
+    3. 現在使用中モデルが一覧に含まれない場合は補完せず、先頭項目をハイライトすること
+    """
+    from textual.widgets import OptionList
+
+    openai_models = [
+        ModelInfo(
+            model_id="qwen2.5-coder:14b",
+            description="Coding specialist",
+            is_dynamic=True,
+        ),
+        ModelInfo(
+            model_id="gpt-4o",
+            description="OpenAI flagship",
+            is_dynamic=True,
+        ),
+        ModelInfo(
+            model_id="claude-3.7-sonnet",
+            description="Anthropic reasoning",
+            is_dynamic=True,
+        ),
+    ]
+
+    cfg = AppConfig(
+        project_path=tmp_path,
+        provider="openai",
+        base_url="http://localhost:11434/v1",
+        initial_model="gpt-4o",
+    )
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(
+            provider="openai",
+            initial_cached_models=openai_models,
+        ),
+    )
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        modal = ModelSelectModal(
+            "gpt-4o",
+            models=openai_models,
+            provider_name="openai",
+        )
+        app.push_screen(modal)
+        await pilot.pause()
+
+        opt_list = modal.query_one("#model-option-list", OptionList)
+        inp = modal.query_one("#model-custom-input", Input)
+        assert [m.model_id for m in modal._visible_models] == [
+            "claude-3.7-sonnet",
+            "gpt-4o",
+            "qwen2.5-coder:14b",
+        ]
+        assert opt_list.highlighted == 1  # 現在使用中 gpt-4o
+
+        inp.value = "coding"
+        await pilot.pause()
+        assert [m.model_id for m in modal._visible_models] == [
+            "qwen2.5-coder:14b"
+        ]
+        await pilot.press("escape")
+        await pilot.pause()
+
+        # 現在使用中モデルが一覧に含まれない場合は補完しない
+        modal2 = ModelSelectModal(
+            "not-in-list",
+            models=openai_models[:2],
+            provider_name="openai",
+        )
+        app.push_screen(modal2)
+        await pilot.pause()
+        opt_list2 = modal2.query_one("#model-option-list", OptionList)
+        visible_ids = [m.model_id for m in modal2._visible_models]
+        assert "not-in-list" not in visible_ids
+        assert opt_list2.option_count == 2
+        assert opt_list2.highlighted == 0
+        await pilot.press("escape")
+        await pilot.pause()
+
+
+async def test_model_select_modal_keyboard_submit_tab_apply_and_no_legacy_shortcuts(
+    tmp_path,
+):
+    """
+    1. R キー・数字キー 1-9 がショートカットとして発火せず入力欄へ通常入力されること
+    2. 空の入力欄での Enter / [適用] は無視され、入力文字列（strip 済み）があれば確定されること
+    3. Tab で OptionList へ移動し、Enter で選択項目の model_id を確定できること
+    4. [一覧更新] ボタンでバックグラウンド再取得が実行されること
+    """
+    from textual.widgets import OptionList
+
+    models = [
+        ModelInfo("model-a", description="A model", is_dynamic=True),
+        ModelInfo("model-b", description="B model", is_dynamic=True),
+        ModelInfo("model-c", description="C model", is_dynamic=True),
+    ]
+    cfg = AppConfig(project_path=tmp_path)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
+    fetch_calls: list[bool] = []
+    results: list[str | None] = []
+
+    def fake_fetch(force_refresh: bool) -> list[ModelInfo]:
+        fetch_calls.append(force_refresh)
+        return [ModelInfo("dynamic-x", description="Dynamic", is_dynamic=True)]
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+
+        # 1. 空 Enter 無視・レガシーショートカット廃止
+        modal = ModelSelectModal(
+            "model-a",
+            models=models,
+            fetch_callback=fake_fetch,
+            auto_fetch=False,
+        )
+        app.push_screen(modal, callback=results.append)
+        await pilot.pause()
+        inp = modal.query_one("#model-custom-input", Input)
+        assert modal.focused is inp
+
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, ModelSelectModal)
+        assert results == []
+
+        await pilot.press("r", "1", "9")
+        await pilot.pause()
+        assert inp.value == "r19"
+        assert fetch_calls == []
+        assert results == []
+        assert isinstance(app.screen, ModelSelectModal)
+
+        # 2. Tab で OptionList へ移動し、↓ + Enter で model-b を確定
+        inp.value = ""
+        await pilot.pause()
+        await pilot.press("tab")
+        await pilot.pause()
+        opt_list = modal.query_one("#model-option-list", OptionList)
+        assert modal.focused is opt_list
+        await pilot.press("down")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert results == ["model-b"]
+
+        # 3. 入力欄 Enter で前後空白を除いた文字列をそのまま適用
+        modal2 = ModelSelectModal(
+            "model-a",
+            models=models,
+            fetch_callback=fake_fetch,
+            auto_fetch=False,
+        )
+        app.push_screen(modal2, callback=results.append)
+        await pilot.pause()
+        inp2 = modal2.query_one("#model-custom-input", Input)
+        inp2.value = "  custom/model  "
+        await pilot.press("enter")
+        await pilot.pause()
+        assert results == ["model-b", "custom/model"]
+
+        # 4. [適用] ボタン: 空なら無視、入力あれば確定
+        modal3 = ModelSelectModal(
+            "model-a",
+            models=models,
+            fetch_callback=fake_fetch,
+            auto_fetch=False,
+        )
+        app.push_screen(modal3, callback=results.append)
+        await pilot.pause()
+        await pilot.click("#btn-apply-custom")
+        await pilot.pause()
+        assert isinstance(app.screen, ModelSelectModal)
+        assert results == ["model-b", "custom/model"]
+        inp3 = modal3.query_one("#model-custom-input", Input)
+        inp3.value = "applied-model"
+        await pilot.pause()
+        # ボタンの押下エフェクト明けを待ってから再クリック
+        await pilot.pause(0.3)
+        await pilot.click("#btn-apply-custom")
+        await pilot.pause()
+        assert results == ["model-b", "custom/model", "applied-model"]
+
+        # 5. [一覧更新] ボタンで force_refresh=True のバックグラウンド取得
+        modal4 = ModelSelectModal(
+            "model-a",
+            models=models,
+            fetch_callback=fake_fetch,
+            auto_fetch=False,
+        )
+        app.push_screen(modal4)
+        await pilot.pause()
+        await pilot.click("#btn-refresh")
+        await _wait_for_condition(
+            pilot,
+            lambda: fetch_calls == [True]
+            and [m.model_id for m in modal4._visible_models] == ["dynamic-x"],
+            desc="refresh button fetched models",
+        )
+        assert "利用可能: 1件" in str(
+            modal4.query_one("#model-modal-title").render()
+        )
+        await pilot.press("escape")
+        await pilot.pause()
+
+
+async def test_model_select_modal_display_limit_status_and_fetch_failure(tmp_path):
+    """
+    1. 100 件超のモデルは先頭 100 件のみ描画し、#model-list-status に上限案内を表示すること
+    2. 絞り込みで上限以下になると上限案内が消えること
+    3. 取得結果がすべて is_dynamic=False の場合は取得失敗・直接入力可の案内を表示すること
+    """
+    from textual.widgets import OptionList, Static
+
+    many_models = [
+        ModelInfo(model_id=f"model-{i:03d}", is_dynamic=True) for i in range(150)
+    ]
+    cfg = AppConfig(project_path=tmp_path)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+
+        modal = ModelSelectModal(
+            "model-000",
+            models=many_models,
+            provider_name="openai",
+        )
+        app.push_screen(modal)
+        await pilot.pause()
+        opt_list = modal.query_one("#model-option-list", OptionList)
+        status = modal.query_one("#model-list-status", Static)
+        title = modal.query_one("#model-modal-title", Static)
+
+        assert opt_list.option_count == 100
+        status_text = str(status.render())
+        assert "上位 100 件を表示中" in status_text
+        assert "全 150 件" in status_text
+        assert "利用可能: 150件" in str(title.render())
+
+        # 絞り込んで 100 件以下になると上限案内が消える
+        inp = modal.query_one("#model-custom-input", Input)
+        inp.value = "model-001"
+        await pilot.pause()
+        assert str(status.render()) == ""
+        await pilot.press("escape")
+        await pilot.pause()
+
+        # 取得失敗（全件 is_dynamic=False フォールバック）
+        modal2 = ModelSelectModal(
+            "model-000",
+            models=many_models[:3],
+            provider_name="openai",
+            fetch_callback=lambda force: [
+                ModelInfo(
+                    model_id="fallback-only",
+                    description="OpenAI 互換モデル",
+                    is_dynamic=False,
+                )
+            ],
+            auto_fetch=True,
+        )
+        app.push_screen(modal2)
+        await _wait_for_condition(
+            pilot,
+            lambda: modal2._fetch_failed,
+            desc="fetch failure applied",
+        )
+        status2 = modal2.query_one("#model-list-status", Static)
+        title2 = modal2.query_one("#model-modal-title", Static)
+        assert "取得に失敗しました" in str(status2.render())
+        assert "一覧取得失敗・直接入力可" in str(title2.render())
+        await pilot.press("escape")
+        await pilot.pause()
+
+
+async def test_openai_provider_model_modal_auto_fetch_via_slash_command(tmp_path):
+    """
+    OpenAI 互換プロバイダでも `/model` から ModelSelectModal が開き、
+    未キャッシュ時に fetch_callback がバックグラウンド実行（auto_fetch）されて
+    動的モデル一覧へ更新されること
+    """
+    from textual.widgets import OptionList
+
+    catalog = [
+        ModelInfo("gpt-4o", description="OpenAI flagship", is_dynamic=True),
+        ModelInfo(
+            "qwen2.5-coder:14b",
+            description="Coding specialist",
+            is_dynamic=True,
+        ),
+    ]
+    cfg = AppConfig(
+        project_path=tmp_path,
+        provider="openai",
+        base_url="http://localhost:11434/v1",
+        initial_model="gpt-4o",
+    )
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(
+            provider="openai",
+            available_models=catalog,
+        ),
+    )
+    assert ctrl.has_cached_models is False
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        app.composer.editor.insert("/model")
+        await pilot.press("ctrl+j")
+        await _wait_for_condition(
+            pilot,
+            lambda: ctrl.has_cached_models,
+            desc="openai auto fetch cached",
+        )
+        assert isinstance(app.screen, ModelSelectModal)
+        modal = app.screen
+        await _wait_for_condition(
+            pilot,
+            lambda: len(modal._visible_models) == 2,
+            desc="openai catalog rendered",
+        )
+        assert modal._fetch_failed is False
+        opt_list = modal.query_one("#model-option-list", OptionList)
+        assert opt_list.option_count == 2
+        assert [m.model_id for m in modal._visible_models] == [
+            "gpt-4o",
+            "qwen2.5-coder:14b",
+        ]
+        await pilot.press("escape")
+        await pilot.pause()

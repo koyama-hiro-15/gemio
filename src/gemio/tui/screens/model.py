@@ -2,51 +2,44 @@
 AI モデル選択モーダル（ModelSelectModal）モジュール。
 
 キャッシュ済みまたは標準フォールバック一覧を待ち時間ゼロで即時表示しつつ、
-バックグラウンドで API から最新のテキスト生成モデル一覧・Thinking対応可否・コンテキスト上限を取得して更新できます。
-同一モーダル内に思考の深度（Thinking Depth）プリセット選択 UI を統合し、
-モデルと深度の同時変更・深度のみの変更の双方に対応します。
+バックグラウンドで API から最新のモデル一覧を取得して更新します。
+入力欄を検索・絞り込みとモデル名直接入力の双方に使用し、
+`textual.fuzzy.Matcher` によるリアルタイムファジー検索・表示件数上限・固定高さ・
+入力欄主導のキーボード操作を提供します。
 """
 
-from dataclasses import dataclass
-from typing import Callable, Literal
+from typing import Callable
 
-from rich.text import Text
 from textual import events, work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
+from textual.content import Content, Span
+from textual.fuzzy import Matcher
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from gemio.core.models import (
-    DEFAULT_THINKING_LEVEL,
     ModelInfo,
     get_fallback_model_catalog,
-    get_supported_thinking_levels,
-    normalize_thinking_level,
+    sort_model_catalog,
 )
 
-# ダイアログ内の固定UI要素の合計行数
-# 上下枠線2 + タイトル2 + OptionList下余白1 + Input3
-# + 思考深度ラベル2 + プリセット行1 + 注記1 + ヒント2 + ボタン2 = 16
-_DIALOG_FIXED_CHROME_ROWS = 16
+MAX_DISPLAYED_MODELS = 100
+
 _DIALOG_MAX_WIDTH = 112
 _MIN_OPTION_CELL_WIDTH = 36
+_DIALOG_MIN_HEIGHT = 16
+_DIALOG_MAX_HEIGHT = 32
 
-_THINKING_NOTE_TEXT = "※ 非対応の値を指定するとAPIエラーとなり処理が中断されます"
-_THINKING_BUTTON_PREFIX = "btn-think-"
-
-
-@dataclass(frozen=True)
-class ModelSelectResult:
-    """ModelSelectModal の確定結果（選択モデルIDと思考の深度）。"""
-
-    model_id: str | None = None
-    thinking_level: str | None = None
+_STATUS_NO_MATCH = "一致するモデルがありません（Enter で入力名をそのまま適用できます）"
+_STATUS_FETCH_FAILED = (
+    "モデル一覧の取得に失敗しました（入力欄からモデル名を直接指定できます）"
+)
 
 
-class ModelSelectModal(ModalScreen[ModelSelectResult | None]):
-    """利用可能モデル一覧（動的カタログ対応）からの選択またはエイリアス直接指定を行うモーダル画面。"""
+class ModelSelectModal(ModalScreen[str | None]):
+    """利用可能モデル一覧（動的カタログ対応）からの選択またはモデル名直接指定を行うモーダル画面。"""
 
     def __init__(
         self,
@@ -56,40 +49,37 @@ class ModelSelectModal(ModalScreen[ModelSelectResult | None]):
         provider_name: str = "gemini",
         fetch_callback: Callable[[bool], list[ModelInfo]] | None = None,
         auto_fetch: bool = False,
-        current_thinking: str = DEFAULT_THINKING_LEVEL,
-        initial_focus: Literal["model", "thinking"] = "model",
     ) -> None:
         super().__init__()
         self.current_model: str = current_model
         self.provider_name: str = provider_name
-        self._models: list[ModelInfo] = (
+        initial_models = (
             list(models) if models is not None else get_fallback_model_catalog()
         )
+        self._all_models: list[ModelInfo] = self._order_models(initial_models)
         self._fetch_callback = fetch_callback
         self._auto_fetch: bool = auto_fetch
         self._last_avail_cells: int = 0
-        self.current_thinking: str = current_thinking
-        self._thinking_levels: tuple[str, ...] = get_supported_thinking_levels(
-            provider_name
-        )
-        self._selected_thinking: str = self._normalize_initial_thinking(
-            current_thinking
-        )
-        self.initial_focus: Literal["model", "thinking"] = initial_focus
+
+        self._filter_query: str = ""
+        self._visible_models: list[ModelInfo] = []
+        self._visible_matcher: Matcher | None = None
+        self._filtered_total: int = len(self._all_models)
+        self._fetch_failed: bool = False
+
+        # 入力欄へのプログラム反映（候補選択）時に再絞り込みを抑止するための状態
+        self._syncing_input_from_list: bool = False
+        self._programmatic_input_value: str | None = None
 
     # =====================================================================
-    # 1. 初期化・レイアウト計算ヘルパー
+    # 1. 並び順・レイアウト計算ヘルパー
     # =====================================================================
 
-    def _normalize_initial_thinking(self, raw_thinking: str) -> str:
-        """初期思考深度をプロバイダ制約に沿って正規化します（不正値は auto へ退避）。"""
-        try:
-            return normalize_thinking_level(
-                raw_thinking,
-                provider=self.provider_name,
-            )
-        except ValueError:
-            return DEFAULT_THINKING_LEVEL
+    def _order_models(self, models: list[ModelInfo]) -> list[ModelInfo]:
+        """未検索時の基本並び順をプロバイダに応じて整列します。"""
+        if self.provider_name == "gemini":
+            return sort_model_catalog(list(models))
+        return sorted(models, key=lambda m: (m.model_id.lower(), m.model_id))
 
     def _compute_available_option_cells(self, screen_width: int) -> int:
         dlg_width = min(max(int(screen_width * 0.96), 48), _DIALOG_MAX_WIDTH)
@@ -97,48 +87,67 @@ class ModelSelectModal(ModalScreen[ModelSelectResult | None]):
         return max(_MIN_OPTION_CELL_WIDTH, dlg_width - 12)
 
     def _compute_dialog_height(self, screen_height: int) -> int:
-        desired_rows = _DIALOG_FIXED_CHROME_ROWS + max(len(self._models), 3)
-        max_rows = max(int(screen_height * 0.94), 16)
-        return min(desired_rows, max_rows)
+        """モデル件数に依存しない固定ダイアログ高さ（画面高さのみで決定）を返します。"""
+        return max(
+            _DIALOG_MIN_HEIGHT,
+            min(int(screen_height * 0.85), _DIALOG_MAX_HEIGHT),
+        )
+
+    def _input_placeholder(self) -> str:
+        if self.provider_name == "gemini":
+            return "モデル名を検索、または直接入力して Enter (neon, lite 等)..."
+        return "モデル名を検索、または直接入力して Enter (例: gpt-4o)..."
+
+    def _title_text(self) -> str:
+        text = (
+            f"AIモデル選択 "
+            f"(現在: {self.current_model} / 利用可能: {len(self._all_models)}件)"
+        )
+        if self._fetch_failed:
+            text += " / 一覧取得失敗・直接入力可"
+        return text
 
     def _build_option(
         self,
         idx: int,
         info: ModelInfo,
         max_cells: int | None = None,
+        matcher: Matcher | None = None,
     ) -> Option:
-        line = Text(no_wrap=True)
+        line = Content()
         marker = "* " if info.model_id == self.current_model else "  "
-        line.append(marker, style="bold green")
-        if idx <= 9:
-            line.append(f"[{idx}] ", style="bold cyan")
-        else:
-            line.append("    ")
-        line.append(info.model_id, style="bold")
+        line = line.append_text(marker, style="bold green")
+
+        id_start = len(line)
+        line = line.append_text(info.model_id, style="bold")
+        if matcher is not None:
+            highlighted = matcher.highlight(info.model_id)
+            shifted_spans = [
+                Span(
+                    id_start + span.start,
+                    id_start + span.end,
+                    span.style,
+                )
+                for span in highlighted.spans
+            ]
+            line = line.add_spans(shifted_spans)
 
         if info.supports_thinking:
-            line.append(" [Think]", style="bold magenta")
+            line = line.append_text(" [Think]", style="bold magenta")
         ctx_str = info.format_context_limit()
         if ctx_str:
-            line.append(f" [{ctx_str}]", style="cyan")
+            line = line.append_text(f" [{ctx_str}]", style="cyan")
 
         desc = info.description or info.display_name
         if desc:
             first_line = desc.splitlines()[0].strip()
             if first_line:
-                line.append(f" - {first_line}", style="dim")
+                line = line.append_text(f" - {first_line}", style="dim")
 
         if max_cells is not None and max_cells > 0:
-            line.truncate(max_cells, overflow="ellipsis")
+            line = line.truncate(max_cells, ellipsis=True)
 
-        return Option(line, id=f"model-idx-{idx - 1}")
-
-    def _title_text(self, *, with_catalog_count: bool = False) -> str:
-        """モーダルタイトル文字列（現在モデル・思考深度・任意で取得件数）を生成します。"""
-        parts = [f"現在: {self.current_model} / {self._selected_thinking}"]
-        if with_catalog_count:
-            parts.append(f"利用可能: {len(self._models)}件")
-        return f"AIモデル & 思考深度設定 ({' / '.join(parts)})"
+        return Option(line, id=f"model-idx-{idx}")
 
     # =====================================================================
     # 2. 画面構築
@@ -152,58 +161,22 @@ class ModelSelectModal(ModalScreen[ModelSelectResult | None]):
                 id="model-modal-title",
                 classes="modal-title",
             )
-
-            options = [
-                self._build_option(idx, info)
-                for idx, info in enumerate(self._models, 1)
-            ]
+            yield Input(
+                placeholder=self._input_placeholder(),
+                id="model-custom-input",
+            )
             yield OptionList(
-                *options,
                 id="model-option-list",
                 classes="model-select-option-list",
             )
-            input_placeholder = (
-                "またはモデル名・エイリアス (neon, carbon, argon, hydrogen, lite 等) を直接入力して Enter..."
-                if self.provider_name == "gemini"
-                else "使用するモデル名 (例: gpt-4o, qwen2.5-coder:14b) を直接入力して Enter..."
-            )
-            yield Input(
-                placeholder=input_placeholder,
-                id="model-custom-input",
-            )
-
             yield Static(
-                "思考の深度 (Thinking):",
+                "",
                 markup=False,
-                id="thinking-section-label",
-                classes="thinking-section-label",
-            )
-            with Horizontal(id="thinking-preset-row"):
-                for level in self._thinking_levels:
-                    yield Button(
-                        level,
-                        id=f"{_THINKING_BUTTON_PREFIX}{level}",
-                        variant=(
-                            "primary"
-                            if level == self._selected_thinking
-                            else "default"
-                        ),
-                        compact=True,
-                    )
-            yield Static(
-                _THINKING_NOTE_TEXT,
-                markup=False,
-                id="thinking-modal-note",
-                classes="thinking-modal-note",
-            )
-
-            hint = (
-                "数字(1-9)/Enter:選択 / R:一覧更新 / Tab:直接入力 / Esc:キャンセル"
-                if self._fetch_callback is not None
-                else "数字(1-9)/Enter:選択 / Tab:直接入力欄へ移動 / Esc:キャンセル"
+                id="model-list-status",
+                classes="modal-hint",
             )
             yield Static(
-                hint,
+                "入力:絞り込み / ↑↓:候補選択 / Enter:適用 / Tab:一覧へ移動 / Esc:キャンセル",
                 markup=False,
                 id="model-modal-hint",
                 classes="modal-hint",
@@ -211,13 +184,13 @@ class ModelSelectModal(ModalScreen[ModelSelectResult | None]):
             with Horizontal(classes="modal-buttons"):
                 if self._fetch_callback is not None:
                     yield Button(
-                        "一覧更新 (R)",
+                        "一覧更新",
                         id="btn-refresh",
                         variant="default",
                         compact=True,
                     )
                 yield Button(
-                    "設定を適用",
+                    "適用",
                     id="btn-apply-custom",
                     variant="primary",
                     compact=True,
@@ -230,8 +203,17 @@ class ModelSelectModal(ModalScreen[ModelSelectResult | None]):
                 )
 
     # =====================================================================
-    # 3. マウント・リサイズ・動的カタログ反映
+    # 3. マウント・リサイズ・絞り込み描画
     # =====================================================================
+
+    def on_mount(self) -> None:
+        self._sync_layout_and_options(rebuild_options=True)
+        self.query_one("#model-custom-input", Input).focus()
+        if self._auto_fetch and self._fetch_callback is not None:
+            self._refresh_models_in_thread(force_refresh=False)
+
+    def on_resize(self, event: events.Resize) -> None:
+        self._sync_layout_and_options(rebuild_options=False)
 
     def _sync_layout_and_options(self, *, rebuild_options: bool = False) -> None:
         if not self.is_mounted or self.app is None:
@@ -243,144 +225,182 @@ class ModelSelectModal(ModalScreen[ModelSelectResult | None]):
         avail_cells = self._compute_available_option_cells(screen_w)
         if rebuild_options or avail_cells != self._last_avail_cells:
             self._last_avail_cells = avail_cells
-            opt_list = self.query_one("#model-option-list", OptionList)
-            prev_highlight = opt_list.highlighted
-            opt_list.clear_options()
-            opt_list.add_options(
-                [
-                    self._build_option(idx, info, max_cells=avail_cells)
-                    for idx, info in enumerate(self._models, 1)
-                ]
-            )
-            if (
-                prev_highlight is not None
-                and 0 <= prev_highlight < len(self._models)
-                and not rebuild_options
-            ):
-                opt_list.highlighted = prev_highlight
-            else:
-                self._highlight_current_model()
+            self._rebuild_options(avail_cells)
 
-    def on_mount(self) -> None:
-        self._sync_layout_and_options(rebuild_options=True)
-        self._focus_initial_widget()
-        if self._auto_fetch and self._fetch_callback is not None:
-            self._refresh_models_in_thread(force_refresh=False)
+    def _compute_filtered_models(
+        self,
+    ) -> tuple[list[ModelInfo], int, Matcher | None]:
+        """現在の検索クエリに基づく表示対象（上限適用後）・全一致件数・Matcher を返します。"""
+        query = self._filter_query
+        if not query:
+            ordered = list(self._all_models)
+            matcher = None
+        else:
+            matcher = Matcher(query)
+            scored: list[tuple[int, int, ModelInfo]] = []
+            for idx, info in enumerate(self._all_models):
+                haystack = (
+                    f"{info.model_id} {info.description} {info.display_name}"
+                )
+                score = matcher.match(haystack)
+                if score > 0:
+                    scored.append((-score, idx, info))
+            scored.sort(key=lambda item: (item[0], item[1]))
+            ordered = [info for _, _, info in scored]
 
-    def _focus_initial_widget(self) -> None:
-        """`initial_focus` に応じてモデル一覧または思考深度ボタンへ初期フォーカスを当てます。"""
-        if self.initial_focus == "thinking":
-            btn = self._thinking_button(self._selected_thinking)
-            if btn is not None:
-                btn.focus()
-                return
-        self.query_one("#model-option-list", OptionList).focus()
+        total = len(ordered)
+        visible = ordered[:MAX_DISPLAYED_MODELS]
+        return visible, total, matcher
 
-    def on_resize(self, event: events.Resize) -> None:
-        self._sync_layout_and_options(rebuild_options=False)
+    def _rebuild_options(self, avail_cells: int) -> None:
+        visible, total, matcher = self._compute_filtered_models()
+        self._visible_models = visible
+        self._filtered_total = total
+        self._visible_matcher = matcher
 
-    def _highlight_current_model(self) -> None:
         opt_list = self.query_one("#model-option-list", OptionList)
-        for idx, info in enumerate(self._models):
-            if info.model_id == self.current_model:
-                opt_list.highlighted = idx
-                return
-        if self._models:
-            opt_list.highlighted = 0
+        opt_list.clear_options()
+        opt_list.add_options(
+            [
+                self._build_option(idx, info, avail_cells, matcher)
+                for idx, info in enumerate(visible)
+            ]
+        )
+        self._highlight_after_rebuild()
+        self._update_title()
+        self._update_status()
+
+    def _highlight_after_rebuild(self) -> None:
+        if not self._visible_models:
+            return
+        opt_list = self.query_one("#model-option-list", OptionList)
+        target = 0
+        scroll = False
+        if not self._filter_query:
+            for idx, info in enumerate(self._visible_models):
+                if info.model_id == self.current_model:
+                    target = idx
+                    scroll = True
+                    break
+        opt_list.highlighted = target
+        if scroll:
+            self.call_after_refresh(self._scroll_to_highlight_safe)
+
+    def _scroll_to_highlight_safe(self) -> None:
+        try:
+            self.query_one("#model-option-list", OptionList).scroll_to_highlight()
+        except Exception:
+            pass
+
+    def _update_title(self) -> None:
+        try:
+            title_w = self.query_one("#model-modal-title", Static)
+        except Exception:
+            return
+        title_w.update(self._title_text())
+
+    def _update_status(self) -> None:
+        try:
+            status_w = self.query_one("#model-list-status", Static)
+        except Exception:
+            return
+        if self._filter_query and self._filtered_total == 0:
+            text = _STATUS_NO_MATCH
+        elif self._fetch_failed:
+            text = _STATUS_FETCH_FAILED
+        elif self._filtered_total > MAX_DISPLAYED_MODELS:
+            text = (
+                f"上位 {MAX_DISPLAYED_MODELS} 件を表示中"
+                f"（全 {self._filtered_total} 件・入力で絞り込み可能）"
+            )
+        else:
+            text = ""
+        status_w.update(text)
+
+    # =====================================================================
+    # 4. バックグラウンド取得
+    # =====================================================================
 
     @work(thread=True, exclusive=True, group="model_catalog_fetch")
     def _refresh_models_in_thread(self, force_refresh: bool = True) -> None:
         if self._fetch_callback is None:
             return
+        fetched: list[ModelInfo] | None
         try:
             fetched = self._fetch_callback(force_refresh)
         except Exception:
-            return
+            fetched = None
         if self.app is not None and self.is_mounted:
             try:
                 self.app.call_from_thread(self._apply_fetched_models, fetched)
             except Exception:
                 pass
 
-    def _apply_fetched_models(self, models: list[ModelInfo]) -> None:
-        if not self.is_mounted or not models:
+    def _apply_fetched_models(self, fetched: list[ModelInfo] | None) -> None:
+        if not self.is_mounted:
             return
-        self._models = list(models)
-        self._sync_layout_and_options(rebuild_options=True)
-        title_w = self.query_one("#model-modal-title", Static)
-        title_w.update(self._title_text(with_catalog_count=True))
+        if not fetched or all(not info.is_dynamic for info in fetched):
+            self._fetch_failed = True
+            self._update_title()
+            self._update_status()
+            return
+
+        self._fetch_failed = False
+        self._all_models = self._order_models(list(fetched))
+        if self.app is not None:
+            avail_cells = self._compute_available_option_cells(self.app.size[0])
+            self._last_avail_cells = avail_cells
+            self._rebuild_options(avail_cells)
 
     # =====================================================================
-    # 4. 思考深度選択 UI の状態管理
+    # 5. 入力・キーボード・マウス操作
     # =====================================================================
 
-    def _thinking_button(self, level: str) -> Button | None:
-        """指定プリセットに対応する思考深度ボタンを返します（存在しない場合は None）。"""
-        target_id = f"{_THINKING_BUTTON_PREFIX}{level}"
-        for btn in self.query(Button):
-            if btn.id == target_id:
-                return btn
-        return None
-
-    def _select_thinking_level(self, level: str) -> None:
-        """モーダル内の一時選択状態とボタンハイライトのみを更新します（即時確定はしない）。"""
-        if level not in self._thinking_levels:
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if self._syncing_input_from_list:
             return
-        self._selected_thinking = level
-        for btn in self.query(Button):
-            btn_id = btn.id or ""
-            if not btn_id.startswith(_THINKING_BUTTON_PREFIX):
-                continue
-            btn.variant = (
-                "primary"
-                if btn_id == f"{_THINKING_BUTTON_PREFIX}{level}"
-                else "default"
-            )
+        if (
+            self._programmatic_input_value is not None
+            and event.value == self._programmatic_input_value
+        ):
+            return
+        self._programmatic_input_value = None
+        self._filter_query = event.value.strip()
+        if not self.is_mounted or self.app is None:
+            return
+        avail_cells = self._compute_available_option_cells(self.app.size[0])
+        self._last_avail_cells = avail_cells
+        self._rebuild_options(avail_cells)
 
-    def _handle_thinking_navigation(self, event: events.Key) -> bool:
-        """思考深度ボタン上での左右矢印キーによるフォーカス移動を処理します。"""
-        focused = self.focused
-        if not isinstance(focused, Button):
-            return False
-        focused_id = focused.id or ""
-        if not focused_id.startswith(_THINKING_BUTTON_PREFIX):
-            return False
-        if event.key not in {"left", "right"}:
-            return False
-        current = focused_id.removeprefix(_THINKING_BUTTON_PREFIX)
-        levels = list(self._thinking_levels)
-        if current not in levels:
-            return False
-        step = -1 if event.key == "left" else 1
-        target = levels[(levels.index(current) + step) % len(levels)]
-        target_btn = self._thinking_button(target)
-        if target_btn is None:
-            return False
+    def _move_highlight_from_input(self, key: str) -> None:
+        """入力欄フォーカス時の上下キーで候補を移動し、モデル名を入力欄へ反映します。"""
+        count = len(self._visible_models)
+        if count == 0:
+            return
+        opt_list = self.query_one("#model-option-list", OptionList)
+        current = opt_list.highlighted
+        if current is None:
+            target = 0 if key == "down" else count - 1
+        else:
+            step = 1 if key == "down" else -1
+            target = (current + step) % count
+        opt_list.highlighted = target
+
+        model_id = self._visible_models[target].model_id
+        custom_input = self.query_one("#model-custom-input", Input)
+        self._syncing_input_from_list = True
+        try:
+            custom_input.value = model_id
+            custom_input.cursor_position = len(model_id)
+        finally:
+            self._syncing_input_from_list = False
+            self._programmatic_input_value = model_id
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()
-        target_btn.focus()
-        return True
-
-    # =====================================================================
-    # 5. 確定操作（モデル選択 / 直接入力 / 設定適用）
-    # =====================================================================
-
-    def _dismiss_with_model(self, model_id: str) -> None:
-        self.dismiss(
-            ModelSelectResult(
-                model_id=model_id,
-                thinking_level=self._selected_thinking,
-            )
-        )
-
-    def _apply_current_selection(self) -> None:
-        """[設定を適用] 押下時の確定処理（モデル未入力なら深度のみ変更）。"""
-        raw = self.query_one("#model-custom-input", Input).value.strip()
-        self.dismiss(
-            ModelSelectResult(
-                model_id=raw or None,
-                thinking_level=self._selected_thinking,
-            )
-        )
+        raw = event.value.strip()
+        if raw:
+            self.dismiss(raw)
 
     def on_option_list_option_selected(
         self,
@@ -390,14 +410,8 @@ class ModelSelectModal(ModalScreen[ModelSelectResult | None]):
         opt_id = event.option.id or ""
         if opt_id.startswith("model-idx-"):
             idx = int(opt_id.split("model-idx-", 1)[1])
-            if 0 <= idx < len(self._models):
-                self._dismiss_with_model(self._models[idx].model_id)
-
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        event.stop()
-        raw = event.value.strip()
-        if raw:
-            self._dismiss_with_model(raw)
+            if 0 <= idx < len(self._visible_models):
+                self.dismiss(self._visible_models[idx].model_id)
 
     def on_key(self, event: events.Key) -> None:
         if event.key == "escape":
@@ -407,22 +421,11 @@ class ModelSelectModal(ModalScreen[ModelSelectResult | None]):
 
         custom_input = self.query_one("#model-custom-input", Input)
         if self.focused is custom_input:
-            return
-
-        if self._handle_thinking_navigation(event):
-            return
-
-        lowered = event.key.lower()
-        if lowered == "r" and self._fetch_callback is not None:
-            event.stop()
-            self._refresh_models_in_thread(force_refresh=True)
-            return
-
-        if event.key.isdigit():
-            idx = int(event.key) - 1
-            if 0 <= idx < len(self._models):
+            if event.key in {"up", "down"}:
+                self._move_highlight_from_input(event.key)
                 event.stop()
-                self._dismiss_with_model(self._models[idx].model_id)
+                event.prevent_default()
+            return
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
@@ -431,15 +434,13 @@ class ModelSelectModal(ModalScreen[ModelSelectResult | None]):
             self.dismiss(None)
         elif btn_id == "btn-refresh":
             self._refresh_models_in_thread(force_refresh=True)
-        elif btn_id.startswith(_THINKING_BUTTON_PREFIX):
-            self._select_thinking_level(
-                btn_id.removeprefix(_THINKING_BUTTON_PREFIX)
-            )
-        elif btn_id in {"btn-apply-custom", "btn-apply"}:
-            self._apply_current_selection()
+        elif btn_id == "btn-apply-custom":
+            raw = self.query_one("#model-custom-input", Input).value.strip()
+            if raw:
+                self.dismiss(raw)
 
 
 __all__ = [
+    "MAX_DISPLAYED_MODELS",
     "ModelSelectModal",
-    "ModelSelectResult",
 ]
