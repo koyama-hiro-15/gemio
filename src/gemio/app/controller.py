@@ -746,7 +746,14 @@ class GemioController:
         if cached is not None:
             return cached
         if self.config.provider != "gemini":
-            return self.ai_client.list_available_models()
+            # 未キャッシュ時は通信せず、現在選択中モデル 1 件のフォールバックを即返却する
+            return [
+                ModelInfo(
+                    model_id=self.current_model,
+                    description="OpenAI 互換モデル",
+                    is_dynamic=False,
+                )
+            ]
         return get_fallback_model_catalog()
 
     def fetch_available_models(self, *, force_refresh: bool = False) -> list[ModelInfo]:

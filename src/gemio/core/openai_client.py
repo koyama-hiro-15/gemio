@@ -10,6 +10,7 @@ import base64
 import copy
 import json
 import os
+import threading
 from typing import Any, Callable, Sequence
 
 import openai
@@ -41,7 +42,21 @@ from gemio.core.models import (
 from gemio.core.tools.schema import callables_to_openai_tools
 
 DEFAULT_OPENAI_TIMEOUT = 120.0
+DEFAULT_OPENAI_MODELS_TIMEOUT = 10.0
 DEFAULT_DUMMY_OPENAI_API_KEY = "not-needed"
+
+# 独自拡張フィールド（プロバイダ固有のトークン上限表記）の優先順
+_OPENAI_INPUT_TOKEN_LIMIT_KEYS = (
+    "context_length",
+    "max_model_len",
+    "context_window",
+    "input_token_limit",
+)
+_OPENAI_OUTPUT_TOKEN_LIMIT_KEYS = (
+    "max_output_tokens",
+    "max_completion_tokens",
+)
+_OPENAI_OUTPUT_TOKEN_LIMIT_FALLBACK_KEYS = ("output_token_limit",)
 
 _KNOWN_MESSAGE_FIELDS = frozenset(
     {"role", "content", "tool_calls", "function_call", "refusal", "audio", "annotations"}
@@ -132,6 +147,11 @@ class OpenAICompatClient(LLMClient):
             max_retries=0,
         )
 
+        # GenAIClient と同等のスレッドセーフなモデルキャッシュ構造
+        self._cache_lock = threading.Lock()
+        self._model_info_cache: dict[str, ModelInfo] = {}
+        self._cached_model_list: list[ModelInfo] | None = None
+
     @property
     def provider_name(self) -> str:
         """プロバイダ識別子 'openai' を返します。"""
@@ -151,12 +171,8 @@ class OpenAICompatClient(LLMClient):
             raise ValueError("モデル名 (model_name) を空にすることはできません。")
         self.model_name = clean_model
 
-    def get_cached_model_info(self, model: str | None = None) -> ModelInfo | None:
-        """MVP ではモデル詳細スペックの取得・キャッシュを行わないため None を返します。"""
-        return None
-
-    def get_cached_models(self) -> list[ModelInfo] | None:
-        """現在選択中モデルのみの最小リストを返します。"""
+    def _fallback_current_model_list(self) -> list[ModelInfo]:
+        """`GET /models` を取得できない場合に返す、現在選択中モデル 1 件のフォールバック。"""
         return [
             ModelInfo(
                 model_id=self.model_name,
@@ -164,6 +180,21 @@ class OpenAICompatClient(LLMClient):
                 is_dynamic=False,
             )
         ]
+
+    def get_cached_model_info(self, model: str | None = None) -> ModelInfo | None:
+        """通信を行わず、キャッシュ済みの ModelInfo があれば返します。"""
+        target_model = (
+            model.strip() if isinstance(model, str) else ""
+        ) or self.model_name
+        with self._cache_lock:
+            return self._model_info_cache.get(target_model)
+
+    def get_cached_models(self) -> list[ModelInfo] | None:
+        """通信を行わず、取得済みのモデル一覧キャッシュがあればコピーを返します。"""
+        with self._cache_lock:
+            if self._cached_model_list is None:
+                return None
+            return list(self._cached_model_list)
 
     def get_model_info(
         self,
@@ -171,18 +202,187 @@ class OpenAICompatClient(LLMClient):
         *,
         force_refresh: bool = False,
     ) -> ModelInfo | None:
-        """MVP では動的モデル詳細取得を行わないため None を返します。"""
+        """
+        指定モデル（省略時は現在モデル）のメタデータをキャッシュから返します。
+
+        `GET /models` で一括取得済みのメタデータを再利用する位置付けであり、
+        互換サーバー非対応が多い個別 `models.retrieve` は呼び出しません。
+        `force_refresh=True` の場合は `GET /models` を再取得してキャッシュを更新します。
+        """
+        if force_refresh:
+            self.list_available_models(force_refresh=True)
+        return self.get_cached_model_info(model)
+
+    @staticmethod
+    def _coerce_positive_int(value: Any) -> int | None:
+        """正の `int`（`bool` を除く）のみを採用し、それ以外は `None` を返します。"""
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None
+        if value <= 0:
+            return None
+        return value
+
+    @staticmethod
+    def _coerce_str(value: Any) -> str:
+        """文字列のみを `strip()` して返し、それ以外は空文字列を返します。"""
+        if not isinstance(value, str):
+            return ""
+        return value.strip()
+
+    @staticmethod
+    def _extra_field_candidates(raw_model: Any, key: str) -> list[Any]:
+        """
+        独自拡張フィールドの候補値を `model_extra`（dict）と通常属性の双方から収集します。
+        存在しない・型が不正な値は後段の型検査で安全に無視されます。
+        """
+        candidates: list[Any] = []
+        model_extra = getattr(raw_model, "model_extra", None)
+        if isinstance(model_extra, dict) and key in model_extra:
+            candidates.append(model_extra[key])
+        candidates.append(getattr(raw_model, key, None))
+        return candidates
+
+    @classmethod
+    def _first_positive_int_field(
+        cls,
+        raw_model: Any,
+        keys: Sequence[str],
+    ) -> int | None:
+        """指定キー優先順で最初に見つかった正の `int` を返します（`bool` は除外）。"""
+        for key in keys:
+            for candidate in cls._extra_field_candidates(raw_model, key):
+                coerced = cls._coerce_positive_int(candidate)
+                if coerced is not None:
+                    return coerced
         return None
 
-    def list_available_models(self, *, force_refresh: bool = False) -> list[ModelInfo]:
-        """MVP では GET /models を行わず、現在選択中モデルの 1 件リストのみ返します。"""
-        return [
-            ModelInfo(
-                model_id=self.model_name,
-                description="OpenAI 互換モデル",
-                is_dynamic=False,
+    @classmethod
+    def _nested_positive_int_field(
+        cls,
+        raw_model: Any,
+        outer_key: str,
+        inner_key: str,
+    ) -> int | None:
+        """`<outer_key>.<inner_key>` 形式のネスト拡張フィールドから正の `int` を取得します。"""
+        for outer in cls._extra_field_candidates(raw_model, outer_key):
+            if outer is None:
+                continue
+            inner_candidates: list[Any] = []
+            if isinstance(outer, dict):
+                inner_candidates.append(outer.get(inner_key))
+            else:
+                inner_candidates.append(getattr(outer, inner_key, None))
+            for candidate in inner_candidates:
+                coerced = cls._coerce_positive_int(candidate)
+                if coerced is not None:
+                    return coerced
+        return None
+
+    @classmethod
+    def _model_info_from_openai(cls, raw_model: Any) -> ModelInfo | None:
+        """
+        `GET /models` の 1 要素（OpenAI SDK の `Model` または同等属性を持つオブジェクト）を
+        `ModelInfo` へ変換します。`model_id` が取得できない場合は `None` を返します。
+        """
+        if raw_model is None:
+            return None
+
+        model_id = cls._coerce_str(getattr(raw_model, "id", None))
+        if not model_id:
+            return None
+
+        raw_name = ""
+        for candidate in cls._extra_field_candidates(raw_model, "name"):
+            normalized = cls._coerce_str(candidate)
+            if normalized:
+                raw_name = normalized
+                break
+        display_name = raw_name if raw_name and raw_name != model_id else ""
+
+        description = cls._coerce_str(getattr(raw_model, "owned_by", None))
+
+        input_token_limit = cls._first_positive_int_field(
+            raw_model,
+            _OPENAI_INPUT_TOKEN_LIMIT_KEYS,
+        )
+        output_token_limit = cls._first_positive_int_field(
+            raw_model,
+            _OPENAI_OUTPUT_TOKEN_LIMIT_KEYS,
+        )
+        if output_token_limit is None:
+            output_token_limit = cls._nested_positive_int_field(
+                raw_model,
+                "top_provider",
+                "max_completion_tokens",
             )
-        ]
+        if output_token_limit is None:
+            output_token_limit = cls._first_positive_int_field(
+                raw_model,
+                _OPENAI_OUTPUT_TOKEN_LIMIT_FALLBACK_KEYS,
+            )
+
+        return ModelInfo(
+            model_id=model_id,
+            display_name=display_name,
+            description=description,
+            supports_thinking=False,
+            input_token_limit=input_token_limit,
+            output_token_limit=output_token_limit,
+            supported_actions=(),
+            is_dynamic=True,
+        )
+
+    def _fetch_raw_model_list(self) -> Any:
+        """`GET /models` を短めタイムアウト付きで呼び出します（`timeout` 未対応時は引数なし）。"""
+        try:
+            return self._sdk_client.models.list(
+                timeout=DEFAULT_OPENAI_MODELS_TIMEOUT
+            )
+        except TypeError:
+            return self._sdk_client.models.list()
+
+    def list_available_models(self, *, force_refresh: bool = False) -> list[ModelInfo]:
+        """
+        `GET /models` から OpenAI 互換サーバーのモデル一覧を動的取得し、キャッシュして返します。
+
+        取得成功時は `model_id` 昇順でソートしてキャッシュを更新します。
+        例外発生時や 0 件の場合はキャッシュを書き換えず、現在選択中モデル 1 件の
+        フォールバック（`is_dynamic=False`）を返します。
+        """
+        if not force_refresh:
+            cached_list = self.get_cached_models()
+            if cached_list is not None:
+                return cached_list
+
+        try:
+            raw_models = self._fetch_raw_model_list()
+        except Exception:
+            return self._fallback_current_model_list()
+
+        collected: dict[str, ModelInfo] = {}
+        try:
+            for raw_model in raw_models:
+                info = self._model_info_from_openai(raw_model)
+                if info is None:
+                    continue
+                if info.model_id in collected:
+                    continue
+                collected[info.model_id] = info
+        except Exception:
+            return self._fallback_current_model_list()
+
+        if not collected:
+            return self._fallback_current_model_list()
+
+        sorted_list = sorted(
+            collected.values(),
+            key=lambda m: (m.model_id.lower(), m.model_id),
+        )
+        with self._cache_lock:
+            self._cached_model_list = sorted_list
+            for item in sorted_list:
+                self._model_info_cache[item.model_id] = item
+        return list(sorted_list)
 
     def supports_thinking(self, model: str | None = None) -> bool:
         """MVP では Thinking 制御を非サポートとし、常に False を返します。"""
@@ -614,6 +814,7 @@ class OpenAICompatClient(LLMClient):
 
 __all__ = [
     "DEFAULT_DUMMY_OPENAI_API_KEY",
+    "DEFAULT_OPENAI_MODELS_TIMEOUT",
     "DEFAULT_OPENAI_TIMEOUT",
     "OpenAICompatClient",
 ]

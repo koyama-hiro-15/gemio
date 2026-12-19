@@ -790,6 +790,109 @@ def test_controller_openai_provider_wiring_and_model_switching(tmp_path):
 
 
 # =========================================================================
+# #027 Stage 1: OpenAI 互換プロバイダの非ブロッキングなモデル一覧取得
+# =========================================================================
+
+
+def test_controller_openai_get_cached_models_returns_fallback_without_sync_fetch(tmp_path):
+    """
+    OpenAI 互換プロバイダでキャッシュ未取得時、controller.get_cached_models() が
+    list_available_models() を同期呼び出しせず、現在選択中モデル 1 件のフォールバックを即返却すること
+    """
+    created: list[FakeLLMClient] = []
+    factory = FakeLLMClient.make_factory(
+        created_clients=created,
+        provider="openai",
+        initial_cached_models=None,
+        available_models=[
+            ModelInfo(model_id="gpt-4o", description="openai", is_dynamic=True),
+            ModelInfo(model_id="gpt-4o-mini", description="openai", is_dynamic=True),
+        ],
+    )
+    ctrl = GemioController(
+        AppConfig(
+            project_path=tmp_path,
+            provider="openai",
+            base_url="http://localhost:11434/v1",
+            initial_model="local-qwen",
+        ),
+        client_factory=factory,
+    )
+
+    assert ctrl.has_cached_models is False
+    cached = ctrl.get_cached_models()
+
+    assert len(cached) == 1
+    assert cached[0].model_id == "local-qwen"
+    assert cached[0].description == "OpenAI 互換モデル"
+    assert cached[0].is_dynamic is False
+    # 通信（list_available_models）が一切行われていないこと
+    assert created[0].list_models_calls == 0
+    assert ctrl.has_cached_models is False
+
+
+def test_controller_openai_fetch_available_models_updates_cache_and_has_cached_models(tmp_path):
+    """
+    1. OpenAI 互換プロバイダで fetch_available_models() 後に has_cached_models が True となり、
+       キャッシュ済み一覧が get_cached_models() から返ること
+    2. force_refresh=False の再取得では再通信せず、force_refresh=True では再取得すること
+    """
+    created: list[FakeLLMClient] = []
+    factory = FakeLLMClient.make_factory(
+        created_clients=created,
+        provider="openai",
+        initial_cached_models=None,
+        available_models=[
+            ModelInfo(model_id="gpt-4o", description="openai", is_dynamic=True),
+            ModelInfo(model_id="gpt-4o-mini", description="openai", is_dynamic=True),
+        ],
+    )
+    ctrl = GemioController(
+        AppConfig(
+            project_path=tmp_path,
+            provider="openai",
+            base_url="http://localhost:11434/v1",
+            initial_model="local-qwen",
+        ),
+        client_factory=factory,
+    )
+
+    assert ctrl.has_cached_models is False
+
+    fetched = ctrl.fetch_available_models()
+    assert [m.model_id for m in fetched] == ["gpt-4o", "gpt-4o-mini"]
+    assert ctrl.has_cached_models is True
+    assert [m.model_id for m in ctrl.get_cached_models()] == ["gpt-4o", "gpt-4o-mini"]
+    assert created[0].list_models_calls == 1
+
+    # キャッシュ済みのため再通信しないこと
+    fetched_again = ctrl.fetch_available_models()
+    assert [m.model_id for m in fetched_again] == ["gpt-4o", "gpt-4o-mini"]
+    assert created[0].list_models_calls == 1
+
+    # force_refresh=True では再取得すること
+    ctrl.fetch_available_models(force_refresh=True)
+    assert created[0].list_models_calls == 2
+
+
+def test_controller_gemini_get_cached_models_keeps_fallback_catalog_behavior(tmp_path):
+    """Gemini プロバイダでは従来通り、未キャッシュ時に標準フォールバックカタログを返すこと"""
+    from gemio.core.models import get_fallback_model_catalog
+
+    created: list[FakeLLMClient] = []
+    ctrl = GemioController(
+        AppConfig(project_path=tmp_path),
+        client_factory=FakeLLMClient.make_factory(created_clients=created),
+    )
+
+    assert ctrl.has_cached_models is False
+    cached = ctrl.get_cached_models()
+    assert cached == get_fallback_model_catalog()
+    assert created[0].list_models_calls == 0
+
+
+
+# =========================================================================
 # Stage 3: --key-name / -p (--profile) / default_profile 結線の App 層テスト
 # =========================================================================
 

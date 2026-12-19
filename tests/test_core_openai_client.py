@@ -26,6 +26,7 @@ from gemio.core.llm_types import (
 )
 from gemio.core.openai_client import (
     DEFAULT_DUMMY_OPENAI_API_KEY,
+    DEFAULT_OPENAI_MODELS_TIMEOUT,
     DEFAULT_OPENAI_TIMEOUT,
     OpenAICompatClient,
 )
@@ -63,7 +64,8 @@ def test_openai_client_initialization_api_key_base_url_and_mvp_defaults(monkeypa
     1. OpenAICompatClient が LLMClient を継承し provider_name == "openai" であること
     2. model_name が空文字なら ValueError となり、Gemini エイリアスは一切適用されないこと
     3. api_key / OPENAI_API_KEY 未設定時はダミーキー "not-needed" で補完され、max_retries=0 で初期化されること
-    4. MVP 対象外機能（supports_thinking, count_tokens, get_model_info, list_available_models）の既定動作
+    4. supports_thinking / count_tokens の既定動作と、GET /models 未取得時のフォールバック挙動
+       （フォールバックは現在選択中モデル 1 件・キャッシュ未更新）
     """
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
@@ -92,12 +94,18 @@ def test_openai_client_initialization_api_key_base_url_and_mvp_defaults(monkeypa
         assert client.count_tokens([ChatMessage.user("hello")]) is None
         assert client.get_model_info() is None
         assert client.get_cached_model_info() is None
+        assert client.get_cached_models() is None
 
+        # モック SDK の models.list は空結果のためフォールバック（キャッシュは未更新のまま）となる
         catalog = client.list_available_models()
         assert len(catalog) == 1
         assert catalog[0].model_id == "default"
+        assert catalog[0].description == "OpenAI 互換モデル"
         assert catalog[0].is_dynamic is False
-        assert client.get_cached_models() == catalog
+        assert client.get_cached_models() is None
+        mock_sdk.models.list.assert_called_once_with(
+            timeout=DEFAULT_OPENAI_MODELS_TIMEOUT
+        )
 
         client.set_model("  qwen2.5-coder:14b  ")
         assert client.model_name == "qwen2.5-coder:14b"
@@ -856,3 +864,404 @@ def test_openai_client_sampling_param_400_error_does_not_fallback():
         sent_kwargs = mock_sdk.chat.completions.create.call_args.kwargs
         assert sent_kwargs["extra_body"] == {"top_k": 20}
         assert sent_kwargs["temperature"] == 0.6
+
+
+# =========================================================================
+# #027 Stage 1: GET /models 動的取得・独自拡張フィールド・キャッシュ・フォールバック
+# =========================================================================
+
+
+def _make_models_request() -> httpx.Request:
+    return httpx.Request("GET", "https://api.openai.com/v1/models")
+
+
+def _make_models_error_response(status_code: int) -> httpx.Response:
+    return httpx.Response(status_code, request=_make_models_request())
+
+
+def test_openai_client_list_available_models_sorts_dedupes_and_caches():
+    """
+    1. models.list() が短タイムアウト（DEFAULT_OPENAI_MODELS_TIMEOUT）付きで呼ばれること
+    2. model_id 昇順（大文字小文字を無視し同値時は元の表記で比較）でソートされること
+    3. 空 ID・非文字列 ID はスキップされ、重複 ID は先勝ちで排除されること
+    4. owned_by が description に反映され、supports_thinking=False / supported_actions=() /
+       is_dynamic=True となること
+    5. 取得後の再呼び出しは再通信せずキャッシュを返し、force_refresh=True で再取得すること
+    6. get_cached_models() がコピーを返し、get_cached_model_info() / get_model_info() が
+       キャッシュを参照し models.retrieve を一切呼ばないこと
+    """
+    raw_models = [
+        SimpleNamespace(id="zeta-model", owned_by="zeta-inc"),
+        SimpleNamespace(id="  Alpha-Model  ", owned_by="acme"),
+        SimpleNamespace(id="   ", owned_by="empty"),
+        SimpleNamespace(id=None, owned_by="none"),
+        SimpleNamespace(id=123, owned_by="number"),
+        SimpleNamespace(id="alpha-model", owned_by="lower-alpha"),
+        SimpleNamespace(id="beta-model", owned_by="beta-inc"),
+        SimpleNamespace(id="beta-model", owned_by="duplicate-ignored"),
+    ]
+
+    with patch("openai.OpenAI") as mock_sdk_cls:
+        mock_sdk = MagicMock()
+        mock_sdk_cls.return_value = mock_sdk
+        mock_sdk.models.list.return_value = raw_models
+
+        client = OpenAICompatClient(model_name="beta-model")
+        assert client.get_cached_models() is None
+
+        models = client.list_available_models()
+        assert [m.model_id for m in models] == [
+            "Alpha-Model",
+            "alpha-model",
+            "beta-model",
+            "zeta-model",
+        ]
+        # 重複 ID は先勝ち（先に現れた owned_by が維持される）
+        beta = next(m for m in models if m.model_id == "beta-model")
+        assert beta.description == "beta-inc"
+        assert all(m.is_dynamic is True for m in models)
+        assert all(m.supports_thinking is False for m in models)
+        assert all(m.supported_actions == () for m in models)
+        # display_name は独自拡張 name がないため空
+        assert all(m.display_name == "" for m in models)
+
+        mock_sdk.models.list.assert_called_once_with(
+            timeout=DEFAULT_OPENAI_MODELS_TIMEOUT
+        )
+        mock_sdk.models.retrieve.assert_not_called()
+
+        # 2回目（force_refresh=False）は再通信せずキャッシュのコピーを返す
+        cached = client.list_available_models()
+        assert [m.model_id for m in cached] == [m.model_id for m in models]
+        assert mock_sdk.models.list.call_count == 1
+
+        # get_cached_models() はコピーを返し、外部からの変更がキャッシュへ影響しないこと
+        snapshot = client.get_cached_models()
+        assert snapshot is not None
+        snapshot.clear()
+        assert len(client.get_cached_models() or []) == 4
+
+        # キャッシュ済みメタデータの参照（通信なし）
+        current_info = client.get_cached_model_info()
+        assert current_info is not None and current_info.model_id == "beta-model"
+        assert client.get_cached_model_info("zeta-model").description == "zeta-inc"
+        assert client.get_cached_model_info("unknown-model") is None
+        via_get = client.get_model_info("alpha-model")
+        assert via_get is not None and via_get.model_id == "alpha-model"
+        assert client.get_model_info("unknown-model") is None
+        assert mock_sdk.models.list.call_count == 1
+        mock_sdk.models.retrieve.assert_not_called()
+
+        # force_refresh=True で再取得し、キャッシュが差し替わること
+        mock_sdk.models.list.return_value = [
+            SimpleNamespace(id="model-new", owned_by="new-owner")
+        ]
+        refreshed = client.list_available_models(force_refresh=True)
+        assert [m.model_id for m in refreshed] == ["model-new"]
+        assert mock_sdk.models.list.call_count == 2
+        assert [m.model_id for m in (client.get_cached_models() or [])] == [
+            "model-new"
+        ]
+
+        # get_model_info(force_refresh=True) も GET /models 再取得のみで models.retrieve を呼ばない
+        mock_sdk.models.list.return_value = [
+            SimpleNamespace(id="model-newer", owned_by="newer-owner")
+        ]
+        info = client.get_model_info("model-newer", force_refresh=True)
+        assert info is not None and info.model_id == "model-newer"
+        assert mock_sdk.models.list.call_count == 3
+        mock_sdk.models.retrieve.assert_not_called()
+
+
+def test_openai_client_model_info_from_openai_maps_display_name_and_real_sdk_model():
+    """
+    1. 独自拡張 name が model_id と異なる場合のみ display_name に採用され、同一または不正型は "" となること
+    2. 実 SDK の Model オブジェクト（model_extra に独自拡張を保持）からも正しく変換できること
+    3. MagicMock 等の不正属性は安全に無視され例外を送出しないこと
+    """
+    from openai.types.model import Model as OpenAIModel
+
+    info_named = OpenAICompatClient._model_info_from_openai(
+        SimpleNamespace(id="gpt-4o", owned_by="openai", name="GPT-4o")
+    )
+    assert info_named is not None
+    assert info_named.display_name == "GPT-4o"
+    assert info_named.description == "openai"
+
+    # name が model_id と同一なら display_name は空
+    info_same = OpenAICompatClient._model_info_from_openai(
+        SimpleNamespace(id="gpt-4o", owned_by="openai", name=" gpt-4o ")
+    )
+    assert info_same is not None
+    assert info_same.display_name == ""
+
+    # name / owned_by が不正型・欠損なら空文字
+    info_invalid = OpenAICompatClient._model_info_from_openai(
+        SimpleNamespace(id="local-model", owned_by=None, name=12345)
+    )
+    assert info_invalid is not None
+    assert info_invalid.display_name == ""
+    assert info_invalid.description == ""
+
+    # model_id が空・非文字列・要素自体が None の場合は None
+    assert OpenAICompatClient._model_info_from_openai(SimpleNamespace(id="   ")) is None
+    assert OpenAICompatClient._model_info_from_openai(SimpleNamespace(id=None)) is None
+    assert OpenAICompatClient._model_info_from_openai(SimpleNamespace(id=42)) is None
+    assert OpenAICompatClient._model_info_from_openai(None) is None
+
+    # 実 SDK Model オブジェクト（独自拡張は model_extra に格納される）
+    sdk_model = OpenAIModel.model_validate(
+        {
+            "id": "gpt-4o",
+            "object": "model",
+            "created": 1700000000,
+            "owned_by": "openai",
+            "name": "GPT-4o (OpenAI)",
+            "context_length": 128000,
+            "top_provider": {"max_completion_tokens": 16384},
+        }
+    )
+    sdk_info = OpenAICompatClient._model_info_from_openai(sdk_model)
+    assert sdk_info is not None
+    assert sdk_info.model_id == "gpt-4o"
+    assert sdk_info.display_name == "GPT-4o (OpenAI)"
+    assert sdk_info.description == "openai"
+    assert sdk_info.input_token_limit == 128000
+    assert sdk_info.output_token_limit == 16384
+    assert sdk_info.is_dynamic is True
+
+    # MagicMock の属性は型検査で安全に無視されること
+    mock_model = MagicMock()
+    mock_model.id = "mock-model"
+    mock_info = OpenAICompatClient._model_info_from_openai(mock_model)
+    assert mock_info is not None
+    assert mock_info.model_id == "mock-model"
+    assert mock_info.display_name == ""
+    assert mock_info.description == ""
+    assert mock_info.input_token_limit is None
+    assert mock_info.output_token_limit is None
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ({"context_length": 131072}, 131072),
+        ({"max_model_len": 65536}, 65536),
+        ({"context_window": 32768}, 32768),
+        ({"input_token_limit": 8192}, 8192),
+        (
+            {
+                "context_length": 131072,
+                "max_model_len": 65536,
+                "context_window": 32768,
+                "input_token_limit": 8192,
+            },
+            131072,
+        ),
+        (
+            {"max_model_len": 65536, "context_window": 32768, "input_token_limit": 8192},
+            65536,
+        ),
+        (
+            {"context_length": None, "max_model_len": "65536", "context_window": 32768},
+            32768,
+        ),
+        # bool / 0 / 負数 / 非 int は無視される
+        ({"context_length": True, "max_model_len": 0, "context_window": -1}, None),
+        ({"context_length": 128000.0, "max_model_len": "128000"}, None),
+    ],
+)
+def test_openai_client_model_info_from_openai_input_token_limit_priority(extra, expected):
+    """入力トークン上限が context_length -> max_model_len -> context_window -> input_token_limit の優先順で取得されること"""
+    info = OpenAICompatClient._model_info_from_openai(
+        SimpleNamespace(id="limit-model", owned_by="owner", **extra)
+    )
+    assert info is not None
+    assert info.input_token_limit == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (SimpleNamespace(id="m", max_output_tokens=16384), 16384),
+        (SimpleNamespace(id="m", max_completion_tokens=8192), 8192),
+        (SimpleNamespace(id="m", output_token_limit=1024), 1024),
+        (
+            SimpleNamespace(id="m", max_output_tokens=16384, max_completion_tokens=8192),
+            16384,
+        ),
+        (
+            SimpleNamespace(id="m", max_completion_tokens=8192, output_token_limit=1024),
+            8192,
+        ),
+        # top_provider が dict の場合のネスト拡張
+        (
+            SimpleNamespace(
+                id="m",
+                max_output_tokens=None,
+                top_provider={"max_completion_tokens": 4096},
+            ),
+            4096,
+        ),
+        # top_provider が属性オブジェクトの場合のネスト拡張
+        (
+            SimpleNamespace(
+                id="m",
+                top_provider=SimpleNamespace(max_completion_tokens=2048),
+            ),
+            2048,
+        ),
+        # max_output_tokens が不正値なら top_provider へフォールバックする
+        (
+            SimpleNamespace(
+                id="m",
+                max_output_tokens=0,
+                top_provider={"max_completion_tokens": 4096},
+            ),
+            4096,
+        ),
+        # 不正型・欠損は無視される
+        (
+            SimpleNamespace(
+                id="m",
+                max_output_tokens=True,
+                max_completion_tokens="8192",
+                top_provider={"max_completion_tokens": -1},
+                output_token_limit=None,
+            ),
+            None,
+        ),
+    ],
+)
+def test_openai_client_model_info_from_openai_output_token_limit_priority(raw, expected):
+    """
+    出力トークン上限が max_output_tokens -> max_completion_tokens ->
+    top_provider.max_completion_tokens -> output_token_limit の優先順で取得され、
+    不正型・欠損・bool は無視されること
+    """
+    info = OpenAICompatClient._model_info_from_openai(raw)
+    assert info is not None
+    assert info.output_token_limit == expected
+
+
+def test_openai_client_list_available_models_falls_back_without_timeout_kwarg():
+    """timeout キーワード未対応のモック等では引数なしの models.list() へフォールバックすること"""
+    calls: list[dict[str, Any]] = []
+
+    def fake_list(**kwargs: Any) -> list[Any]:
+        calls.append(kwargs)
+        if kwargs:
+            raise TypeError("list() got an unexpected keyword argument 'timeout'")
+        return [SimpleNamespace(id="model-a", owned_by="owner-a")]
+
+    with patch("openai.OpenAI") as mock_sdk_cls:
+        mock_sdk = MagicMock()
+        mock_sdk_cls.return_value = mock_sdk
+        mock_sdk.models.list.side_effect = fake_list
+
+        client = OpenAICompatClient(model_name="model-a")
+        models = client.list_available_models()
+
+        assert calls == [{"timeout": DEFAULT_OPENAI_MODELS_TIMEOUT}, {}]
+        assert [m.model_id for m in models] == ["model-a"]
+        assert models[0].description == "owner-a"
+        assert client.get_cached_models() is not None
+
+
+@pytest.mark.parametrize(
+    "error_factory",
+    [
+        lambda: openai.NotFoundError(
+            "not found", response=_make_models_error_response(404), body=None
+        ),
+        lambda: openai.PermissionDeniedError(
+            "forbidden", response=_make_models_error_response(403), body=None
+        ),
+        lambda: openai.AuthenticationError(
+            "unauthorized", response=_make_models_error_response(401), body=None
+        ),
+        lambda: openai.InternalServerError(
+            "server error", response=_make_models_error_response(500), body=None
+        ),
+        lambda: openai.APITimeoutError(request=_make_models_request()),
+        lambda: openai.APIConnectionError(request=_make_models_request()),
+    ],
+)
+def test_openai_client_list_available_models_fallback_on_api_errors(error_factory):
+    """
+    GET /models がエラー（404 / 403 / 401 / 500 / タイムアウト / 接続失敗）の場合、
+    例外を送出せず現在選択中モデル 1 件（is_dynamic=False）を返し、失敗をキャッシュしないこと
+    """
+    with patch("openai.OpenAI") as mock_sdk_cls:
+        mock_sdk = MagicMock()
+        mock_sdk_cls.return_value = mock_sdk
+        mock_sdk.models.list.side_effect = error_factory()
+
+        client = OpenAICompatClient(model_name="local-llm")
+        catalog = client.list_available_models()
+
+        assert len(catalog) == 1
+        assert catalog[0].model_id == "local-llm"
+        assert catalog[0].description == "OpenAI 互換モデル"
+        assert catalog[0].is_dynamic is False
+        assert client.get_cached_models() is None
+        assert client.get_cached_model_info() is None
+
+
+def test_openai_client_list_available_models_empty_and_broken_iteration_and_cache_preservation():
+    """
+    1. 0 件または全件 ID 不正の場合もフォールバックし、キャッシュを書き換えないこと
+    2. イテレーション途中の例外でもフォールバックし、キャッシュを書き換えないこと
+    3. 取得成功後に force_refresh が失敗しても既存キャッシュを保持すること
+    """
+    with patch("openai.OpenAI") as mock_sdk_cls:
+        mock_sdk = MagicMock()
+        mock_sdk_cls.return_value = mock_sdk
+        client = OpenAICompatClient(model_name="current-model")
+
+        # 空配列
+        mock_sdk.models.list.return_value = []
+        empty_catalog = client.list_available_models()
+        assert [m.model_id for m in empty_catalog] == ["current-model"]
+        assert empty_catalog[0].description == "OpenAI 互換モデル"
+        assert empty_catalog[0].is_dynamic is False
+        assert client.get_cached_models() is None
+
+        # 全件 ID 不正（空文字・非文字列）
+        mock_sdk.models.list.return_value = [
+            SimpleNamespace(id="   ", owned_by="owner"),
+            SimpleNamespace(id=None, owned_by="owner"),
+            SimpleNamespace(id=123, owned_by="owner"),
+        ]
+        assert [m.model_id for m in client.list_available_models()] == [
+            "current-model"
+        ]
+        assert client.get_cached_models() is None
+
+        # イテレーション途中の例外
+        def broken_iter() -> Any:
+            yield SimpleNamespace(id="partial-model", owned_by="owner")
+            raise RuntimeError("connection reset by peer")
+
+        mock_sdk.models.list.return_value = broken_iter()
+        assert [m.model_id for m in client.list_available_models()] == [
+            "current-model"
+        ]
+        assert client.get_cached_models() is None
+
+        # 取得成功後、force_refresh が失敗しても既存キャッシュは保持されること
+        mock_sdk.models.list.return_value = [
+            SimpleNamespace(id="model-b", owned_by="owner-b")
+        ]
+        good = client.list_available_models()
+        assert [m.model_id for m in good] == ["model-b"]
+
+        mock_sdk.models.list.side_effect = openai.APITimeoutError(
+            request=_make_models_request()
+        )
+        refreshed = client.list_available_models(force_refresh=True)
+        assert [m.model_id for m in refreshed] == ["current-model"]
+        assert refreshed[0].is_dynamic is False
+        assert [m.model_id for m in (client.get_cached_models() or [])] == ["model-b"]
+        assert client.get_cached_model_info("model-b") is not None
+
