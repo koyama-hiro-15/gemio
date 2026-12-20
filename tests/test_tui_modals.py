@@ -1213,7 +1213,10 @@ async def test_model_select_modal_resets_thinking_on_unsupported_model_switch(tm
         assert str(app.status_header.query_one("#hdr-model", Static).render()) == (
             "gemini-3.8-flash"
         )
-        assert app.status_header.query_one("#hdr-thinking", Static).display is False
+        thinking_badge = app.status_header.query_one("#hdr-thinking", Static)
+        assert thinking_badge.display is True
+        assert str(thinking_badge.render()) == "(auto)"
+        assert thinking_badge.has_class("badge-thinking-auto") is True
 
 
 async def test_command_palette_registers_and_runs_thinking_entries(tmp_path):
@@ -1319,7 +1322,21 @@ async def test_hdr_badge_clicks_open_model_and_thinking_modals(tmp_path):
         await pilot.pause()
         assert not isinstance(app.screen, ThinkingSelectModal)
 
-        # 2. #hdr-model クリック -> 入力欄へ初期フォーカスで開く
+        # 2. auto 時でも #hdr-thinking クリックで ThinkingSelectModal を開けること
+        app.composer.editor.insert("/thinking auto")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert ctrl.thinking_level == "auto"
+        await pilot.click("#hdr-thinking")
+        await pilot.pause()
+        assert isinstance(app.screen, ThinkingSelectModal)
+        assert isinstance(app.screen.focused, Button)
+        assert app.screen.focused.id == "btn-think-auto"
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, ThinkingSelectModal)
+
+        # 3. #hdr-model クリック -> 入力欄へ初期フォーカスで開く
         await pilot.click("#hdr-model")
         await pilot.pause()
         assert isinstance(app.screen, ModelSelectModal)
@@ -1785,5 +1802,74 @@ async def test_openai_provider_model_modal_auto_fetch_via_slash_command(tmp_path
             "gpt-4o",
             "qwen2.5-coder:14b",
         ]
+        await pilot.press("escape")
+        await pilot.pause()
+
+
+async def test_model_select_modal_rapid_arrow_keys_do_not_filter(tmp_path):
+    """
+    入力欄フォーカス時に上下キーを連続送出（キーリピート相当）しても、
+    遅延した Input.Changed による意図しない絞り込みが発生せず全候補が維持されること。
+    その後の通常入力では従来どおり絞り込みが機能すること。
+    """
+    from textual.widgets import OptionList
+
+    models = [
+        ModelInfo("alpha-1", description="First", is_dynamic=True),
+        ModelInfo("beta-2", description="Second", is_dynamic=True),
+        ModelInfo("gamma-3", description="Third", is_dynamic=True),
+        ModelInfo("delta-4", description="Fourth", is_dynamic=True),
+    ]
+    cfg = AppConfig(project_path=tmp_path)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        modal = ModelSelectModal(
+            "alpha-1",
+            models=models,
+            provider_name="openai",
+            auto_fetch=False,
+        )
+        app.push_screen(modal)
+        await pilot.pause()
+
+        inp = modal.query_one("#model-custom-input", Input)
+        opt_list = modal.query_one("#model-option-list", OptionList)
+        assert modal.focused is inp
+        assert opt_list.option_count == 4
+
+        # 描画待ちなしで上下キーを連続送出（旧実装では遅延 Changed で絞り込み誤爆が発生していた）
+        modal._move_highlight_from_input("down")
+        modal._move_highlight_from_input("down")
+        modal._move_highlight_from_input("down")
+        modal._move_highlight_from_input("up")
+        await pilot.pause()
+
+        assert modal._filter_query == ""
+        assert opt_list.option_count == 4
+        assert [m.model_id for m in modal._visible_models] == [
+            "alpha-1",
+            "beta-2",
+            "delta-4",
+            "gamma-3",
+        ]
+        # 初期ハイライト alpha-1(0) -> +1(1:beta-2) -> +1(2:delta-4) -> +1(3:gamma-3) -> -1(2:delta-4)
+        assert inp.value == "delta-4"
+
+        # 連続 pilot.press でも同様に全候補が維持されること
+        await pilot.press("down", "down", "up", "up", "up")
+        await pilot.pause()
+        assert modal._filter_query == ""
+        assert opt_list.option_count == 4
+
+        # 通常の文字入力では引き続き絞り込みが動作すること
+        inp.value = ""
+        await pilot.pause()
+        await pilot.press("g", "a", "m")
+        await pilot.pause()
+        assert modal._filter_query == "gam"
+        assert [m.model_id for m in modal._visible_models] == ["gamma-3"]
         await pilot.press("escape")
         await pilot.pause()

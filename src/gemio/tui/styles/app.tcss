@@ -92,10 +92,15 @@ StatusHeader Horizontal {
     overflow: hidden;
 }
 
-/* 思考深度バッジ（auto 時は display: False）。常に自然幅で完全表示（省略なし） */
+/* 思考深度バッジ（auto 時も (auto) として常時表示しクリック可能にする）。
+ * 常に自然幅で完全表示（省略なし）。auto 時は控えめな色で明示指定と区別する */
 #hdr-thinking {
     width: auto;
     text-wrap: nowrap;
+}
+
+#hdr-thinking.badge-thinking-auto {
+    color: $text-muted;
 }
 
 /* 思考深度バッジ表示時はモデル名と (level) の間にちょうど半角スペース 1 文字分の隙間を作る

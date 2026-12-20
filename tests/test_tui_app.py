@@ -824,7 +824,7 @@ async def test_status_header_and_welcome_banner_reflect_thinking_level_at_80x24(
     1. 80x24 環境で `#hdr-model` はモデル名のみを表示し、独立バッジ `#hdr-thinking` が
        `(high)` を表示して全バッジがヘッダー領域内に収まること
     2. WelcomeBanner の Model 行直後に `Thinking: <level>` 行が表示されること
-    3. `auto` へ戻すと `#hdr-thinking` が display=False で丸ごと非表示となり、バナー行も消えること
+    3. `auto` へ戻すと `#hdr-thinking` は控えめな色（badge-thinking-auto）の `(auto)` として常時表示され、バナー行は消えること
     """
     from gemio.tui.widgets import WelcomeBanner
 
@@ -863,14 +863,16 @@ async def test_status_header_and_welcome_banner_reflect_thinking_level_at_80x24(
         assert "  Model   : gemini-4-neon\n" in welcome_text
         assert "  Thinking: high\n" in welcome_text
 
-        # auto へ戻すと思考バッジが非表示となり、バナー行も消えること
+        # auto へ戻すと思考バッジは (auto)（控えめ色）で表示されたまま、バナー行は消えること
         app.composer.editor.insert("/thinking auto")
         await pilot.press("ctrl+j")
         await pilot.pause()
 
         assert ctrl.thinking_level == "auto"
         assert str(model_badge.render()) == "gemini-4-neon"
-        assert thinking_badge.display is False
+        assert thinking_badge.display is True
+        assert str(thinking_badge.render()) == "(auto)"
+        assert thinking_badge.has_class("badge-thinking-auto") is True
         welcome_text_auto = str(app.query_one(WelcomeBanner).content)
         assert "Thinking:" not in welcome_text_auto
         assert "  Model   : gemini-4-neon\n" in welcome_text_auto
@@ -975,10 +977,12 @@ async def test_thinking_command_immediate_update_invalid_value_and_unsupported_m
         assert str(
             unsupported_app.status_header.query_one("#hdr-model", Static).render()
         ) == "gemini-4-neon"
-        assert (
-            unsupported_app.status_header.query_one("#hdr-thinking", Static).display
-            is False
+        unsupported_thinking = unsupported_app.status_header.query_one(
+            "#hdr-thinking", Static
         )
+        assert unsupported_thinking.display is True
+        assert str(unsupported_thinking.render()) == "(auto)"
+        assert unsupported_thinking.has_class("badge-thinking-auto") is True
 
 
 async def test_thinking_command_without_args_opens_modal_focused_on_thinking(tmp_path):
@@ -1226,12 +1230,15 @@ async def test_header_model_and_thinking_tooltips_show_compact_model_and_level(
         for wid in ("#hdr-model", "#hdr-thinking"):
             assert app.status_header.query_one(wid).tooltip == "gemini-4-neon(high)"
 
-        # auto 時も (<level>) を含む同一形式の tooltip が維持され、バッジは非表示になること
+        # auto 時も (<level>) を含む同一形式の tooltip が維持され、バッジは (auto) で表示されること
         app.composer.editor.insert("/thinking auto")
         await pilot.press("ctrl+j")
         await pilot.pause()
         assert ctrl.thinking_level == "auto"
-        assert app.status_header.query_one("#hdr-thinking").display is False
+        thinking_badge = app.status_header.query_one("#hdr-thinking", Static)
+        assert thinking_badge.display is True
+        assert str(thinking_badge.render()) == "(auto)"
+        assert thinking_badge.has_class("badge-thinking-auto") is True
         for wid in ("#hdr-model", "#hdr-thinking"):
             assert app.status_header.query_one(wid).tooltip == "gemini-4-neon(auto)"
 

@@ -67,10 +67,6 @@ class ModelSelectModal(ModalScreen[str | None]):
         self._filtered_total: int = len(self._all_models)
         self._fetch_failed: bool = False
 
-        # 入力欄へのプログラム反映（候補選択）時に再絞り込みを抑止するための状態
-        self._syncing_input_from_list: bool = False
-        self._programmatic_input_value: str | None = None
-
     # =====================================================================
     # 1. 並び順・レイアウト計算ヘルパー
     # =====================================================================
@@ -357,14 +353,6 @@ class ModelSelectModal(ModalScreen[str | None]):
     # =====================================================================
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        if self._syncing_input_from_list:
-            return
-        if (
-            self._programmatic_input_value is not None
-            and event.value == self._programmatic_input_value
-        ):
-            return
-        self._programmatic_input_value = None
         self._filter_query = event.value.strip()
         if not self.is_mounted or self.app is None:
             return
@@ -388,13 +376,9 @@ class ModelSelectModal(ModalScreen[str | None]):
 
         model_id = self._visible_models[target].model_id
         custom_input = self.query_one("#model-custom-input", Input)
-        self._syncing_input_from_list = True
-        try:
+        with custom_input.prevent(Input.Changed):
             custom_input.value = model_id
             custom_input.cursor_position = len(model_id)
-        finally:
-            self._syncing_input_from_list = False
-            self._programmatic_input_value = model_id
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()

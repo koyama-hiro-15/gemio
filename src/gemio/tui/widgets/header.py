@@ -148,15 +148,17 @@ class StatusHeader(Widget):
             "badge-approval-trust",
         )
 
-        # モデル名バッジはモデル名のみを表示し、思考深度は独立バッジ (#hdr-thinking) に分離する
+        # モデル名バッジはモデル名のみを表示し、思考深度は独立バッジ (#hdr-thinking) に分離する。
+        # auto 時もクリックして ThinkingSelectModal を開けるよう (auto) として常時表示し、控えめな配色で区別する。
         model_w.update(snap.current_model)
         self._model_label = snap.current_model
-        show_thinking = bool(snap.thinking_level) and snap.thinking_level != "auto"
+        show_thinking = bool(snap.thinking_level)
         self._thinking_visible = show_thinking
         if show_thinking:
             thinking_label = f"({snap.thinking_level})"
             thinking_w.update(thinking_label)
             self._thinking_label = thinking_label
+        thinking_w.set_class(snap.thinking_level == "auto", "badge-thinking-auto")
         thinking_w.display = show_thinking
 
         # ホバーツールチップは双方とも "<モデル名>(<level>)" を常時設定する（auto 時も (<level>) 含む）
