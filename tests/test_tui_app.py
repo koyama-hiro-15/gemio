@@ -11,7 +11,7 @@ from textual.widgets import Collapsible, Footer, Static, TextArea
 
 from gemio.app import AppConfig, GemioController
 from gemio.core.llm_types import LLMResponse
-from gemio.tui import GemioApp, MaterialsModal
+from gemio.tui import GemioApp
 from tests.helpers.fake_client import FakeLLMClient
 from gemio.tui.widgets import (
     ActivityBar,
@@ -187,14 +187,25 @@ async def test_user_prompt_renders_raw_plain_text_while_assistant_renders_markdo
         assert len(list(app.timeline.query(TurnWidget))) == 0
 
 
-async def test_slash_commands_header_updates_and_materials_management(tmp_path):
+async def test_slash_commands_header_updates_and_clear_invalid_args(tmp_path):
     """
     1. ヘッダーにWeb検索バッジ(#hdr-web)が存在せず、/edit と /model が即時ヘッダーに反映されること
-    2. /materials で MaterialsModal が開き、/materials rm / /materials clear で削除でき、
-       ヘッダーの M: カウンタへ即座に反映されること
+    2. /clear --all 等の廃止オプション指定時はエラー通知され、セッションがリセットされないこと
+    3. 引数なしの /clear でセッションが正常リセットされること
     """
+    from gemio.core.context import ChatTurn
+    from gemio.core.llm_types import ChatMessage
+
     cfg = AppConfig(project_path=tmp_path)
     ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    ctrl.chat_session.history.append_turn(
+        ChatTurn(
+            turn_id="t1",
+            user_prompt="テスト",
+            contents=[ChatMessage.user("テスト"), ChatMessage.assistant("応答")],
+            assistant_response="応答",
+        )
+    )
     app = GemioApp(ctrl)
 
     async with app.run_test(size=(80, 24)) as pilot:
@@ -211,28 +222,17 @@ async def test_slash_commands_header_updates_and_materials_management(tmp_path):
         await pilot.pause()
         assert app.status_header.snapshot.current_model == "gemini-4-argon"
 
-        # /materials で管理モーダルが開くこと
-        ctrl.add_user_material("設計メモ", "前提仕様の内容")
-        app.composer.editor.insert("/materials")
-        await pilot.press("ctrl+j")
-        await pilot.pause()
-        assert isinstance(app.screen, MaterialsModal)
-        await pilot.press("escape")
-        await pilot.pause()
-        assert app.status_header.snapshot.materials_count == 1
-
-        # /materials rm m1 で削除され M:0 になること
-        app.composer.editor.insert("/materials rm m1")
-        await pilot.press("ctrl+j")
-        await pilot.pause()
-        assert app.status_header.snapshot.materials_count == 0
-
-        # /clear --all が正常動作すること
-        ctrl.add_user_material("残存資料", "内容")
+        # /clear --all は廃止オプションのためエラーになり、履歴が消えないこと
         app.composer.editor.insert("/clear --all")
         await pilot.press("ctrl+j")
         await pilot.pause()
-        assert app.status_header.snapshot.materials_count == 0
+        assert ctrl.chat_session.history.turn_count == 1
+
+        # 引数なしの /clear で履歴がリセットされること
+        app.composer.editor.insert("/clear")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert ctrl.chat_session.history.turn_count == 0
 
 
 async def test_thread_modal_bridge_and_esc_safe_turn_cancel(tmp_path):
@@ -438,60 +438,6 @@ async def test_thinking_model_enables_thoughts_and_displays_in_activity_group(tm
         col = ag.query_one(Collapsible)
         assert "Thinking (1)" in str(col.title)
         assert turns[0].assistant_card.response_text == "最終的な結論です。"
-
-
-async def test_manual_material_registered_via_modal_is_injected_into_chat_turn(
-    tmp_path,
-):
-    """
-    MaterialsModal から手動登録した作業前提資料がヘッダー M:1 へ反映され、
-    続く通常対話ターンのプロンプト先頭へ自動注入されること
-    """
-    from textual.widgets import Input, TabbedContent
-    from gemio.core.llm_types import LLMResponse
-    from tests.helpers.fake_client import FakeLLMClient
-
-    created: list[FakeLLMClient] = []
-    factory = FakeLLMClient.make_factory(
-        created_clients=created,
-        responses=[LLMResponse(text="PEP 735 の形式に基づいて設定を案内しました。")],
-    )
-    cfg = AppConfig(project_path=tmp_path)
-    ctrl = GemioController(cfg, client_factory=factory)
-    fake_client = created[0]
-
-    app = GemioApp(ctrl)
-    async with app.run_test(size=(90, 28)) as pilot:
-        app.composer.editor.insert("/materials")
-        await pilot.press("ctrl+j")
-        await pilot.pause()
-        assert isinstance(app.screen, MaterialsModal)
-
-        app.screen.query_one("#materials-tabs", TabbedContent).active = "tab-mat-add"
-        await pilot.pause()
-        app.screen.query_one("#mat-add-title", Input).value = "PEP 735 Dependency Groups"
-        app.screen.query_one("#mat-add-content", TextArea).load_text(
-            "[dependency-groups]\ndev = ['pytest>=9.0']"
-        )
-        await pilot.pause()
-        await pilot.click("#btn-mat-add-submit")
-        await pilot.pause()
-        await pilot.click("#btn-close")
-        await pilot.pause()
-
-        assert app.status_header.snapshot.materials_count == 1
-
-        app.composer.editor.insert("この仕様で設定して")
-        await pilot.press("ctrl+j")
-        await app.workers.wait_for_complete()
-        await pilot.pause()
-
-        assert len(fake_client.generate_calls) == 1
-        sent_text = fake_client.generate_calls[0].messages[0].text
-        assert "【作業前提資料】" in sent_text
-        assert "PEP 735 Dependency Groups" in sent_text
-        assert "[dependency-groups]" in sent_text
-        assert "【ユーザーの指示】\nこの仕様で設定して" in sent_text
 
 
 async def test_compact_command_immediately_updates_header_and_token_modal(tmp_path):

@@ -40,7 +40,7 @@ class SandboxCommand:
 class ClearCommand:
     """対話セッションリセットコマンド (/clear, /reset, /new)。"""
 
-    clear_materials: bool = False
+    invalid_args: str = ""
 
 
 @dataclass(frozen=True)
@@ -69,14 +69,6 @@ class ThinkingCommand:
     """思考の深度設定コマンド (/thinking, /think [level])。level=None は選択UI表示を表す。"""
 
     level: str | None = None
-
-
-@dataclass(frozen=True)
-class MaterialsCommand:
-    """作業前提資料管理コマンド (/materials [clear | rm <id>])。"""
-
-    action: Literal["open", "clear", "remove"] = "open"
-    target: str = ""
 
 
 @dataclass(frozen=True)
@@ -122,7 +114,6 @@ ParsedInput = Union[
     TrustModeCommand,
     ModelCommand,
     ThinkingCommand,
-    MaterialsCommand,
     CopyCommand,
     CompactCommand,
     RewindCommand,
@@ -166,9 +157,9 @@ def parse_slash_command(raw_input: str) -> ParsedInput | None:
     if lower in {"/clear", "/reset", "/new"} or lower.startswith(
         ("/clear ", "/reset ", "/new ")
     ):
-        parts = lower.split()
-        clear_mats = any(arg in {"-a", "--all"} for arg in parts[1:])
-        return ClearCommand(clear_materials=clear_mats)
+        parts = stripped.split(maxsplit=1)
+        extra = parts[1].strip() if len(parts) > 1 else ""
+        return ClearCommand(invalid_args=extra)
 
     if lower == "/edit" or lower.startswith("/edit "):
         parts = lower.split()
@@ -193,22 +184,6 @@ def parse_slash_command(raw_input: str) -> ParsedInput | None:
         if len(parts) > 1 and parts[1].strip():
             return ThinkingCommand(level=parts[1].strip())
         return ThinkingCommand(level=None)
-
-    if lower in {"/materials", "/mat", "/mats"} or lower.startswith(
-        ("/materials ", "/mat ", "/mats ")
-    ):
-        parts = stripped.split(maxsplit=2)
-        if len(parts) == 1:
-            return MaterialsCommand(action="open")
-        sub = parts[1].strip().lower()
-        if sub in {"clear", "-c", "--clear"}:
-            return MaterialsCommand(action="clear")
-        if sub in {"rm", "remove", "del", "delete"}:
-            target = parts[2].strip() if len(parts) > 2 else ""
-            if target:
-                return MaterialsCommand(action="remove", target=target)
-            return MaterialsCommand(action="open")
-        return MaterialsCommand(action="open")
 
     if lower in {"/copy", "/cp"}:
         return CopyCommand()
@@ -253,7 +228,6 @@ __all__ = [
     "EditModeCommand",
     "ExitCommand",
     "HelpCommand",
-    "MaterialsCommand",
     "ModelCommand",
     "ParsedInput",
     "RedrawCommand",

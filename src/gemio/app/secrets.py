@@ -9,7 +9,7 @@ from pathlib import Path
 import threading
 from typing import Iterable, Literal
 
-from gemio.core.context.materials import compute_sha256
+from gemio.core.utils import compute_sha256
 from gemio.core.tools.loader import ProjectToolCandidate
 
 TrustStatus = Literal["trusted", "new", "modified"]

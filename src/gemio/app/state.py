@@ -35,7 +35,6 @@ class SessionSnapshot:
     context_tokens: int = 0
     cumulative_tokens: int = 0
     total_api_calls: int = 0
-    materials_count: int = 0
     turn_count: int = 0
     has_summary: bool = False
     active_skills: tuple[str, ...] = ()

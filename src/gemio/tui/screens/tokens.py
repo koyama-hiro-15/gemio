@@ -48,18 +48,13 @@ class TokenUsageModal(ModalScreen[str | None]):
                 classes="modal-data-table",
             )
             with Horizontal(classes="modal-buttons"):
-                yield Button("資料管理 (/materials)", id="btn-materials", variant="default", compact=True)
                 yield Button("履歴クリア (/clear)", id="btn-clear", variant="warning", compact=True)
-                yield Button("資料含め全クリア", id="btn-clear-all", variant="error", compact=True)
                 yield Button("閉じる (Esc)", id="btn-close", variant="primary", compact=True)
 
     def on_mount(self) -> None:
         u = self.token_usage
         ctx_tokens = int(u.get("last_prompt_tokens", 0))
         history_msgs = int(u.get("chat_history_messages", 0))
-        materials_cnt = int(
-            u.get("materials_count", u.get("search_materials_count", 0))
-        )
 
         summary = Text()
         summary.append("直近コンテキスト量: ", style="bold cyan")
@@ -88,7 +83,7 @@ class TokenUsageModal(ModalScreen[str | None]):
             )
 
         summary.append(
-            f"会話履歴要素数: {history_msgs} 件  |  保持中の作業前提資料: {materials_cnt} 件",
+            f"会話履歴要素数: {history_msgs} 件",
             style="dim",
         )
         self.query_one("#token-summary-box", Static).update(summary)
@@ -133,12 +128,8 @@ class TokenUsageModal(ModalScreen[str | None]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
-        if event.button.id == "btn-materials":
-            self.dismiss("materials")
-        elif event.button.id == "btn-clear":
+        if event.button.id == "btn-clear":
             self.dismiss("clear")
-        elif event.button.id == "btn-clear-all":
-            self.dismiss("clear_all")
         else:
             self.dismiss(None)
 

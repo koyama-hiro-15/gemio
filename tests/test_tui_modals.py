@@ -20,7 +20,6 @@ from gemio.tui import (
     HelpModal,
     IterationLimitModal,
     LinkActionModal,
-    MaterialsModal,
     ModelSelectModal,
     ProjectToolsTrustModal,
     SandboxStatusModal,
@@ -264,9 +263,19 @@ async def test_help_model_tokens_modals_and_command_palette(tmp_path):
     F1 (HelpModal), F2 (ModelSelectModal), /tokens (TokenUsageModal からのクリア実行),
     /trust on (TrustConsentModal 同意), および Ctrl+P (CommandPalette) が正常に動作すること
     """
+    from gemio.core.context import ChatTurn
+    from gemio.core.llm_types import ChatMessage
+
     cfg = AppConfig(project_path=tmp_path)
     ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
-    ctrl.chat_session.materials.add_user_document("q", "content")
+    ctrl.chat_session.history.append_turn(
+        ChatTurn(
+            turn_id="t1",
+            user_prompt="q",
+            contents=[ChatMessage.user("q"), ChatMessage.assistant("a")],
+            assistant_response="a",
+        )
+    )
     app = GemioApp(ctrl)
 
     async with app.run_test(size=(80, 24)) as pilot:
@@ -291,14 +300,14 @@ async def test_help_model_tokens_modals_and_command_palette(tmp_path):
         await pilot.pause()
         assert ctrl.current_model == "gemini-4-carbon"
 
-        # 3. /tokens -> TokenUsageModal -> [資料含め全クリア] ボタン押下
+        # 3. /tokens -> TokenUsageModal -> [履歴クリア] ボタン押下
         app.composer.editor.insert("/tokens")
         await pilot.press("ctrl+j")
         await pilot.pause()
         assert isinstance(app.screen, TokenUsageModal)
-        await pilot.click("#btn-clear-all")
+        await pilot.click("#btn-clear")
         await pilot.pause()
-        assert len(ctrl.chat_session.materials) == 0
+        assert ctrl.chat_session.history.turn_count == 0
 
         # 4. /trust on -> TrustConsentModal -> [同意して有効化] ボタン押下
         app.composer.editor.insert("/trust on")
@@ -415,12 +424,6 @@ async def test_modals_fit_content_height_and_keep_buttons_visible(
                 ),
                 ToolQuotaEditModal("tavily", 5, 20),
                 HelpModal(),
-                MaterialsModal(
-                    list_callback=ctrl.list_materials,
-                    add_callback=ctrl.add_user_material,
-                    remove_callback=ctrl.remove_material,
-                    clear_callback=ctrl.clear_materials,
-                ),
                 ToolsModal(
                     list_toolsets_callback=ctrl.list_toolsets_status,
                     toggle_toolset_callback=ctrl.set_toolset_enabled,
@@ -441,7 +444,6 @@ async def test_modals_fit_content_height_and_keep_buttons_visible(
                 modal,
                 (
                     HelpModal,
-                    MaterialsModal,
                     ToolsModal,
                     FilePreviewModal,
                     ModelSelectModal,
@@ -553,70 +555,6 @@ async def test_model_select_modal_fetches_dynamic_catalog_with_fixed_height(
         await pilot.press("enter")
         await pilot.pause()
         assert ctrl.current_model == "gemini-flash-latest"
-
-
-async def test_materials_modal_diagnosis_sanitization_add_and_remove(tmp_path):
-    """
-    MaterialsModal にて:
-    1. 機密情報入力時は登録ボタンが無効化されること
-    2. ローカルパス入力時は注意表示のみで登録可能であり、不可視文字入力時に [無害化] で除去できること
-    3. 手動追加後に一覧テーブルへ反映され、選択削除できること
-    """
-    from textual.widgets import Button, TabbedContent, TextArea
-
-    cfg = AppConfig(project_path=tmp_path)
-    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
-    app = GemioApp(ctrl)
-
-    async with app.run_test(size=(100, 32)) as pilot:
-        mat_modal = MaterialsModal(
-            list_callback=ctrl.list_materials,
-            add_callback=ctrl.add_user_material,
-            remove_callback=ctrl.remove_material,
-            clear_callback=ctrl.clear_materials,
-            forbidden_paths=[str(tmp_path)],
-        )
-        app.push_screen(mat_modal)
-        await pilot.pause()
-        mat_modal.query_one("#materials-tabs", TabbedContent).active = "tab-mat-add"
-        await pilot.pause()
-
-        ta = mat_modal.query_one("#mat-add-content", TextArea)
-        add_btn = mat_modal.query_one("#btn-mat-add-submit", Button)
-        sanitize_btn = mat_modal.query_one("#btn-mat-sanitize", Button)
-
-        # 機密情報入力時は登録ボタンがブロック(disabled)されること
-        fake_secret = "AI" + "za" + ("K" * 28)
-        ta.load_text(f"APIキー: {fake_secret}")
-        await pilot.pause()
-        assert add_btn.disabled is True
-
-        # ローカルパスと不可視文字のみにすると登録可能になり、無害化ボタンで除去できること
-        ta.load_text(f"参照: {tmp_path}/guide.md\u200b の内容")
-        await pilot.pause()
-        assert add_btn.disabled is False
-        assert sanitize_btn.disabled is False
-
-        await pilot.click("#btn-mat-sanitize")
-        await pilot.pause()
-        assert "\u200b" not in ta.text
-        assert sanitize_btn.disabled is True
-
-        mat_modal.query_one("#mat-add-title", Input).value = "手動登録テスト"
-        ta.load_text("公式仕様メモ")
-        await pilot.pause()
-        await pilot.click("#btn-mat-add-submit")
-        await pilot.pause()
-
-        assert len(ctrl.list_materials()) == 1
-        table = mat_modal.query_one("#materials-table", DataTable)
-        assert table.row_count == 1
-
-        await pilot.click("#btn-mat-remove")
-        await pilot.pause()
-        assert len(ctrl.list_materials()) == 0
-        mat_modal.dismiss(True)
-        await pilot.pause()
 
 
 async def test_tui_onboarding_tofu_secret_quota_and_tools_modal_workflow(tmp_path):
@@ -731,63 +669,6 @@ async def test_tui_onboarding_tofu_secret_quota_and_tools_modal_workflow(tmp_pat
         await pilot.click("#btn-close")
         await pilot.pause()
         assert not isinstance(app.screen, ToolsModal)
-
-
-async def test_materials_modal_multiline_paste_undo_and_redo_without_crash(tmp_path):
-    """
-    MaterialsModal の本文欄 (#mat-add-content) でも SafeTextArea が使用されており、
-    スクロールバーが表示される行数の複数行テキストをペーストした後に Ctrl+Z / Ctrl+Y を行っても
-    クラッシュせず正常に復元されること
-    """
-    from textual import events
-    from textual.widgets import TabbedContent, TextArea
-
-    from gemio.tui.widgets import SafeTextArea
-
-    cfg = AppConfig(project_path=tmp_path)
-    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
-    app = GemioApp(ctrl)
-
-    async with app.run_test(size=(100, 32)) as pilot:
-        mat_modal = MaterialsModal(
-            list_callback=ctrl.list_materials,
-            add_callback=ctrl.add_user_material,
-            remove_callback=ctrl.remove_material,
-            clear_callback=ctrl.clear_materials,
-        )
-        app.push_screen(mat_modal)
-        await pilot.pause()
-        mat_modal.query_one("#materials-tabs", TabbedContent).active = "tab-mat-add"
-        await pilot.pause()
-
-        ta = mat_modal.query_one("#mat-add-content", TextArea)
-        assert isinstance(ta, SafeTextArea)
-        ta.focus()
-        await pilot.pause()
-
-        pasted = "\n".join(f"material line {i}" for i in range(20))
-        await ta._on_paste(events.Paste(pasted))
-        await pilot.pause()
-        assert ta.document.line_count == 20
-        assert ta.show_vertical_scrollbar is True
-
-        await pilot.press("ctrl+z")
-        await pilot.pause()
-        assert ta.text == ""
-        assert ta.cursor_location == (0, 0)
-        assert ta.show_vertical_scrollbar is False
-
-        await pilot.press("ctrl+y")
-        await pilot.pause()
-        assert ta.text == pasted
-        assert ta.document.line_count == 20
-
-        await pilot.press("ctrl+z")
-        await pilot.pause()
-        assert ta.text == ""
-
-        mat_modal.dismiss(False)
-        await pilot.pause()
 
 
 async def test_openai_provider_model_modal_raw_input_and_welcome_banner(tmp_path):

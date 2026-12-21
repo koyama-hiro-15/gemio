@@ -84,28 +84,13 @@ class GemioCommandProvider(Provider):
             ),
             (
                 "Session: 対話履歴をリセット・新規セッション開始 (/clear)",
-                "作業前提資料を維持したまま会話履歴とトークン統計をリセットします",
-                lambda: app._execute_clear_session(clear_materials=False),
-            ),
-            (
-                "Session: 作業前提資料も含めて完全リセット (/clear --all)",
-                "会話履歴・トークン統計・作業前提資料をすべて初期状態に戻します",
-                lambda: app._execute_clear_session(clear_materials=True),
+                "会話履歴とトークン統計をリセットして新しいセッションを開始します",
+                app._execute_clear_session,
             ),
             (
                 "Tools: 拡張ツール & ガバナンス管理画面を開く (/tools)",
                 "ツールセットの有効/無効切替、APIキー設定、呼び出し回数上限の管理を行います",
                 app.action_show_tools,
-            ),
-            (
-                "Materials: 作業前提資料の管理画面を開く (/materials)",
-                "作業前提資料の一覧閲覧・手動追加・削除・全クリアを行います",
-                app.action_show_materials,
-            ),
-            (
-                "Materials: 保持中の作業前提資料をすべて破棄 (/materials clear)",
-                "セッション内の作業前提資料をすべてクリアします",
-                app._clear_materials_action,
             ),
             (
                 "Exit: Gemio を終了 (/exit)",

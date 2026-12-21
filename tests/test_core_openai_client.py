@@ -492,8 +492,6 @@ def test_openai_client_preserves_provider_extra_fields_roundtrip_without_side_ef
         assert asst_tool_msg["tool_calls"][1]["function"]["arguments"] == "{}"
 
         # ターン2: 前ターンの通常応答 (extra_content付き) も保持されて送信されること
-        # （作業前提資料が存在し user メッセージに with_text() が走っても assistant 側は破壊されない）
-        agent.session.materials.add_user_document("メモ", "これは作業前提資料です。")
         res2 = agent.process_prompt("ありがとう", on_log_append=lambda *_: None)
         assert res2.response_text == "了解しました。"
 

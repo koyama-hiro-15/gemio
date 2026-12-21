@@ -153,7 +153,7 @@ def test_project_and_developer_project_agent_toolsets_match_agent_tools(tmp_path
 def test_core_system_instructions_isolation_and_dynamic_prompt_composer():
     """
     1. gemio.__version__ が定義されていること
-    2. core の DEFAULT_SYSTEM_INSTRUCTION が汎用ルール（外部情報の推測禁止・作業前提資料）のみを持ち、
+    2. core の DEFAULT_SYSTEM_INSTRUCTION が汎用ルール（外部情報の推測禁止）のみを持ち、
        上位レイヤー（project / cli）固有のツール名やコマンド名を含まないこと
     3. SystemPromptComposer が base -> extra_sections -> tool_catalog -> skills の順で動的に合成すること
     """
@@ -164,7 +164,7 @@ def test_core_system_instructions_isolation_and_dynamic_prompt_composer():
     assert pyproject_data["project"]["version"] == gemio.__version__
 
     assert "【外部情報および不確実な事実に関するルール】" in DEFAULT_SYSTEM_INSTRUCTION
-    assert "【作業前提資料の取り扱いに関するルール】" in DEFAULT_SYSTEM_INSTRUCTION
+    assert "【作業前提資料の取り扱いに関するルール】" not in DEFAULT_SYSTEM_INSTRUCTION
     for leaked_term in (
         "ask_user",
         "syntax_check",

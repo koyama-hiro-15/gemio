@@ -333,7 +333,7 @@ def test_chat_agent_token_usage_integration():
     assert usage["chat_api_calls"] == 2
     assert usage["chat_history_messages"] == 4
 
-    summary = session.reset(clear_materials=False, token_tracker=client.token_tracker)
+    summary = session.reset(token_tracker=client.token_tracker)
     assert summary["cleared_messages"] == 4
     assert summary["previous_context_tokens"] == 1500
     assert agent.get_token_usage()["last_prompt_tokens"] == 0

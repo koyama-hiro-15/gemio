@@ -350,14 +350,12 @@ class TokenUsageTracker:
     def get_snapshot(
         self,
         history_messages: int = 0,
-        materials_count: int = 0,
     ) -> dict[str, int]:
         """
-        現在のコンテキスト量、累積トークン量、API呼び出し回数、および履歴・資料件数のスナップショット辞書を返します。
+        現在のコンテキスト量、累積トークン量、API呼び出し回数、および履歴件数のスナップショット辞書を返します。
         """
         snapshot = dict(self._usage)
         snapshot["chat_history_messages"] = history_messages
-        snapshot["materials_count"] = materials_count
         return snapshot
 
 

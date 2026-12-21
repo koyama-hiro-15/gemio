@@ -16,7 +16,6 @@ from gemio.app import (
     ExitCommand,
     GemioController,
     HelpCommand,
-    MaterialsCommand,
     ModelCommand,
     RedrawCommand,
     RewindCommand,
@@ -100,7 +99,7 @@ def test_app_config_validation_and_approval_resolution(tmp_path):
 
 
 def test_parse_slash_command_all_variants():
-    """スラッシュコマンドパーサが全コマンド（/materials 含む）・エイリアス・通常入力を正確に構造化すること"""
+    """スラッシュコマンドパーサが全コマンド・エイリアス・通常入力を正確に構造化すること"""
     assert parse_slash_command("   \n\t  ") is None
 
     assert parse_slash_command("/exit") == ExitCommand()
@@ -115,9 +114,9 @@ def test_parse_slash_command_all_variants():
     assert parse_slash_command("/sandbox") == SandboxCommand()
     assert parse_slash_command("/status") == SandboxCommand()
 
-    assert parse_slash_command("/clear") == ClearCommand(clear_materials=False)
-    assert parse_slash_command("/reset --all") == ClearCommand(clear_materials=True)
-    assert parse_slash_command("/new -a") == ClearCommand(clear_materials=True)
+    assert parse_slash_command("/clear") == ClearCommand()
+    assert parse_slash_command("/reset --all") == ClearCommand(invalid_args="--all")
+    assert parse_slash_command("/new -a") == ClearCommand(invalid_args="-a")
 
     assert parse_slash_command("/edit") == EditModeCommand(enable=None)
     assert parse_slash_command("/edit on") == EditModeCommand(enable=True)
@@ -129,18 +128,6 @@ def test_parse_slash_command_all_variants():
 
     assert parse_slash_command("/model") == ModelCommand(target_model=None)
     assert parse_slash_command("/model 3.8") == ModelCommand(target_model="3.8")
-
-    # /materials [clear | rm <id>]
-    assert parse_slash_command("/materials") == MaterialsCommand(action="open")
-    assert parse_slash_command("/mat") == MaterialsCommand(action="open")
-    assert parse_slash_command("/materials clear") == MaterialsCommand(action="clear")
-    assert parse_slash_command("/mat --clear") == MaterialsCommand(action="clear")
-    assert parse_slash_command("/materials rm m1") == MaterialsCommand(
-        action="remove", target="m1"
-    )
-    assert parse_slash_command("/mat del 2") == MaterialsCommand(
-        action="remove", target="2"
-    )
 
     assert parse_slash_command("/copy") == CopyCommand()
     assert parse_slash_command("/redraw") == RedrawCommand()
@@ -159,12 +146,15 @@ def test_parse_slash_command_all_variants():
         action="disable", target="my_ts"
     )
 
-    # 旧 /search および /web は廃止され通常プロンプト扱いになること
+    # 旧 /search, /web, /materials は廃止され通常プロンプト扱いになること
     assert parse_slash_command("/search Python 3.15") == ChatPromptInput(
         text="/search Python 3.15"
     )
     assert parse_slash_command("/web on") == ChatPromptInput(
         text="/web on"
+    )
+    assert parse_slash_command("/materials") == ChatPromptInput(
+        text="/materials"
     )
     assert parse_slash_command("/etc/hosts の設定形式を教えて") == ChatPromptInput(
         text="/etc/hosts の設定形式を教えて"
@@ -203,10 +193,10 @@ def test_controller_dev_mode_and_trust_consent_lifecycle(tmp_path):
         assert ctrl.get_snapshot().approval_badge_text == "TRUST"
 
 
-def test_controller_materials_management_and_secret_blocking(tmp_path):
+def test_controller_callbacks_mode_switching_and_session_reset(tmp_path):
     """
-    GemioController の資料管理API（list_materials, add_user_material, remove_material, clear_materials）と
-    機密混入時の登録ブロック、およびセッションリセット連携が正しく動作すること
+    GemioController の対話コールバック委譲、モード・モデル切替、
+    およびセッションリセット連携が正しく動作すること
     """
     skill_dir = tmp_path / ".gemio" / "skills" / "sample-skill"
     skill_dir.mkdir(parents=True)
@@ -235,32 +225,9 @@ def test_controller_materials_management_and_secret_blocking(tmp_path):
     assert (enabled, changed) == (True, True)
     assert ctrl.set_model("3.8") == "gemini-3.8-flash"
 
-    # 機密情報を含む手動追加はブロックされること
-    fake_key = "AI" + "za" + ("X" * 28)
-    with pytest.raises(ValueError):
-        ctrl.add_user_material("不正資料", f"api_key={fake_key}")
-
-    # 正常な資料の追加・重複判定・個別削除・全クリア
-    m1, st1 = ctrl.add_user_material("Textual仕様", "Textual 8 の最新 API")
-    assert st1 == "added"
-    assert len(ctrl.list_materials()) == 1
-    _, st_dup = ctrl.add_user_material("別名", "Textual 8 の最新 API")
-    assert st_dup == "duplicate"
-
-    m2, st2 = ctrl.add_user_material("PEP 735", "Dependency groups spec")
-    assert st2 == "added"
-    assert len(ctrl.list_materials()) == 2
-
-    removed = ctrl.remove_material(m1.material_id)
-    assert removed is not None and removed.material_id == m1.material_id
-    assert len(ctrl.list_materials()) == 1
-
-    assert ctrl.clear_materials() == 1
-    assert len(ctrl.list_materials()) == 0
-
     ctrl.skill_manager.activate("sample-skill")
     assert ctrl.get_snapshot().active_skills == ("sample-skill",)
-    ctrl.clear_session(clear_materials=True)
+    ctrl.clear_session()
     assert ctrl.get_snapshot().active_skills == ()
 
 
@@ -1608,9 +1575,6 @@ def test_controller_snapshot_and_clear_session_keep_thinking_level(tmp_path):
     ctrl.clear_session()
     assert ctrl.thinking_level == "medium"
     assert ctrl.chat_agent.thinking_level == "medium"
-    assert ctrl.get_snapshot().thinking_level == "medium"
-
-    ctrl.clear_session(clear_materials=True)
     assert ctrl.get_snapshot().thinking_level == "medium"
 
 

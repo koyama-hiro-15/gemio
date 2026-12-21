@@ -174,13 +174,12 @@ def test_token_usage_tracker_separates_chat_and_compaction_sources():
         usage_metadata=_make_usage(prompt=2500, candidates=200, thoughts=100, cached=1000, total=0)
     )
     tracker.record(resp_chat, source="chat")
-    snap1 = tracker.get_snapshot(history_messages=2, materials_count=1)
+    snap1 = tracker.get_snapshot(history_messages=2)
     assert snap1["last_prompt_tokens"] == 2500
     assert snap1["last_total_tokens"] == 2800
     assert snap1["cumulative_total_tokens"] == 2800
     assert snap1["chat_api_calls"] == 1
     assert snap1["chat_history_messages"] == 2
-    assert snap1["materials_count"] == 1
 
     # 2. 要約圧縮 (compaction) -> last_prompt_tokens(2500) は維持され、累積に加算される
     resp_compact = SimpleNamespace(

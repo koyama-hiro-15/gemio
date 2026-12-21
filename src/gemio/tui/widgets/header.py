@@ -167,7 +167,7 @@ class StatusHeader(Widget):
         thinking_w.tooltip = tooltip
 
         ctx_str = format_compact_tokens(snap.context_tokens)
-        tok_text = f"Ctx:{ctx_str} M:{snap.materials_count}"
+        tok_text = f"Ctx:{ctx_str}"
         if snap.active_skills:
             tok_text += f" S:{len(snap.active_skills)}"
         tok_w.update(tok_text)

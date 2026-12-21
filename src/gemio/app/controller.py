@@ -29,8 +29,6 @@ from gemio.core.context import (
     ChatSession,
     ChatTurn,
     CompactionResult,
-    ReferenceMaterial,
-    diagnose_user_pasted_text,
 )
 from gemio.core.models import (
     DEFAULT_THINKING_LEVEL,
@@ -175,17 +173,6 @@ class GemioController:
             approval_mode=initial_approval_mode,
             circuit_breaker=self.circuit_breaker,
         )
-
-    def get_forbidden_paths_for_diagnosis(self) -> list[str]:
-        """作業前提資料の入力テキスト診断で使用するローカル環境パス一覧を返します。"""
-        paths = [str(self.project_path)]
-        try:
-            home_str = str(Path.home())
-            if home_str:
-                paths.append(home_str)
-        except Exception:
-            pass
-        return paths
 
     def _register_toolset_and_collect_secrets(self, ts: Toolset) -> None:
         self.tool_registry.register_toolset(ts)
@@ -635,10 +622,9 @@ class GemioController:
     # =====================================================================
 
     def get_token_usage(self) -> dict[str, int]:
-        """現在のコンテキスト量・累積トークン量・履歴メッセージ数・前提資料件数を返します。"""
+        """現在のコンテキスト量・累積トークン量・履歴メッセージ数を返します。"""
         return self.token_tracker.get_snapshot(
             history_messages=self.chat_session.history.message_count,
-            materials_count=len(self.chat_session.materials),
         )
 
     def get_snapshot(self) -> SessionSnapshot:
@@ -657,7 +643,6 @@ class GemioController:
             context_tokens=int(usage.get("last_prompt_tokens", 0)),
             cumulative_tokens=int(usage.get("cumulative_total_tokens", 0)),
             total_api_calls=int(usage.get("total_api_calls", 0)),
-            materials_count=len(self.chat_session.materials),
             turn_count=self.chat_session.history.turn_count,
             has_summary=bool(self.chat_session.history.summary_text),
             active_skills=tuple(self.skill_manager.active_skill_names),
@@ -695,7 +680,7 @@ class GemioController:
         }
 
     # =====================================================================
-    # 5. 設定変更・セッション・作業前提資料操作API
+    # 5. 設定変更・セッション操作API
     # =====================================================================
 
     def set_approval_mode(self, mode: str) -> tuple[str, bool]:
@@ -844,46 +829,7 @@ class GemioController:
         new_model, _ = self.set_model_and_sync_thinking(model_name_or_alias)
         return new_model
 
-    def list_materials(self) -> list[ReferenceMaterial]:
-        """現在保持している作業前提資料のリスト（コピー）を返します。"""
-        return self.chat_session.materials.list_all()
-
-    def add_user_material(
-        self,
-        title: str,
-        content: str,
-    ) -> tuple[ReferenceMaterial, str]:
-        """
-        ユーザー入力テキストを機密診断した上で作業前提資料ストアへ追加します。
-        機密情報が含まれている場合は ValueError を送出します。
-        """
-        cleaned_content = (content or "").strip()
-        if not cleaned_content:
-            raise ValueError("資料本文が空です。")
-
-        diag = diagnose_user_pasted_text(
-            cleaned_content,
-            forbidden_paths=self.get_forbidden_paths_for_diagnosis(),
-        )
-        if diag.has_blocking_secrets:
-            reasons = ", ".join(diag.blocking_secrets)
-            raise ValueError(
-                f"機密情報（{reasons}）が含まれているため登録できません。該当部分を削除してください。"
-            )
-        return self.chat_session.materials.add_user_document(
-            title=title,
-            content=cleaned_content,
-        )
-
-    def remove_material(self, identifier: str | int) -> ReferenceMaterial | None:
-        """番号または material_id ('m1' 等) を指定して作業前提資料を1件削除します。"""
-        return self.chat_session.materials.remove(identifier)
-
-    def clear_materials(self) -> int:
-        """保持しているすべての作業前提資料を破棄し、破棄件数を返します。"""
-        return self.chat_session.materials.clear()
-
-    def clear_session(self, clear_materials: bool = False) -> dict[str, int]:
+    def clear_session(self) -> dict[str, int]:
         """
         対話履歴・トークン統計・有効スキル・動的ツール状態・拒否保留状態・
         セッションクォータカウンタを一括リセットします。
@@ -891,7 +837,6 @@ class GemioController:
         現在のサンプリング設定（`self.sampling` / `self.chat_agent.sampling`）は維持します。
         """
         reset_summary = self.chat_session.reset(
-            clear_materials=clear_materials,
             token_tracker=self.token_tracker,
         )
         self.skill_manager.clear_active()
@@ -910,7 +855,7 @@ class GemioController:
 
     def _refresh_context_tokens_after_compaction(self) -> None:
         """
-        コンテキスト圧縮後の履歴・前提資料・システム指示のトークン数を再計測し、
+        コンテキスト圧縮後の履歴・システム指示のトークン数を再計測し、
         成功した場合のみ token_tracker の直近コンテキスト量（last_prompt_tokens）を更新します。
         失敗時は既存の値を維持します。
         """

@@ -1,15 +1,12 @@
-from dataclasses import fields
-
 from gemio.core.context import (
-    DIAGNOSIS_CAUTION_CHARS,
-    DIAGNOSIS_WARNING_CHARS,
     ChatHistory,
     ChatSession,
     ChatTurn,
     ContextCompactor,
-    MaterialKind,
-    MaterialStore,
-    ReferenceMaterial,
+)
+from gemio.core.utils import (
+    DIAGNOSIS_CAUTION_CHARS,
+    DIAGNOSIS_WARNING_CHARS,
     compute_sha256,
     diagnose_user_pasted_text,
     sanitize_pasted_text,
@@ -135,66 +132,14 @@ def test_chat_history_range_selection_and_clipboard_markdown_extraction():
     assert "**Gemio:**\n回答 3" in md_out
 
 
-def test_material_store_no_local_paths_hash_management_and_display_format():
-    """
-    MaterialStore が物理ファイルパス属性を一切持たず、
-    SHA-256 content_hash 重複防止、source_hash 差し替え更新、get 参照、remove 個別削除、
-    およびプロンプト用・再表示用フォーマットを行うこと
-    """
-    field_names = {f.name for f in fields(ReferenceMaterial)}
-    assert "file_path" not in field_names
-    assert "source_path" not in field_names
-    assert "mtime" not in field_names
-
-    store = MaterialStore()
-    m1, st_m1 = store.add_user_document(
-        title="Python 3.15 新機能",
-        content="PEP 810 の解説本文",
-        created_at="10:00:00",
-    )
-    assert st_m1 == "added" and m1.kind == MaterialKind.USER_DOCUMENT
-
-    # 同一内容の重複追加防止
-    m1_dup, st_dup_m1 = store.add_user_document("別タイトル", "  PEP 810 の解説本文  ")
-    assert st_dup_m1 == "duplicate" and m1_dup.material_id == m1.material_id
-
-    # ユーザー資料の追加・重複防止・source_hash 更新
-    opaque_source_hash = compute_sha256("logical_doc_identifier_1")
-    m2, st_add = store.add_user_document(
-        title="アーキテクチャ仕様メモ",
-        content="初期仕様バージョン1",
-        source_hash=opaque_source_hash,
-        created_at="10:05:00",
-    )
-    assert st_add == "added"
-    assert store.get(2) is m2
-    assert store.get(m1.material_id) is m1
-
-    _, st_dup = store.add_user_document("別名", "初期仕様バージョン1", source_hash=opaque_source_hash)
-    assert st_dup == "duplicate"
-
-    m2_upd, st_upd = store.add_user_document(
-        title="アーキテクチャ仕様メモ",
-        content="改訂仕様バージョン2",
-        source_hash=opaque_source_hash,
-        created_at="10:10:00",
-    )
-    assert st_upd == "updated" and m2_upd.content == "改訂仕様バージョン2"
-    assert store.total_char_count == len("PEP 810 の解説本文") + len("改訂仕様バージョン2")
-
-    # プロンプト用およびユーザー再表示用フォーマット検証
-    formatted_prompt = store.format_for_prompt()
-    assert "【作業前提資料】" in formatted_prompt
-    assert opaque_source_hash not in formatted_prompt
-
-    formatted_disp = store.format_for_display()
-    assert "[ユーザー資料] Python 3.15 新機能" in formatted_disp
-    assert "[ユーザー資料] アーキテクチャ仕様メモ" in formatted_disp
-
-    # 個別削除
-    assert store.remove("1").material_id == m1.material_id
-    assert store.remove(m2.material_id) is m2
-    assert len(store) == 0
+def test_compute_sha256_returns_consistent_hex_digest():
+    """compute_sha256 が同一入力に対して決定的な64文字の16進ダイジェストを返すこと"""
+    h1 = compute_sha256("logical_doc_identifier_1")
+    h2 = compute_sha256("logical_doc_identifier_1")
+    h3 = compute_sha256("logical_doc_identifier_2")
+    assert len(h1) == 64
+    assert h1 == h2
+    assert h1 != h3
 
 
 def test_context_compactor_summarizes_old_turns_and_preserves_recent_turns():
@@ -206,7 +151,6 @@ def test_context_compactor_summarizes_old_turns_and_preserves_recent_turns():
     """
     client = FakeLLMClient()
     session = ChatSession()
-    session.materials.add_user_document("前提ルール", "テスト必須")
 
     # ターン2件のみ -> keep_recent_turns=2 ではAPI呼び出しなしでスキップされること
     session.history.append_turn(_build_sample_turn("t1", "調査して", "調査完了", tool_name="find_files"))
@@ -264,59 +208,34 @@ def test_context_compactor_summarizes_old_turns_and_preserves_recent_turns():
     assert empty_res.compacted is False
     assert session.history.turn_count == 3
 
-    # export_context_markdown で前提資料＋要約＋選択ターンが一括出力できること
-    exported = session.export_context_markdown(last_n=1, include_summary=True, include_materials=True)
-    assert "## 作業前提資料" in exported
+    # export_context_markdown で要約＋選択ターンが一括出力できること
+    exported = session.export_context_markdown(last_n=1, include_summary=True)
     assert "## これまでの対話の要約" in exported
     assert "ドキュメント更新" in exported
 
 
-def test_chat_session_injects_materials_without_polluting_history():
+def test_chat_session_build_request_contents_and_reset():
     """
-    ChatSession.build_request_contents が直近のユーザー指示の先頭にのみ作業前提資料を注入し、
-    履歴本体（ChatTurn）を一切肥大化させないこと、および reset が正しく動作すること
+    ChatSession.build_request_contents が履歴と pending_contents を非破壊で結合すること、
+    および reset が履歴とトークン統計を正しくリセットすること
     """
     tracker = TokenUsageTracker()
     session = ChatSession()
-    session.materials.add_user_document(title="設計ルール", content="依存方向は単方向とすること。")
 
     pending = [ChatMessage.user("モジュールを作成して")]
     req_contents = session.build_request_contents(pending_contents=pending)
 
     assert len(req_contents) == 1
-    sent_text = req_contents[0].text
-    assert "【作業前提資料】" in sent_text
-    assert "依存方向は単方向とすること。" in sent_text
-    assert "【ユーザーの指示】\nモジュールを作成して" in sent_text
+    assert req_contents[0].text == "モジュールを作成して"
     assert pending[0].text == "モジュールを作成して"
 
     session.history.append_turn(
         _build_sample_turn("t1", "モジュールを作成して", "作成しました。")
     )
-    summary_keep = session.reset(clear_materials=False, token_tracker=tracker)
-    assert summary_keep["cleared_messages"] == 2
-    assert summary_keep["retained_materials"] == 1
-
-    # 同一ターンのツール呼び出しループ途中で資料を追加した場合、直後のリクエスト先頭に即反映されること
-    pending_loop = [
-        ChatMessage.user("最新仕様で実装して"),
-        ChatMessage.assistant(
-            tool_calls=[ToolCall(name="read_file", arguments={"file_path": "main.py"})]
-        ),
-        ChatMessage.tool_result("read_file", "ok"),
-    ]
-    session.materials.add_user_document(title="追加API仕様", content="v2 の新シグネチャ")
-    loop_contents = session.build_request_contents(pending_contents=pending_loop)
-    assert len(loop_contents) == 3
-    assert "追加API仕様" in loop_contents[0].text
-    assert "v2 の新シグネチャ" in loop_contents[0].text
-    assert "【ユーザーの指示】\n最新仕様で実装して" in loop_contents[0].text
-    assert loop_contents[2].role == "tool"
-    assert loop_contents[2].tool_results[0].name == "read_file"
-
-    summary_clear = session.reset(clear_materials=True, token_tracker=tracker)
-    assert summary_clear["cleared_materials"] == 2
-    assert len(session.materials) == 0
+    summary = session.reset(token_tracker=tracker)
+    assert summary["cleared_messages"] == 2
+    assert session.history.turn_count == 0
+    assert session.history.message_count == 0
 
 
 def test_diagnose_user_pasted_text_blocks_secrets_warns_paths_and_sanitizes(tmp_path):

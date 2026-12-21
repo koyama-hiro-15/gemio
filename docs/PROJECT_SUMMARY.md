@@ -657,3 +657,17 @@
   - **ドキュメント同期（Stage 3）・検証**:
     - 設計書 `#027` を `実装済み` へ更新し、`#023` / `#025` へ後続仕様注記（相互リンク付き、`#023`・`#025` は `一部更新（#027 参照）`）、`docs/README.md`・`docs/PROJECT_SUMMARY.md`・`manuals/{01,07,08}_*.md` を最新仕様へ同期。
     - `tests/` 全 18 モジュール・**全 466 テスト PASS**（失敗 0・エラー 0）を確認（`test_architecture_boundaries.py` の AST 境界ガード含む）。
+- **2026年12月21日**: 作業前提資料機能（`MaterialStore` / `/materials` / `MaterialsModal`）の廃止および共通ユーティリティの `src/gemio/core/utils.py` への移設整理（`v0.5.0`）
+  - **背景・理由**:
+    - ロングコンテキスト性能向上により通常プロンプトとの差別化が薄れた一方、毎ターンの直近ユーザー発話先頭への暗黙注入が過剰な意識付け・ノイズ・違和感およびキャッシュ効率悪化を招いていたため、作業前提資料機能そのものを廃止し、他モジュールから利用されている共通ユーティリティのみを整理して残す方針とした。
+  - **Core 層・共通ユーティリティ移設 (`src/gemio/core/utils.py` 新設, `core/context/materials.py` 廃止)**:
+    - `compute_sha256`、`sanitize_pasted_text`、`diagnose_user_pasted_text`（および `InputTextDiagnosis`, `DIAGNOSIS_CAUTION_CHARS`, `DIAGNOSIS_WARNING_CHARS`, `SizeLevel`）を新規の中立モジュール `src/gemio/core/utils.py` へ移設し、`app/secrets.py`、`core/tools/guard.py`、`examples/tools/tavily_search.py` のインポート元を更新（`gemio.core` / `gemio` からの再エクスポートは維持、`test_architecture_boundaries.py` の中立モジュール検証にも追加）。
+    - `MaterialKind` / `ReferenceMaterial` / `MaterialStore` を廃止し、`ChatSession` から `materials` 属性・`build_request_contents()` での自動注入・`export_context_markdown(include_materials=...)`・`reset(clear_materials=...)` を削除。
+    - `DEFAULT_SYSTEM_INSTRUCTION`（`core/prompts.py`）から `【作業前提資料の取り扱いに関するルール】` を削除し、`TokenUsageTracker.get_snapshot()` / `ChatAgent.get_token_usage()` から `materials_count` を削除。
+  - **App / TUI 層整理 (`src/gemio/app/`, `src/gemio/tui/`)**:
+    - `MaterialsCommand`（`/materials`, `/mat`, `/mats`）および `GemioController` の資料管理 API（`list_materials`, `add_user_material`, `remove_material`, `clear_materials`, `get_forbidden_paths_for_diagnosis`）、`SessionSnapshot.materials_count` を削除。
+    - `/clear --all`（`-a`）オプションを廃止し、`ClearCommand(invalid_args=...)` により不明な引数が渡された場合はエラー通知してリセットを実行しない仕様へ変更。
+    - `src/gemio/tui/screens/materials.py`（`MaterialsModal`）および `app.tcss` の専用 CSS を削除し、`StatusHeader` の `M:N` 表示、`TokenUsageModal` の資料管理/全クリアボタン、`HelpModal`・`GemioCommandProvider`・`GemioApp` の該当項目を削除。
+  - **検証・ドキュメント同期**:
+    - 関連テストを更新・整理し、`tests/` 全 18 モジュール・**全 464 テスト PASS**（失敗 0・エラー 0）を確認（`test_architecture_boundaries.py` の AST 境界ガード含む）。
+    - `README.md`、`manuals/{01,02,03,05,07,08,09}_*.md`、`manuals/README.md`、`docs/PROJECT_SUMMARY.md` を最新仕様へ同期（バージョン `0.5.0` 据え置き）。

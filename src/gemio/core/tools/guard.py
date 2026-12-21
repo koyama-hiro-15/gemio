@@ -8,7 +8,7 @@ import sys
 import threading
 from typing import Any, Callable
 
-from gemio.core.context.materials import sanitize_pasted_text
+from gemio.core.utils import sanitize_pasted_text
 from gemio.core.exceptions import AgentExecutionAborted
 from gemio.core.tools.context import (
     ToolRuntimeContext,

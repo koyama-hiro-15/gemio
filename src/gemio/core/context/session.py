@@ -1,32 +1,28 @@
 """
 対話セッション状態（ChatSession）管理モジュール。
 
-ChatHistory（ターン単位の対話履歴）と MaterialStore（作業前提資料ストア）を統合管理し、
-巻き戻し、コンテキスト要約圧縮、コピー・再表示用エクスポート、および
-履歴本体を肥大化させない前提資料の先頭インジェクションを提供します。
+ChatHistory（ターン単位の対話履歴）を管理し、巻き戻し、コンテキスト要約圧縮、
+コピー・再表示用エクスポート、およびAPIリクエスト送信用コンテンツ構築を提供します。
 """
 
 from typing import Callable, Sequence
 
 from gemio.core.context.compactor import CompactionResult, ContextCompactor
 from gemio.core.context.history import ChatHistory, ChatTurn
-from gemio.core.context.materials import MaterialStore
 from gemio.core.llm_client import LLMClient, TokenUsageTracker
 from gemio.core.llm_types import ChatMessage
 
 
 class ChatSession:
     """
-    1つの対話セッションの状態（会話履歴＋作業前提資料）を保持・操作するクラス。
+    1つの対話セッションの状態（会話履歴）を保持・操作するクラス。
     """
 
     def __init__(
         self,
         history: ChatHistory | None = None,
-        materials: MaterialStore | None = None,
     ) -> None:
         self.history: ChatHistory = history or ChatHistory()
-        self.materials: MaterialStore = materials or MaterialStore()
 
     def rewind(self, steps: int = 1) -> list[ChatTurn]:
         """指定ターン数だけ対話履歴を安全に巻き戻し、取り消された ChatTurn リストを返します。"""
@@ -55,28 +51,18 @@ class ChatSession:
         *,
         last_n: int | None = None,
         include_summary: bool = True,
-        include_materials: bool = False,
         include_thoughts: bool = False,
     ) -> str:
         """
-        コンテキスト再表示やクリップボードコピー向けに、指定範囲の履歴（および必要に応じ要約・作業前提資料）を
+        コンテキスト再表示やクリップボードコピー向けに、指定範囲の履歴（および必要に応じ要約）を
         整形済み Markdown テキストとして出力します。
         """
-        sections: list[str] = []
-
-        if include_materials and self.materials:
-            sections.append(f"## 作業前提資料\n\n{self.materials.format_for_display()}")
-
         selected_turns = self.history.get_turns(start=start, end=end, last_n=last_n)
-        turns_md = self.history.format_turns_markdown(
+        return self.history.format_turns_markdown(
             turns=selected_turns,
             include_summary=include_summary,
             include_thoughts=include_thoughts,
         )
-        if turns_md:
-            sections.append(turns_md)
-
-        return "\n\n===\n\n".join(sections)
 
     def build_request_contents(
         self,
@@ -84,46 +70,24 @@ class ChatSession:
     ) -> list[ChatMessage]:
         """
         AIモデルへのAPIリクエスト送信用の ChatMessage リスト（スナップショット）を構築します。
-        作業前提資料が存在する場合、末尾から直近のユーザー指示メッセージの先頭へ資料ブロックを合成します。
         対話履歴本体（self.history）および pending_contents の元データは変更せずクリーンに保ちます。
         """
         contents = self.history.to_contents()
         if pending_contents:
             contents.extend(pending_contents)
-
-        if not self.materials:
-            return contents
-
-        formatted_materials = self.materials.format_for_prompt()
-        if not formatted_materials:
-            return contents
-
-        for i in range(len(contents) - 1, -1, -1):
-            msg = contents[i]
-            if msg.role == "user":
-                composed_text = (
-                    f"{formatted_materials}\n\n【ユーザーの指示】\n{msg.text}"
-                )
-                contents[i] = msg.with_text(composed_text)
-                break
-
         return contents
 
     def reset(
         self,
-        clear_materials: bool = False,
         token_tracker: TokenUsageTracker | None = None,
     ) -> dict[str, int]:
         """
-        対話履歴（および指定時は作業前提資料・トークン統計）をリセットし、リセット前の統計サマリを返します。
+        対話履歴（および指定時はトークン統計）をリセットし、リセット前の統計サマリを返します。
         """
         prev_context_tokens = token_tracker.last_prompt_tokens if token_tracker else 0
         prev_total_tokens = token_tracker.cumulative_total_tokens if token_tracker else 0
-        total_mats = len(self.materials)
 
         cleared_messages = self.history.clear()
-        if clear_materials:
-            self.materials.clear()
         if token_tracker is not None:
             token_tracker.reset()
 
@@ -131,6 +95,4 @@ class ChatSession:
             "cleared_messages": cleared_messages,
             "previous_context_tokens": prev_context_tokens,
             "previous_total_tokens": prev_total_tokens,
-            "cleared_materials": total_mats if clear_materials else 0,
-            "retained_materials": 0 if clear_materials else total_mats,
         }

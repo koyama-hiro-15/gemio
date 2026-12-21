@@ -23,7 +23,6 @@ from gemio.app import (
     ExitCommand,
     GemioController,
     HelpCommand,
-    MaterialsCommand,
     ModelCommand,
     RedrawCommand,
     RewindCommand,
@@ -64,7 +63,6 @@ from gemio.tui.screens import (
     HelpModal,
     IterationLimitModal,
     LinkActionModal,
-    MaterialsModal,
     ModelSelectModal,
     ProjectToolsTrustModal,
     SandboxStatusModal,
@@ -491,7 +489,13 @@ class GemioApp(App[int]):
         if isinstance(parsed, SandboxCommand):
             self.action_show_sandbox()
         elif isinstance(parsed, ClearCommand):
-            self._execute_clear_session(clear_materials=parsed.clear_materials)
+            if parsed.invalid_args:
+                self.notify(
+                    f"/clear コマンドに不明な引数 '{parsed.invalid_args}' が指定されました。オプションなしで実行してください。",
+                    severity="error",
+                )
+            else:
+                self._execute_clear_session()
         elif isinstance(parsed, EditModeCommand):
             self._execute_edit_mode(parsed.enable)
         elif isinstance(parsed, TrustModeCommand):
@@ -517,18 +521,11 @@ class GemioApp(App[int]):
                 self._set_toolset_enabled_action(parsed.target, False)
             else:
                 self.action_show_tools()
-        elif isinstance(parsed, MaterialsCommand):
-            if parsed.action == "clear":
-                self._clear_materials_action()
-            elif parsed.action == "remove":
-                self._remove_material_action(parsed.target)
-            else:
-                self.action_show_materials()
         elif isinstance(parsed, ChatPromptInput):
             self._start_chat_worker(parsed.text)
 
     # =====================================================================
-    # 3. 状態変更・セッション・作業前提資料操作ヘルパー
+    # 3. 状態変更・セッション操作ヘルパー
     # =====================================================================
 
     def _switch_model_directly(self, target_model: str) -> None:
@@ -559,28 +556,6 @@ class GemioApp(App[int]):
         else:
             self.notify(f"思考の深度はすでに '{applied}' です。")
 
-    def _clear_materials_action(self) -> None:
-        if self.controller.is_busy:
-            self.notify("AI処理中は資料をクリアできません。", severity="warning")
-            return
-        cleared = self.controller.clear_materials()
-        self.refresh_status()
-        self.notify(f"保持していた作業前提資料（{cleared}件）を破棄しました。")
-
-    def _remove_material_action(self, target: str) -> None:
-        if self.controller.is_busy:
-            self.notify("AI処理中は資料を削除できません。", severity="warning")
-            return
-        removed = self.controller.remove_material(target)
-        if removed is None:
-            self.notify(
-                f"指定された資料 '{target}' が見つかりませんでした。",
-                severity="warning",
-            )
-            return
-        self.refresh_status()
-        self.notify(f"作業前提資料 '{removed.material_id}: {removed.title}' を削除しました。")
-
     def _set_normal_approval_mode(self) -> None:
         _, changed = self.controller.set_approval_mode(APPROVAL_MODE_NORMAL)
         self.refresh_status_and_welcome()
@@ -589,21 +564,16 @@ class GemioApp(App[int]):
         else:
             self.notify("現在はすでに通常承認モードです。")
 
-    def _execute_clear_session(self, clear_materials: bool = False) -> None:
+    def _execute_clear_session(self) -> None:
         if self.controller.is_busy:
             self.notify("AI処理中はセッションをクリアできません。", severity="warning")
             return
-        summary = self.controller.clear_session(clear_materials=clear_materials)
+        summary = self.controller.clear_session()
         snap = self.controller.get_snapshot()
         self.status_header.update_snapshot(snap)
         self.timeline.reset_timeline(snap)
-        mat_note = (
-            f"前提資料 {summary['cleared_materials']}件も破棄"
-            if clear_materials
-            else f"前提資料 {summary['retained_materials']}件を維持"
-        )
         self.notify(
-            f"対話セッションをリセットしました（消去履歴: {summary['cleared_messages']}件 / {mat_note}）。"
+            f"対話セッションをリセットしました（消去履歴: {summary['cleared_messages']}件）。"
         )
 
     def _execute_edit_mode(self, enable: bool | None = None) -> None:
@@ -923,26 +893,6 @@ class GemioApp(App[int]):
         self.refresh_status()
         self.composer.focus_editor()
 
-    def action_show_materials(self) -> None:
-        """作業前提資料管理モーダルを開きます。"""
-        if self.controller.is_busy:
-            self.notify("AI処理中は資料管理を開けません。", severity="warning")
-            return
-        self.push_screen(
-            MaterialsModal(
-                list_callback=self.controller.list_materials,
-                add_callback=self.controller.add_user_material,
-                remove_callback=self.controller.remove_material,
-                clear_callback=self.controller.clear_materials,
-                forbidden_paths=self.controller.get_forbidden_paths_for_diagnosis(),
-            ),
-            callback=self._on_materials_modal_closed,
-        )
-
-    def _on_materials_modal_closed(self, _changed: bool | None) -> None:
-        self.refresh_status()
-        self.composer.focus_editor()
-
     def action_select_model(self) -> None:
         """AIモデル選択モーダルを開きます。"""
         provider_name = self.controller.config.provider
@@ -1001,13 +951,8 @@ class GemioApp(App[int]):
         )
 
     def _on_token_modal_closed(self, action: str | None) -> None:
-        if action == "materials":
-            self.action_show_materials()
-            return
         if action == "clear":
-            self._execute_clear_session(clear_materials=False)
-        elif action == "clear_all":
-            self._execute_clear_session(clear_materials=True)
+            self._execute_clear_session()
         self.composer.focus_editor()
 
     def action_show_sandbox(self) -> None:

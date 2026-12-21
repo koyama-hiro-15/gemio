@@ -14,7 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from gemio.core.context.materials import (
+from gemio.core.utils import (
     diagnose_user_pasted_text,
     sanitize_pasted_text,
 )

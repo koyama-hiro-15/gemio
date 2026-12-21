@@ -177,10 +177,9 @@ class ChatAgent:
         )
 
     def get_token_usage(self) -> dict[str, int]:
-        """現在のコンテキスト量・累積トークン量・履歴メッセージ数・前提資料件数の辞書を返します。"""
+        """現在のコンテキスト量・累積トークン量・履歴メッセージ数の辞書を返します。"""
         return self.client.token_tracker.get_snapshot(
             history_messages=self.session.history.message_count,
-            materials_count=len(self.session.materials),
         )
 
     @staticmethod
