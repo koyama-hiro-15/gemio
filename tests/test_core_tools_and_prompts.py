@@ -16,22 +16,24 @@ from gemio.core.tools import (
     agent_tools,
     extract_tool_summary,
     get_builtin_toolset,
-    get_current_date,
-    get_current_time,
+    get_current_datetime,
     load_project_toolsets,
 )
 from gemio.project import DeveloperProject, Project
 
 
-def test_get_current_date_and_time_and_builtin_toolset():
+def test_get_current_datetime_and_builtin_toolset():
     """日時取得ツールおよび標準 get_builtin_toolset() が正しい形式と設定を返すこと"""
-    assert re.match(r"^\d{4}-\d{2}-\d{2}$", get_current_date())
-    assert re.match(r"^\d{2}:\d{2}:\d{2}$", get_current_time())
-    assert agent_tools == [get_current_date, get_current_time]
+    now_text = get_current_datetime()
+    assert re.match(
+        r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \((Mon|Tue|Wed|Thu|Fri|Sat|Sun)\) [+-]\d{2}:\d{2}$",
+        now_text,
+    )
+    assert agent_tools == [get_current_datetime]
 
     builtin_ts = get_builtin_toolset()
     assert builtin_ts.always_active is True
-    assert [s.func for s in builtin_ts.tools] == [get_current_date, get_current_time]
+    assert [s.func for s in builtin_ts.tools] == [get_current_datetime]
 
 
 def test_tool_registry_and_static_provider_execution():

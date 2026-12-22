@@ -262,8 +262,8 @@ def test_safe_turn_cancellation_preserves_role_integrity_and_kills_subprocess(tm
         responses=[
             LLMResponse(
                 tool_calls=[
-                    ToolCall(name="get_current_date", arguments={}, id="c1"),
-                    ToolCall(name="get_current_time", arguments={}, id="c2"),
+                    ToolCall(name="get_current_datetime", arguments={}, id="c1"),
+                    ToolCall(name="get_current_datetime", arguments={}, id="c2"),
                 ]
             )
         ],

@@ -153,7 +153,7 @@ def test_dynamic_toolset_provider_and_skill_mid_loop_activation(tmp_path):
     assert "request_tools" in initial_tools
     assert "activate_skill" in initial_tools
     assert "ask_user" in initial_tools
-    assert "get_current_date" in initial_tools
+    assert "get_current_datetime" in initial_tools
     assert "write_file" not in initial_tools
     assert "read_file" not in initial_tools
 

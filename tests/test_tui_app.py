@@ -136,7 +136,7 @@ async def test_user_prompt_renders_raw_plain_text_while_assistant_renders_markdo
 
     factory = FakeLLMClient.make_factory(
         responses=[
-            LLMResponse(tool_calls=[ToolCall(name="get_current_date", arguments={})]),
+            LLMResponse(tool_calls=[ToolCall(name="get_current_datetime", arguments={})]),
             LLMResponse(text="確認結果: **すべて正常** です。"),
         ]
     )
@@ -170,7 +170,7 @@ async def test_user_prompt_renders_raw_plain_text_while_assistant_renders_markdo
         assert turn_w.activity_group.display is True
         collapsible = turn_w.activity_group.query_one(Collapsible)
         assert collapsible.collapsed is True
-        assert "get_current_date" in str(collapsible.title)
+        assert "get_current_datetime" in str(collapsible.title)
 
         assert turn_w.assistant_card.display is True
         assert turn_w.assistant_card.response_text == "確認結果: **すべて正常** です。"

@@ -6,7 +6,11 @@ from gemio.project.base import (
     APPROVAL_MODE_EDIT,
     APPROVAL_MODE_NORMAL,
     APPROVAL_MODE_TRUST,
+    MAX_BATCH_FILE_CHARS,
+    MAX_BATCH_TOTAL_CHARS,
     MAX_FIND_RESULTS,
+    MAX_READ_FILE_CHARS,
+    MAX_READ_FILE_LINES,
     MAX_SEARCH_RESULTS,
     MAX_STRUCTURE_ENTRIES,
     AgentExecutionAborted,
@@ -39,30 +43,248 @@ def test_file_read_write_batch_and_metadata(temp_project):
     meta = temp_project.get_file_metadata("test.txt")
     assert isinstance(meta, dict)
     assert meta["size_bytes"] == len(content.encode("utf-8"))
-    assert "md5" in meta and "mtime" in meta
+    assert "md5" in meta and "mtime" in meta and "line_count" in meta
 
 
-def test_search_and_replace_and_preview_file(temp_project):
-    """search_and_replace_file および preview_file が指定範囲・対象箇所を正確に処理すること"""
+def test_search_and_replace_and_read_file_range(temp_project):
+    """search_and_replace_file および read_file の範囲指定（1始まり・両端包含）が正確に動作すること"""
     temp_project.write_file("code.py", "def hello():\n    return 'old'\n")
     replace_res = temp_project.search_and_replace_file("code.py", "return 'old'", "return 'new'")
     assert "成功" in replace_res
     assert "return 'new'" in temp_project.read_file("code.py")
 
     temp_project.write_file("lines.txt", "line 0\nline 1\nline 2\nline 3\nline 4")
-    assert temp_project.preview_file("lines.txt", start_line=1, end_line=3) == "line 1\nline 2"
+    res = temp_project.read_file("lines.txt", start_line=2, end_line=4)
+    lines = res.splitlines()
+    assert lines[0] == "[lines.txt: lines 2-4 / total 5]"
+    assert lines[1:] == ["line 1", "line 2", "line 3"]
+
+
+def test_read_file_full_and_range_specs(temp_project):
+    """
+    read_file の全体読み込み・start_line/end_line 範囲指定（1始まり両端包含・片側指定・
+    start_line=0 補正・境界エラー・空ファイル）が仕様通りに動作すること
+    """
+    content = "l1\nl2\nl3\nl4\nl5"
+    temp_project.write_file("five.txt", content)
+
+    # 範囲指定なし・上限内は従来通りコンテンツのみ
+    assert temp_project.read_file("five.txt") == content
+
+    # 両端指定（1始まり両端包含）
+    assert temp_project.read_file("five.txt", start_line=1, end_line=2) == (
+        "[five.txt: lines 1-2 / total 5]\nl1\nl2"
+    )
+
+    # start_line のみ指定 -> 開始行〜末尾
+    assert temp_project.read_file("five.txt", start_line=4) == (
+        "[five.txt: lines 4-5 / total 5]\nl4\nl5"
+    )
+
+    # end_line のみ指定 -> 1 行目〜指定終了行
+    assert temp_project.read_file("five.txt", end_line=3) == (
+        "[five.txt: lines 1-3 / total 5]\nl1\nl2\nl3"
+    )
+
+    # start_line に 1 未満が渡された場合は 1 へ補正
+    assert temp_project.read_file("five.txt", start_line=0, end_line=2) == (
+        "[five.txt: lines 1-2 / total 5]\nl1\nl2"
+    )
+    assert temp_project.read_file("five.txt", start_line=-5, end_line=1) == (
+        "[five.txt: lines 1-1 / total 5]\nl1"
+    )
+
+    # start_line > total_lines は総行数を含むエラー
+    res_over = temp_project.read_file("five.txt", start_line=6)
+    assert "[ERROR]" in res_over and "5" in res_over
+
+    # end_line < start はエラー
+    res_bad = temp_project.read_file("five.txt", start_line=4, end_line=2)
+    assert "[ERROR]" in res_bad
+
+    # 空ファイルは空文字列
+    temp_project.write_file("empty.txt", "")
+    assert temp_project.read_file("empty.txt") == ""
+    assert temp_project.read_file("empty.txt", start_line=1) == ""
+
+
+def test_read_file_limits_header_and_omission_notice(temp_project):
+    """行数・文字数上限超過時にヘッダーと省略通知・続き取得案内が付与されること"""
+    # 行数上限超過
+    many_lines = "\n".join(f"row {i}" for i in range(1, MAX_READ_FILE_LINES + 51))
+    temp_project.write_file("many.txt", many_lines)
+
+    res = temp_project.read_file("many.txt")
+    lines = res.splitlines()
+    assert lines[0] == f"[many.txt: lines 1-{MAX_READ_FILE_LINES} / total {MAX_READ_FILE_LINES + 50}]"
+    assert lines[1] == "row 1"
+    assert lines[MAX_READ_FILE_LINES] == f"row {MAX_READ_FILE_LINES}"
+    assert "[省略通知]" in lines[-1]
+    assert f"read_file(file_path='many.txt', start_line={MAX_READ_FILE_LINES + 1})" in lines[-1]
+
+    # 続きの取得では省略通知が付かない
+    res_next = temp_project.read_file("many.txt", start_line=MAX_READ_FILE_LINES + 1)
+    next_lines = res_next.splitlines()
+    assert next_lines[0] == (
+        f"[many.txt: lines {MAX_READ_FILE_LINES + 1}-{MAX_READ_FILE_LINES + 50} "
+        f"/ total {MAX_READ_FILE_LINES + 50}]"
+    )
+    assert "[省略通知]" not in res_next
+
+    # 文字数上限超過（行数上限内）
+    long_line = "a" * 1000
+    temp_project.write_file("chars.txt", "\n".join(long_line for _ in range(60)))
+    res_chars = temp_project.read_file("chars.txt")
+    char_lines_out = res_chars.splitlines()
+    assert char_lines_out[0] == "[chars.txt: lines 1-49 / total 60]"
+    assert "[省略通知]" in char_lines_out[-1]
+    assert "read_file(file_path='chars.txt', start_line=50)" in char_lines_out[-1]
+
+    # 1 行だけで文字数上限を超える場合は文字数上限で切り詰め
+    temp_project.write_file("single.txt", "b" * (MAX_READ_FILE_CHARS + 100))
+    res_single = temp_project.read_file("single.txt")
+    single_lines = res_single.splitlines()
+    assert single_lines[0] == "[single.txt: lines 1-1 / total 1]"
+    assert single_lines[1] == "b" * MAX_READ_FILE_CHARS
+    assert "[省略通知]" in single_lines[-1]
+
+
+def test_read_files_batch_limits_and_skip_notice(temp_project):
+    """read_files_batch の 1 ファイル上限・合計上限超過時の切り詰めとスキップ案内が動作すること"""
+    big_content = "\n".join(f"line {i}: " + ("x" * 100) for i in range(400))
+    assert len(big_content) > MAX_BATCH_FILE_CHARS
+    temp_project.write_file("big.txt", big_content)
+    temp_project.write_file("small.txt", "small content")
+
+    batch = temp_project.read_files_batch(["big.txt", "small.txt"])
+    big_res = batch["big.txt"]
+    assert "[省略通知]" in big_res
+    assert "read_file(file_path='big.txt', start_line=" in big_res
+    assert batch["small.txt"] == "small content"
+
+    # 合計上限超過: 予算超過分は切り詰め、上限到達以降はスキップ案内
+    chunk = "z" * (MAX_BATCH_FILE_CHARS - 1000)
+    file_paths: list[str] = []
+    for i in range(5):
+        name = f"chunk_{i}.txt"
+        temp_project.write_file(name, chunk)
+        file_paths.append(name)
+
+    batch_many = temp_project.read_files_batch(file_paths)
+    assert batch_many[file_paths[0]] == chunk
+    assert batch_many[file_paths[1]] == chunk
+    assert batch_many[file_paths[2]] == chunk
+    assert "[省略通知]" in batch_many[file_paths[3]]
+    assert "read_file(file_path='chunk_3.txt'" in batch_many[file_paths[3]]
+    assert "[省略通知]" in batch_many[file_paths[4]]
+    assert "省略" in batch_many[file_paths[4]]
+    assert "read_file(file_path='chunk_4.txt')" in batch_many[file_paths[4]]
+    assert MAX_BATCH_TOTAL_CHARS < MAX_BATCH_FILE_CHARS * 5
+
+
+def test_preview_file_is_removed(temp_project):
+    """preview_file が Project から削除され、agent_tools / agent_toolsets にも含まれないこと"""
+    assert not hasattr(Project, "preview_file")
+    assert not hasattr(temp_project, "preview_file")
+
+    tool_names = [fn.__name__ for fn in temp_project.agent_tools()]
+    assert "preview_file" not in tool_names
+
+    ts_funcs = [spec.func for ts in temp_project.agent_toolsets() for spec in ts.tools]
+    assert "preview_file" not in [fn.__name__ for fn in ts_funcs]
+    assert temp_project.read_file in ts_funcs
+    project_read = next(ts for ts in temp_project.agent_toolsets() if ts.name == "project_read")
+    assert "範囲" in project_read.description
 
 
 def test_syntax_check_valid_and_invalid_python(temp_project):
     """syntax_check が外部プロセスを起動せずPythonファイルの構文エラー有無を正確に判定すること"""
     temp_project.write_file("valid.py", "def foo():\n    return 42\n")
-    valid_res = temp_project.syntax_check("valid.py")
+    valid_res = temp_project.syntax_check(file_path="valid.py")
     assert valid_res == {"result": True, "details": None}
 
     temp_project.write_file("invalid.py", "def foo(\n")
-    invalid_res = temp_project.syntax_check("invalid.py")
+    invalid_res = temp_project.syntax_check(file_path="invalid.py")
     assert invalid_res["result"] is False
     assert "lineno" in invalid_res["details"]
+
+    missing_res = temp_project.syntax_check(file_path="missing.py")
+    assert "[ERROR]" in missing_res and "missing.py" in missing_res
+
+    with pytest.raises(TypeError):
+        temp_project.syntax_check(module_file_path="valid.py")
+
+
+def test_search_text_line_number_file_pattern_and_case_sensitivity(temp_project):
+    """search_text が 1 始まり行番号・file_pattern 絞り込み・case_sensitive=False を扱えること"""
+    temp_project.write_file("pkg/a.py", "alpha\nNeedle = 1\nbeta\n")
+    temp_project.write_file("pkg/b.txt", "needle in text\n")
+    temp_project.write_file("pkg/sub/c.py", "NEEDLE = 2\n")
+
+    res = temp_project.search_text("Needle")
+    assert len(res) == 1
+    assert res[0]["file_path"].replace("\\", "/") == "pkg/a.py"
+    assert res[0]["line_number"] == 2
+
+    res_ci = temp_project.search_text("needle", case_sensitive=False)
+    assert len(res_ci) == 3
+    line_map = {r["file_path"].replace("\\", "/"): r["line_number"] for r in res_ci}
+    assert line_map == {"pkg/a.py": 2, "pkg/b.txt": 1, "pkg/sub/c.py": 1}
+
+    # file_pattern による絞り込み（ワイルドカード・部分一致・パス指定）
+    res_py = temp_project.search_text("needle", file_pattern="*.py", case_sensitive=False)
+    assert {r["file_path"].replace("\\", "/") for r in res_py} == {"pkg/a.py", "pkg/sub/c.py"}
+
+    res_partial = temp_project.search_text("needle", file_pattern="b", case_sensitive=False)
+    assert {r["file_path"].replace("\\", "/") for r in res_partial} == {"pkg/b.txt"}
+
+    res_path = temp_project.search_text("needle", file_pattern="pkg/sub/*.py", case_sensitive=False)
+    assert {r["file_path"].replace("\\", "/") for r in res_path} == {"pkg/sub/c.py"}
+
+
+def test_search_and_replace_empty_find_text_and_multiple_matches(temp_project):
+    """
+    search_and_replace_file が空の find_text を拒否し、複数一致時は 1 始まり開始行番号を
+    最大 10 件まで列挙（11 件以上は他 N 件と省略）するエラーを返すこと
+    """
+    temp_project.write_file("sample.txt", "abc")
+    res_empty = temp_project.search_and_replace_file("sample.txt", "", "x")
+    assert res_empty == "[ERROR] find_text が空のため置換できません。"
+    assert temp_project.read_file("sample.txt") == "abc"
+
+    # 3 箇所一致（全件列挙）
+    temp_project.write_file("dup3.txt", "a\nDUP\nb\nDUP\nc\nDUP\n")
+    res3 = temp_project.search_and_replace_file("dup3.txt", "DUP", "NEW")
+    assert "[ERROR]" in res3
+    assert "3箇所" in res3
+    assert "開始行: 2, 4, 6" in res3
+
+    # 12 箇所一致（10 件列挙 + 他 2 件）
+    lines: list[str] = []
+    for i in range(1, 13):
+        lines.append(f"prefix {i}")
+        lines.append("DUP")
+    temp_project.write_file("dup12.txt", "\n".join(lines))
+    res12 = temp_project.search_and_replace_file("dup12.txt", "DUP", "NEW")
+    assert "[ERROR]" in res12
+    assert "12箇所" in res12
+    assert "開始行: 2, 4, 6, 8, 10, 12, 14, 16, 18, 20 他 2 件" in res12
+    assert "DUP" in temp_project.read_file("dup12.txt")
+
+
+def test_get_file_metadata_line_count_text_and_binary(temp_project):
+    """get_file_metadata がテキストファイルの行数を返し、バイナリファイルでは None を返すこと"""
+    temp_project.write_file("text.txt", "line1\nline2\nline3\n")
+    meta = temp_project.get_file_metadata("text.txt")
+    assert meta["line_count"] == 3
+
+    temp_project.write_file("empty.txt", "")
+    assert temp_project.get_file_metadata("empty.txt")["line_count"] == 0
+
+    binary_path = Path(temp_project.path) / "binary.bin"
+    binary_path.write_bytes(b"\x80\x81\x82\xff\xfe")
+    bin_meta = temp_project.get_file_metadata("binary.bin")
+    assert bin_meta["line_count"] is None
 
 
 # =====================================================================
@@ -242,6 +464,7 @@ def test_find_files_and_search_text_filtering_and_limits(temp_project):
     res_all = temp_project.search_text("TARGET_TOKEN")
     assert len(res_all) == MAX_SEARCH_RESULTS + 1
     assert "[省略通知]" in res_all[-1]["notice"] and "pkg_b" in res_all[-1]["notice"]
+    assert "file_pattern" in res_all[-1]["notice"]
 
     # 不正な target_dir 指定のブロック
     (root / ".ssh").mkdir(exist_ok=True)

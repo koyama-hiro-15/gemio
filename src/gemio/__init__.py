@@ -86,8 +86,7 @@ from gemio.core import (
     extract_tool_summary,
     format_tool_approval_description,
     get_builtin_toolset,
-    get_current_date,
-    get_current_time,
+    get_current_datetime,
     get_current_tool_context,
     get_fallback_model_catalog,
     get_now_time_text,
@@ -257,7 +256,6 @@ __all__ = [
     "is_sensitive_env_key",
     "scrub_environment",
     "truncate_command_output",
-    "get_current_date",
-    "get_current_time",
+    "get_current_datetime",
     "agent_tools",
 ]

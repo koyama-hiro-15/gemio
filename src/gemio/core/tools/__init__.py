@@ -2,8 +2,7 @@ from gemio.core.tools.builtin import (
     BUILTIN_TOOLSET_NAME,
     agent_tools,
     get_builtin_toolset,
-    get_current_date,
-    get_current_time,
+    get_current_datetime,
 )
 from gemio.core.tools.context import (
     ToolRuntimeContext,
@@ -50,8 +49,7 @@ from gemio.core.tools.schema import (
 
 __all__ = [
     "BUILTIN_TOOLSET_NAME",
-    "get_current_date",
-    "get_current_time",
+    "get_current_datetime",
     "agent_tools",
     "get_builtin_toolset",
     "ApprovalRequirement",

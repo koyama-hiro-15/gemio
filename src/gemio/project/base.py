@@ -133,6 +133,57 @@ MAX_STRUCTURE_ENTRIES = 200
 MAX_FIND_RESULTS = 200
 MAX_SEARCH_RESULTS = 100
 
+# read_file の出力上限（行数・文字数）
+MAX_READ_FILE_LINES = 1000
+MAX_READ_FILE_CHARS = 50_000
+
+# read_files_batch の 1 ファイルあたりおよびバッチ合計の文字数上限
+MAX_BATCH_FILE_CHARS = 25_000
+MAX_BATCH_TOTAL_CHARS = 80_000
+
+# get_file_metadata で行数をカウントする対象とするファイルサイズ上限（10MB）
+MAX_METADATA_LINE_COUNT_BYTES = 10 * 1024 * 1024
+
+
+def _take_lines_within_chars(
+    lines: list[str],
+    max_lines: int,
+    max_chars: int,
+) -> tuple[list[str], bool]:
+    """
+    行リストの先頭から、行数上限と文字数上限の両方に収まる範囲を切り出します。
+
+    Args:
+        lines: 対象の行リスト。
+        max_lines: 取得する最大行数。
+        max_chars: 取得する最大文字数（改行文字を含む）。
+
+    Returns:
+        (切り出した行リスト, 上限超過により切り詰めたかどうか)
+        1 行だけで文字数上限を超える場合は、その行を文字数上限で切り詰めます。
+    """
+    selected: list[str] = []
+    used_chars = 0
+    truncated = False
+
+    for line in lines:
+        if len(selected) >= max_lines:
+            truncated = True
+            break
+
+        cost = len(line) + (1 if selected else 0)
+        if used_chars + cost > max_chars:
+            truncated = True
+            if not selected:
+                # 1 行だけで文字数上限を超える場合は文字数上限で切り詰める
+                selected.append(line[:max_chars])
+            break
+
+        selected.append(line)
+        used_chars += cost
+
+    return selected, truncated
+
 APPROVAL_MODE_NORMAL = "normal"
 APPROVAL_MODE_EDIT = "edit"
 APPROVAL_MODE_TRUST = "trust"
@@ -581,13 +632,21 @@ class Project:
         except Exception as e:
             return f"[ERROR] ファイルの書き込み中にエラーが発生しました: {str(e)}"
 
-    def read_file(self, file_path: str) -> str:
+    def read_file(
+        self,
+        file_path: str,
+        start_line: int | None = None,
+        end_line: int | None = None,
+    ) -> str:
         """
         ファイルからテキストを読み込みます。
         Args:
             file_path: ファイルのパス。
+            start_line: 取得開始行番号（1 始まり・指定行を含む。None の場合は先頭から）。
+            end_line: 取得終了行番号（1 始まり・指定行を含む。None の場合は末尾まで）。
         Returns:
             ファイルのコンテンツ、またはエラーメッセージ。
+            範囲指定ありまたは上限超過時はヘッダー行（および切り詰め時の省略通知）を付与します。
         """
         try:
             resolved_path = self._verify_and_get_path(file_path, is_write=False)
@@ -596,7 +655,54 @@ class Project:
             if not resolved_path.is_file():
                 return f"[ERROR] 指定されたパスはファイルではありません: {file_path}"
 
-            return resolved_path.read_text(encoding="utf-8")
+            text = resolved_path.read_text(encoding="utf-8")
+            lines = text.splitlines()
+            total_lines = len(lines)
+
+            # 空ファイルは無条件に空文字列を返す
+            if total_lines == 0:
+                return ""
+
+            has_range = start_line is not None or end_line is not None
+
+            # 範囲指定なしかつ上限内なら従来通りコンテンツのみを返す（既存互換維持）
+            if not has_range and total_lines <= MAX_READ_FILE_LINES and len(text) <= MAX_READ_FILE_CHARS:
+                return text
+
+            start = 1 if start_line is None else max(1, start_line)
+
+            if start > total_lines:
+                return f"[ERROR] start_line ({start}) が総行数 ({total_lines}) を超えています: {file_path}"
+
+            if end_line is not None and end_line < start:
+                return (
+                    f"[ERROR] end_line ({end_line}) が start_line ({start}) より小さいため、"
+                    f"範囲を取得できません: {file_path}"
+                )
+
+            end = total_lines if end_line is None else min(end_line, total_lines)
+
+            range_lines = lines[start - 1 : end]
+            selected, truncated = _take_lines_within_chars(
+                range_lines,
+                MAX_READ_FILE_LINES,
+                MAX_READ_FILE_CHARS,
+            )
+
+            actual_end = start + len(selected) - 1 if selected else start - 1
+            header = f"[{file_path}: lines {start}-{actual_end} / total {total_lines}]"
+            body = "\n".join(selected)
+            result = f"{header}\n{body}"
+
+            if truncated:
+                next_line = actual_end + 1
+                result += (
+                    f"\n[省略通知] 表示上限（{MAX_READ_FILE_LINES} 行 / {MAX_READ_FILE_CHARS} 文字）に達したため、"
+                    f"{file_path} の {next_line} 行目以降を省略しました。"
+                    f"続きを取得するには read_file(file_path='{file_path}', start_line={next_line}) を指定してください。"
+                )
+
+            return result
         except Exception as e:
             return f"[ERROR] ファイルの読み込み中にエラーが発生しました: {str(e)}"
 
@@ -748,6 +854,9 @@ class Project:
         """
         try:
             self._check_circuit_breaker()
+            if find_text == "":
+                return "[ERROR] find_text が空のため置換できません。"
+
             resolved_path = self._verify_and_get_path(file_path, is_write=True)
             if not resolved_path.exists():
                 return f"[ERROR] ファイルが存在しません: {file_path}"
@@ -761,7 +870,21 @@ class Project:
             if count == 0:
                 return f"[ERROR] 指定されたテキストがファイル内に見つかりません: {file_path}"
             elif count > 1:
-                return f"[ERROR] 指定されたテキストがファイル内に複数箇所（{count}箇所）存在するため、置換できません。"
+                start_lines: list[int] = []
+                search_from = 0
+                while len(start_lines) < 10:
+                    pos = content.find(find_text, search_from)
+                    if pos < 0:
+                        break
+                    start_lines.append(content.count("\n", 0, pos) + 1)
+                    search_from = pos + len(find_text)
+                lines_part = ", ".join(str(n) for n in start_lines)
+                if count > len(start_lines):
+                    lines_part += f" 他 {count - len(start_lines)} 件"
+                return (
+                    f"[ERROR] 指定されたテキストがファイル内に複数箇所（{count}箇所、開始行: {lines_part}）"
+                    "存在するため、置換できません。前後の行を含めて一意に特定できる find_text を指定してください。"
+                )
 
             find_summary = summarize_text_for_display(find_text, max_lines=5, max_chars=250)
             replace_summary = summarize_text_for_display(replace_text, max_lines=5, max_chars=250)
@@ -1043,7 +1166,8 @@ class Project:
         Args:
             file_path: 対象ファイルのパス。
         Returns:
-            メタデータの辞書（mtime, size, md5）、またはエラーメッセージの文字列。
+            メタデータの辞書（file_path, size_bytes, mtime, md5, line_count）、またはエラーメッセージの文字列。
+            line_count はテキストファイルとして読み込める場合の行数（サイズ上限超過やバイナリ時は None）。
         """
         try:
             resolved_path = self._verify_and_get_path(file_path, is_write=False)
@@ -1061,24 +1185,42 @@ class Project:
                     hasher.update(chunk)
             file_hash = hasher.hexdigest()
 
+            line_count: int | None = None
+            if stat.st_size <= MAX_METADATA_LINE_COUNT_BYTES:
+                try:
+                    text = resolved_path.read_text(encoding="utf-8")
+                    line_count = len(text.splitlines())
+                except UnicodeDecodeError:
+                    line_count = None
+
             return {
                 "file_path": str(resolved_path.relative_to(self.project_path)),
                 "size_bytes": stat.st_size,
                 "mtime": stat.st_mtime,
                 "md5": file_hash,
+                "line_count": line_count,
             }
         except Exception as e:
             return f"[ERROR] ファイルメタデータの取得中にエラーが発生しました: {str(e)}"
 
-    def search_text(self, pattern: str, target_dir: str = ".") -> list[dict] | str:
+    def search_text(
+        self,
+        pattern: str,
+        target_dir: str = ".",
+        file_pattern: str | None = None,
+        case_sensitive: bool = True,
+    ) -> list[dict] | str:
         """
         プロジェクト内のファイルを対象に、指定された正規表現パターンに一致する箇所を検索します。
         （機密ファイルや .git, node_modules 等の除外ディレクトリはスキップされます）
         Args:
             pattern: 検索する正規表現パターン（Pythonのreモジュール準拠）。
             target_dir: 検索対象ディレクトリ（プロジェクトルートからの相対パス、デフォルトは "."）。
+            file_pattern: 検索対象ファイルを絞り込むパターン（find_files と同様の規則。
+                "/" を含む場合は相対パス、ワイルドカードを含む場合はファイル名、それ以外はファイル名部分一致）。
+            case_sensitive: False の場合は大文字小文字を区別せずに検索します。
         Returns:
-            マッチした箇所の情報（ファイルパス、行番号、一致した行の文字列など）のリスト
+            マッチした箇所の情報（ファイルパス、1 始まりの行番号、一致した行の文字列など）のリスト
             （上限超過時は末尾に未表示フォルダ内訳の notice 辞書を含む）、またはエラーメッセージ。
         """
         try:
@@ -1092,7 +1234,14 @@ class Project:
             if rel_base.parts and self._is_ignored_dir(rel_base.parts):
                 return f"[ERROR] 除外対象ディレクトリは探索できません: {target_dir}"
 
-            compiled_pattern = re.compile(pattern)
+            flags = 0 if case_sensitive else re.IGNORECASE
+            compiled_pattern = re.compile(pattern, flags)
+
+            clean_fp = (file_pattern or "").strip().replace("\\", "/")
+            fp_lower = clean_fp.lower()
+            fp_has_slash = "/" in clean_fp
+            fp_has_wildcard = any(ch in fp_lower for ch in ("*", "?", "["))
+
             results: list[dict] = []
             omitted_counts: dict[str, int] = {}
             total_omitted = 0
@@ -1115,15 +1264,33 @@ class Project:
                     if not child.is_file():
                         continue
 
+                    rel_proj = child.relative_to(self.project_path)
+                    rel_proj_posix = rel_proj.as_posix()
+                    rel_base_child = child.relative_to(base_dir)
+                    rel_base_posix = rel_base_child.as_posix()
+                    fname_lower = child.name.lower()
+
+                    if clean_fp:
+                        if fp_has_slash:
+                            fp_matched = (
+                                fnmatch.fnmatchcase(rel_proj_posix.lower(), fp_lower)
+                                or fnmatch.fnmatchcase(rel_base_posix.lower(), fp_lower)
+                            )
+                        elif fp_has_wildcard:
+                            fp_matched = fnmatch.fnmatchcase(fname_lower, fp_lower)
+                        else:
+                            fp_matched = fp_lower in fname_lower
+                        if not fp_matched:
+                            continue
+
                     try:
                         resolved = child.resolve()
                         content = resolved.read_text(encoding="utf-8")
                     except Exception:
                         continue
 
-                    rel_proj = child.relative_to(self.project_path)
                     rel_path_str = str(rel_proj)
-                    rel_parts = child.relative_to(base_dir).parts
+                    rel_parts = rel_base_child.parts
                     group_dir = (
                         (base_dir / rel_parts[0]).relative_to(self.project_path).as_posix()
                         if len(rel_parts) > 1
@@ -1131,7 +1298,7 @@ class Project:
                     )
 
                     lines = content.splitlines()
-                    for line_num, line_str in enumerate(lines):
+                    for line_num, line_str in enumerate(lines, start=1):
                         if compiled_pattern.search(line_str):
                             if len(results) < MAX_SEARCH_RESULTS:
                                 results.append({
@@ -1146,11 +1313,13 @@ class Project:
             if total_omitted > 0:
                 total_matches = MAX_SEARCH_RESULTS + total_omitted
                 folder_summary = self._format_omitted_folder_summary(omitted_counts)
+                fp_hint = clean_fp if clean_fp else "*.py"
                 results.append({
                     "notice": (
                         f"[省略通知] 全 {total_matches} 件中、先頭 {MAX_SEARCH_RESULTS} 件を表示しました。"
                         f"未表示の {total_omitted} 件が残っているフォルダ: {folder_summary} "
-                        f"-> 漏れなく確認するには search_text(pattern='{pattern}', target_dir='フォルダパス') を指定してください。"
+                        f"-> 漏れなく確認するには search_text(pattern='{pattern}', target_dir='フォルダパス', "
+                        f"file_pattern='{fp_hint}') のように target_dir や file_pattern で絞り込んでください。"
                     )
                 })
 
@@ -1163,73 +1332,75 @@ class Project:
     def read_files_batch(self, file_paths: list[str]) -> dict[str, str]:
         """
         複数のファイルを一括して読み込み、ファイルパスとコンテンツの辞書を返します。
+        1 ファイルおよびバッチ合計の文字数上限を超える場合は行単位で切り詰め、省略通知を付与します。
         Args:
             file_paths: 読み込むファイルパスのリスト。
         Returns:
             {ファイルパス: ファイルコンテンツ} の辞書。存在しないまたはエラーのファイルはエラーメッセージを格納。
         """
-        results = {}
+        results: dict[str, str] = {}
+        used_total_chars = 0
         for file_path in file_paths:
             try:
                 resolved_path = self._verify_and_get_path(file_path, is_write=False)
                 if not resolved_path.exists():
                     results[file_path] = f"[ERROR] ファイルが存在しません: {file_path}"
-                elif not resolved_path.is_file():
+                    continue
+                if not resolved_path.is_file():
                     results[file_path] = f"[ERROR] 指定されたパスはファイルではありません: {file_path}"
-                else:
-                    results[file_path] = resolved_path.read_text(encoding="utf-8")
+                    continue
+
+                remaining_total = MAX_BATCH_TOTAL_CHARS - used_total_chars
+                if remaining_total <= 0:
+                    results[file_path] = (
+                        f"[省略通知] バッチ全体の文字数上限（{MAX_BATCH_TOTAL_CHARS} 文字）に達したため、"
+                        f"'{file_path}' は読み込みを省略しました。"
+                        f"続きを取得するには read_file(file_path='{file_path}') を指定してください。"
+                    )
+                    continue
+
+                content = resolved_path.read_text(encoding="utf-8")
+                budget = min(MAX_BATCH_FILE_CHARS, remaining_total)
+
+                if len(content) <= budget:
+                    results[file_path] = content
+                    used_total_chars += len(content)
+                    continue
+
+                lines = content.splitlines()
+                selected, _ = _take_lines_within_chars(lines, len(lines) + 1, budget)
+                body = "\n".join(selected)
+                used_total_chars += len(body)
+                next_line = len(selected) + 1
+                results[file_path] = (
+                    f"{body}\n"
+                    f"[省略通知] 文字数上限（{budget} 文字）に達したため、先頭 {len(selected)} 行のみ表示しました。"
+                    f"続きを取得するには read_file(file_path='{file_path}', start_line={next_line}) を指定してください。"
+                )
             except Exception as e:
                 results[file_path] = f"[ERROR] 読み込み中にエラーが発生しました: {str(e)}"
         return results
 
-    def preview_file(self, file_path: str, start_line: int = 0, end_line: int = 50) -> str:
-        """
-        ファイルの指定した行範囲（スニペット）をプレビュー取得します。
-        Args:
-            file_path: 対象ファイルのパス。
-            start_line: 開始行番号（0始まり、デフォルトは0）。
-            end_line: 終了行番号（0始まり、デフォルトは50、この行の手前まで取得）。
-        Returns:
-            指定範囲のファイルコンテンツ、またはエラーメッセージ。
-        """
-        try:
-            resolved_path = self._verify_and_get_path(file_path, is_write=False)
-            if not resolved_path.exists():
-                return f"[ERROR] ファイルが存在しません: {file_path}"
-
-            if not resolved_path.is_file():
-                return f"[ERROR] 指定されたパスはファイルではありません: {file_path}"
-
-            lines = resolved_path.read_text(encoding="utf-8").splitlines()
-
-            start = max(0, start_line)
-            end = max(start, end_line)
-
-            preview_lines = lines[start:end]
-            return "\n".join(preview_lines)
-        except Exception as e:
-            return f"[ERROR] ファイルのプレビュー取得中にエラーが発生しました: {str(e)}"
-
-    def syntax_check(self, module_file_path: str) -> dict | str:
+    def syntax_check(self, file_path: str) -> dict | str:
         """
         指定されたPythonファイルの構文チェック（ast.parseによる静的検証）を行います。
         外部プロセスを起動せず安全に文法エラーを検査します。
         Args:
-            module_file_path: 対象のPythonファイルパス。
+            file_path: 対象のPythonファイルパス。
         Returns:
             構文が正常な場合は {'result': True, 'details': None}、
             構文エラーの場合はエラー詳細情報の辞書、またはエラーメッセージ文字列。
         """
         try:
-            resolved_path = self._verify_and_get_path(module_file_path, is_write=False)
+            resolved_path = self._verify_and_get_path(file_path, is_write=False)
             if not resolved_path.exists():
-                return f"[ERROR] ファイルが存在しません: {module_file_path}"
+                return f"[ERROR] ファイルが存在しません: {file_path}"
             if not resolved_path.is_file():
-                return f"[ERROR] 指定されたパスはファイルではありません: {module_file_path}"
+                return f"[ERROR] 指定されたパスはファイルではありません: {file_path}"
 
             code = resolved_path.read_text(encoding="utf-8")
             try:
-                ast.parse(code, filename=module_file_path)
+                ast.parse(code, filename=file_path)
                 return {"result": True, "details": None}
             except SyntaxError as e:
                 return {
@@ -1323,7 +1494,6 @@ class Project:
             self.get_file_metadata,
             self.search_text,
             self.read_files_batch,
-            self.preview_file,
             self.syntax_check,
             self.ask_user,
         ]
@@ -1361,11 +1531,10 @@ class Project:
             ),
             Toolset.from_callables(
                 name="project_read",
-                description="プロジェクト内ファイルの読み込み・範囲プレビュー・Python構文検証を行うツールセット",
+                description="プロジェクト内ファイルの範囲読み込み・一括読み込み・Python構文検証を行うツールセット",
                 funcs=[
                     self.read_file,
                     self.read_files_batch,
-                    self.preview_file,
                     self.syntax_check,
                 ],
                 always_active=False,
