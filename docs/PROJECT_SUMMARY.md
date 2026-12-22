@@ -671,3 +671,16 @@
   - **検証・ドキュメント同期**:
     - 関連テストを更新・整理し、`tests/` 全 18 モジュール・**全 464 テスト PASS**（失敗 0・エラー 0）を確認（`test_architecture_boundaries.py` の AST 境界ガード含む）。
     - `README.md`、`manuals/{01,02,03,05,07,08,09}_*.md`、`manuals/README.md`、`docs/PROJECT_SUMMARY.md` を最新仕様へ同期（バージョン `0.5.0` 据え置き）。
+- **2026年12月23日**: ツール仕様改修に伴うドキュメント同期（`read_file` 統合・上限保護、`preview_file` 廃止、`read_files_batch` 上限保護、`syntax_check` 引数名統一、`search_text` 強化、`search_and_replace_file` エラーフィードバック強化、`get_file_metadata` の `line_count` 追加、`get_current_datetime` 統合／`v0.5.0` 据え置き）
+  - **改修内容（実装済み・本ステップではドキュメントのみ更新）**:
+    - `Project.read_file(file_path, start_line=None, end_line=None)`: 1 始まり・両端包含の範囲読み込み、1,000 行 / 50,000 文字上限と `[省略通知]`、旧 `preview_file` 廃止。
+    - `Project.read_files_batch`: 1 ファイル 25,000 文字 / バッチ合計 80,000 文字上限、超過時のスキップおよび `read_file` による続き取得案内。
+    - `Project.syntax_check(file_path)`: 引数名を `file_path` に統一。
+    - `Project.search_text(pattern, target_dir=".", file_pattern=None, case_sensitive=True)`: 1 始まり行番号、`file_pattern` 絞り込み、`case_sensitive` 対応。
+    - `Project.search_and_replace_file`: 空 `find_text` ガード、複数一致時の 1 始まり開始行番号一覧通知。
+    - `Project.get_file_metadata`: `line_count` キー追加。
+    - `core/tools/builtin.py`: `get_current_date` / `get_current_time` を `get_current_datetime` に統合。
+  - **ドキュメント同期**:
+    - `manuals/06_SKILLS_AND_TOOLS_MANUAL.md`（`get_current_datetime`、`project_read` の `preview_file` 削除）、`manuals/07_ARCHITECTURE_REFERENCE.md`（`builtin.py` の `get_current_datetime`、§4.1 ツール仕様）、`manuals/09_MANUAL_TEST_GUIDELINE.md`（B-1 / F-3）を最新仕様へ同期。
+  - **検証**:
+    - `tests/` 全 18 テストモジュール・**全 471 テスト PASS**（失敗 0・エラー 0）を確認（`PYTHONPATH=src pytest -q -n 4`、`test_architecture_boundaries.py` の AST 境界ガード含む）。バージョン `v0.5.0` 据え置き。

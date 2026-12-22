@@ -1,7 +1,7 @@
 # 🏗️ Gemio アーキテクチャ & 内部仕様リファレンスマニュアル
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年12月21日  
+**最終更新日:** 2026年12月23日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 全パッケージ (`src/gemio/core/`, `src/gemio/project/`, `src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/__init__.py`)  
 
@@ -187,7 +187,7 @@ gemio/
 │   │       ├── policy.py                # ApprovalRequirement, ToolPolicy, 承認表示フォーマッタ
 │   │       ├── context.py               # ToolRuntimeContext (ContextVar: cancel/log/scoped secret)
 │   │       ├── guard.py                 # CircuitBreaker, ToolQuotaManager, ToolExecutionGuard, Spotlighting
-│   │       ├── builtin.py               # 標準日時取得ツール (get_current_date, get_current_time)
+│   │       ├── builtin.py               # 標準日時取得ツール (get_current_datetime)
 │   │       ├── registry.py              # ToolSpec, Toolset, ToolRegistry, StaticToolProvider
 │   │       ├── dynamic.py               # [Experimental] DynamicToolsetProvider (request_tools)
 │   │       ├── loader.py                # load_user_toolsets, scan_project_tool_candidates, load_project_toolsets
@@ -247,13 +247,13 @@ gemio/
 | **Core** | `core/tools/policy.py` | `ApprovalRequirement`, `ToolPolicy`, `format_tool_approval_description` | 4段階リスク区分・承認連動判定・プリフライト/クォータ/出力保護宣言・承認文整形 |
 | **Core** | `core/tools/context.py` | `ToolRuntimeContext`, `get_current_tool_context` | APIスキーマ非干渉の `ContextVar` ベース実行コンテキスト（キャンセル・ログ・スコープ限定シークレット） |
 | **Core** | `core/tools/guard.py` | `CircuitBreaker`, `ToolQuotaManager`, `ToolExecutionGuard`, `apply_output_governance` | 統一サーキットブレーカー・クォータ制御・承認インターセプト・無害化＋Spotlighting境界保護 |
-| **Core** | `core/tools/builtin.py` | `get_builtin_toolset`, `get_current_date`, `get_current_time` | 常時有効な標準日時ユーティリティツール（`READ_ONLY`） |
+| **Core** | `core/tools/builtin.py` | `get_builtin_toolset`, `get_current_datetime` | 常時有効な標準日時ユーティリティツール（`READ_ONLY`） |
 | **Core** | `core/tools/registry.py` | `ToolRegistry`, `Toolset`, `ToolSpec`, `StaticToolProvider` | ツール定義一元管理、`ToolExecutionGuard` 連携実行、固有指示収集、名前解決、実行前引数バインド検証・未捕捉例外フォールバック整形 |
 | **Core** | `core/tools/dynamic.py` | `DynamicToolsetProvider` | `[Experimental]` `request_tools` によるツールセット/個別ツールのオンデマンド有効化 |
 | **Core** | `core/tools/loader.py` | `load_user_toolsets`, `scan_project_tool_candidates`, `load_project_toolsets` | `~/.gemio/tools/` ロード、`.gemio/tools/` の未実行スキャン（TOFU支援）・パス秘匿ロード |
 | **Core** | `core/tools/schema.py` | `callable_to_openai_tool_schema`, `callables_to_openai_tools` | 外部SDK非依存の Python 関数 ➔ OpenAI `tools` JSON Schema 変換器 |
 | **Project** | `project/prompts.py` | `PROJECT_SYSTEM_INSTRUCTION`, `DEVELOPER_PROJECT_INSTRUCTION` | `Project` および `DeveloperProject` 固有のツール・承認・探索・サンドボックス規約定数 |
-| **Project** | `project/base.py` | `Project`, `summarize_text_for_display` | パス境界・機密保護、ファイル操作・BFS探索ツール、3段階承認、共有サーキットブレーカー、`ask_user` |
+| **Project** | `project/base.py` | `Project`, `summarize_text_for_display` | パス境界・機密保護、ファイル操作・範囲/一括読み込み・BFS探索・メタデータ・置換ツール、3段階承認、共有サーキットブレーカー、`ask_user` |
 | **Project** | `project/developer.py` | `DeveloperProject`, `SandboxSecurityError`, `scrub_environment`, `is_sensitive_env_key`, `SCRUBBED_ENV_PREFIXES` | コンテナ判定、脱獄構成ブロック、環境変数スクラブ（完全一致・サフィックス・前方一致 `GEMIO_API_KEY_*`）、`/sandbox` 診断、`run_sandbox_command` |
 | **App** | `app/config.py`, `state.py` | `AppConfig`, `SessionSnapshot` | 起動設定正規化、パス検証、プロファイル選択と 4 層マージ（`profile_name` / `key_name` / `api_key_env` / `thinking_level`）、サンプリング解決（`profile_sampling` / `profile_model_id` / `model_sampling_entries` / `resolve_sampling_for_model()`・`#026`）、UI非依存の不変状態スナップショット（`thinking_level` 含む） |
 | **App** | `app/profiles.py` | `ConnectionProfile`, `ProfileCatalog`, `ProfileConfigError`, `load_profile_catalog`, `format_profiles_listing`, `get_default_profiles_path`, `ALLOWED_MODEL_FIELDS`, `MAX_MODEL_ID_LENGTH` | `~/.gemio/profiles.toml` の読込・厳格検証（標準 `tomllib` のみ）、`thinking` キーのプロバイダ別検証（`#025`）、`[models."<model_id>"]` の厳格検証と `ConnectionProfile.sampling` / `ProfileCatalog.model_sampling`（`#026`）、平文シークレット拒否、シンボリックリンク/サイズ上限ガード、`--list-profiles` 用整形（値非表示・`thinking=<level>` 表示） |
@@ -436,6 +436,14 @@ gemio/
 * 深さ優先探索（DFS）で先頭の巨大サブフォルダだけで上限件数を使い切ってしまう問題を防ぐため、**幅優先探索（BFS）**で浅い階層から順に走査します。
 * 上限（`get_structure`: 深さ3・200件、`find_files`: 200件、`search_text`: 100件）を超過した場合は、単に切り捨てるのではなく**「どのサブフォルダに未表示項目が何件残っているか」の内訳サマリ（`※配下に未表示 N 件` / `[省略通知]`）**を結果末尾に付与し、システムプロンプトの規約と連携してAIに `target_dir` 指定での段階的掘り下げを促します。
 
+#### ファイル読み込み・構文検証・検索・置換・メタデータツール仕様
+* **`read_file(file_path, start_line=None, end_line=None)`**: 1 始まり・両端包含（`start_line` / `end_line` で指定した行を含む）の行範囲読み込みに対応します。範囲指定ありまたは上限超過時はヘッダー行（`[<path>: lines <start>-<end> / total <N>]`）を付与し、**行数 1,000 行 / 文字数 50,000 文字**（`MAX_READ_FILE_LINES` / `MAX_READ_FILE_CHARS`）の上限に達した場合は `[省略通知]` と `read_file(file_path=..., start_line=...)` による続き取得案内を末尾に付与します。範囲指定なしかつ上限内の場合は従来どおり本文のみを返します。旧 `preview_file` ツールは廃止され、`project_read` ツールセットは `read_file`・`read_files_batch`・`syntax_check` の 3 ツール構成です。
+* **`read_files_batch(file_paths)`**: 複数ファイルを一括して読み込み、`{file_path: content}` の辞書を返します。**1 ファイル 25,000 文字 / バッチ合計 80,000 文字**（`MAX_BATCH_FILE_CHARS` / `MAX_BATCH_TOTAL_CHARS`）の上限を超える場合は行単位で切り詰め、バッチ全体の残枠が尽きたファイルは読み込みをスキップして、それぞれ `[省略通知]` と `read_file(file_path=...)` による続き取得案内を格納します。
+* **`syntax_check(file_path)`**: 引数名を `file_path` に統一し、`ast.parse` による外部プロセス非起動の静的構文検証を行います。正常時は `{"result": True, "details": None}`、構文エラー時は `error_type` / `message` / `lineno` / `offset` / `text` を含む辞書を返します。
+* **`search_text(pattern, target_dir=".", file_pattern=None, case_sensitive=True)`**: マッチした箇所を 1 始まりの `line_number` 付きで返します。`file_pattern`（`find_files` と同様の規則で対象ファイルを絞り込み）および `case_sensitive`（`False` で大文字小文字を区別せず検索）に対応し、上限 100 件を超過した場合は未表示フォルダ内訳の `notice` 辞書を末尾に付与します。
+* **`search_and_replace_file(file_path, find_text, replace_text)`**: 空の `find_text` は `[ERROR]` で拒否します。ファイル内に完全一致する文字列が複数存在する場合は置換せず、1 始まりの開始行番号一覧（最大 10 件＋残件数）を含む `[ERROR]` を返して一意な `find_text` の再指定を促します。
+* **`get_file_metadata(file_path)`**: 返却辞書に `line_count` キーを追加しました。テキストファイルとして UTF-8 で読み込める場合の行数を格納し、10 MB（`MAX_METADATA_LINE_COUNT_BYTES`）超過やバイナリ時は `None` を返します。
+
 #### 3段階承認モードとサーキットブレーカーの状態遷移
 * **承認判定 (`_confirm`)**:
   * `normal`: 全変更ツールで確認プロンプトを表示。
@@ -593,7 +601,7 @@ PromptSubmitted ➔ GemioApp._start_chat_worker()
 * **推論サンプリングパラメータ (`#026`、`gemio` / `gemio.core` / `gemio.app` から公開)**:
   * `gemio` / `gemio.core`: `SAMPLING_PARAM_FIELDS`, `SamplingConfig`（`gemio.core` は `validate_sampling_values` も公開）
   * `gemio.app`: `ALLOWED_MODEL_FIELDS`, `MAX_MODEL_ID_LENGTH`（既存の `ALLOWED_PROFILE_FIELDS`, `ALLOWED_TOP_LEVEL_FIELDS`, `ConnectionProfile`, `ProfileCatalog` 等と併せて公開）
-* **Skills & ツール基盤・ガバナンス**: `SkillLoader`, `SkillManager`, `SkillSpec`, `get_user_skills_dir`, `parse_skill_markdown`, `ApprovalRequirement`, `ToolPolicy`, `format_tool_approval_description`, `summarize_arg_value`, `ToolRuntimeContext`, `bind_tool_context`, `get_current_tool_context`, `reset_tool_context`, `CircuitBreaker`, `ToolQuotaManager`, `ToolExecutionGuard`, `apply_output_governance`, `truncate_tool_output`, `wrap_untrusted_external_output`, `TrustOrigin`, `ToolRegistry`, `Toolset`, `ToolSpec`, `ToolProvider`, `StaticToolProvider`, `DynamicToolsetProvider`, `get_builtin_toolset`, `ProjectToolCandidate`, `get_user_tools_dir`, `scan_project_tool_candidates`, `load_tool_candidate`, `load_user_toolsets`, `load_project_toolsets`, `agent_tools`, `get_current_date`, `get_current_time`
+* **Skills & ツール基盤・ガバナンス**: `SkillLoader`, `SkillManager`, `SkillSpec`, `get_user_skills_dir`, `parse_skill_markdown`, `ApprovalRequirement`, `ToolPolicy`, `format_tool_approval_description`, `summarize_arg_value`, `ToolRuntimeContext`, `bind_tool_context`, `get_current_tool_context`, `reset_tool_context`, `CircuitBreaker`, `ToolQuotaManager`, `ToolExecutionGuard`, `apply_output_governance`, `truncate_tool_output`, `wrap_untrusted_external_output`, `TrustOrigin`, `ToolRegistry`, `Toolset`, `ToolSpec`, `ToolProvider`, `StaticToolProvider`, `DynamicToolsetProvider`, `get_builtin_toolset`, `ProjectToolCandidate`, `get_user_tools_dir`, `scan_project_tool_candidates`, `load_tool_candidate`, `load_user_toolsets`, `load_project_toolsets`, `agent_tools`, `get_current_datetime`
 * **プロジェクト & セキュリティ**: `Project`, `DeveloperProject`, `APPROVAL_MODE_NORMAL`, `APPROVAL_MODE_EDIT`, `APPROVAL_MODE_TRUST`, `AgentExecutionAborted`, `SandboxSecurityError`, `scrub_environment`, `is_sensitive_env_key`, `truncate_command_output`, `summarize_text_for_display`
 * **キー識別子・接続先プロファイル (`#024`、`gemio.core` / `gemio.app` から公開)**:
   * `gemio.core`: `GEMIO_API_KEY_PREFIX`, `API_KEY_NAME_PATTERN`, `normalize_api_key_name`, `key_name_to_env_var`, `resolve_api_key_by_name`, `validate_base_url`, `is_loopback_base_url`
@@ -693,3 +701,4 @@ finally:
 | 2026-12-19 | AI Agent | 運用中 | `requirements.txt` 廃止・`pyproject.toml` への依存管理統一に伴い、ディレクトリツリーを同期。 |
 | 2026-12-20 | AI Agent | 運用中 | `#027`（OpenAI 互換 動的モデル一覧取得 ＆ モデル／思考深度モーダル刷新）完了に伴い、`OpenAICompatClient` の `GET /models` 動的取得・キャッシュ・独自拡張フィールド安全取得・フォールバック・`get_model_info(force_refresh=True)` 仕様、`ModelSelectModal` の刷新（ファジー検索・入力欄主導操作・固定高さ・表示上限 100 件・`[一覧更新]`・`str \| None` 返却）、独立 `ThinkingSelectModal` 追加、`ModelSelectResult` 廃止、`#hdr-thinking` クリック／`/thinking`（引数なし）の `action_select_thinking()` 接続、コマンドパレット個別モデル項目廃止、`tui/screens/` 全17種 ModalScreen 構成、および公開 TUI API を同期。 |
 | 2026-12-21 | AI Agent | 運用中 | 作業前提資料機能（`MaterialStore` / `/materials` / `MaterialsModal` / `/clear --all`）の廃止に伴い、`compute_sha256`・`diagnose_user_pasted_text`・`sanitize_pasted_text` 等を `core/utils.py` へ移設し、全16種 `ModalScreen` 構成・`ClearCommand` 引数エラー仕様・公開API一覧を同期。 |
+| 2026-12-23 | AI Agent | 運用中 | ツール仕様改修に伴い、`core/tools/builtin.py` の `get_current_datetime` 統合をツリー・責務一覧表・公開APIへ反映し、`Project` の `read_file` 範囲読み込み・上限保護（1,000 行 / 50,000 文字）、`preview_file` 廃止、`read_files_batch` 上限保護（1 ファイル 25,000 文字 / 合計 80,000 文字）、`syntax_check(file_path)` 引数名統一、`search_text` の `file_pattern` / `case_sensitive` 対応、`search_and_replace_file` の空 `find_text` ガード・複数一致行番号通知、`get_file_metadata` の `line_count` 追加を §4.1 に追記。 |
