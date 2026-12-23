@@ -47,7 +47,7 @@ class ApprovalModal(ModalScreen[str]):
                 yield Button("終了 (K)", id="btn-kill", variant="error", compact=True)
 
     def on_mount(self) -> None:
-        self.query_one("#btn-reject", Button).focus()
+        self.query_one("#btn-approve", Button).focus()
 
     def on_key(self, event: events.Key) -> None:
         key = event.key.lower()

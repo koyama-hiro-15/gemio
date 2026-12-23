@@ -1754,3 +1754,41 @@ async def test_model_select_modal_rapid_arrow_keys_do_not_filter(tmp_path):
         assert [m.model_id for m in modal._visible_models] == ["gamma-3"]
         await pilot.press("escape")
         await pilot.pause()
+
+
+async def test_approval_modal_default_focus_and_enter_behavior(tmp_path):
+    """
+    ApprovalModal は初期フォーカスを「許可 (Y)」ボタンに置き、
+    表示直後の Enter で 'y'、Tab で「拒否 (N)」へ移動して Enter で 'n' が返ること
+    """
+    from tests.helpers.fake_client import FakeLLMClient
+
+    cfg = AppConfig(project_path=tmp_path)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
+
+    results: list[str] = []
+    async with app.run_test(size=(80, 24)) as pilot:
+        # 1. 表示直後は #btn-approve にフォーカス -> Enter で 'y'
+        modal1 = ApprovalModal("write_file: sample.txt")
+        app.push_screen(modal1, callback=lambda r: results.append(str(r)))
+        await pilot.pause()
+
+        assert app.screen.focused is not None
+        assert app.screen.focused.id == "btn-approve"
+        await pilot.press("enter")
+        await pilot.pause()
+
+        # 2. Tab で #btn-reject へ移動 -> Enter で 'n'
+        modal2 = ApprovalModal("write_file: sample.txt")
+        app.push_screen(modal2, callback=lambda r: results.append(str(r)))
+        await pilot.pause()
+
+        await pilot.press("tab")
+        await pilot.pause()
+        assert app.screen.focused is not None
+        assert app.screen.focused.id == "btn-reject"
+        await pilot.press("enter")
+        await pilot.pause()
+
+    assert results == ["y", "n"]
