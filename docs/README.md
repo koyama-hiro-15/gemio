@@ -1,7 +1,7 @@
 # 🗂️ Gemio 設計書・技術ドキュメント一覧（インデックス）
 
 **作成日:** 2026年11月17日  
-**最終更新日:** 2026年12月20日  
+**最終更新日:** 2026年12月25日  
 **ステータス:** 運用中  
 **対象範囲:** `docs/` 配下の設計書（`design/`）、技術調査資料（`tech_docs/`）、運用ルール、および開発履歴サマリー  
 
@@ -64,6 +64,7 @@
 | **#025** | **[025_thinking_depth_configuration.md](./design/025_thinking_depth_configuration.md)**<br>思考の深度（Thinking Depth）設定機能 | 2026-12-14 | Core / App / CLI / TUI | ✅ **実装完了（現行）** | Gemini（`thinking_level`）および OpenAI 互換（`reasoning_effort`）のプリセット（`auto`/`none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`）設定、`--thinking`・`profiles.toml`・`/thinking` (`/think`)・`ModelSelectModal` 統合・`StatusHeader` 併記・明示指定エラー時の中断（非フォールバック）を実装完了。 |
 | **#026** | **[026_sampling_parameters_configuration.md](./design/026_sampling_parameters_configuration.md)**<br>推論サンプリングパラメータ設定機能 | 2026-12-16 | Core / App | ✅ **実装完了（現行）** | 7 種の推論サンプリング・生成パラメータ（`temperature`, `top_p`, `top_k`, `max_output_tokens`, `presence_penalty`, `frequency_penalty`, `seed`）を `~/.gemio/profiles.toml`（`[models."..."]`＋`[profiles.<name>]`）から内部適用する設計。未指定時非送信・`/compact` のサンプリング系全項目未指定（`None`）・モデル切替時自動追従を規定。 |
 | **#027** | **[027_openai_dynamic_model_list_and_modal_redesign.md](./design/027_openai_dynamic_model_list_and_modal_redesign.md)**<br>OpenAI 互換 動的モデル一覧取得 ＆ モデル／思考深度モーダル刷新 | 2026-12-19 | Core / App / TUI | ✅ **実装済み** | OpenAI 互換 `GET /models` 動的取得・キャッシュ・フォールバック・拡張フィールド安全取得、`ModelSelectModal`（ファジー検索・入力欄主導操作・固定高さ・表示件数上限・`[一覧更新]`）と独立 `ThinkingSelectModal` への分離、コマンドパレット個別モデル項目廃止を実装。 |
+| **#028** | **[028_multimodal_input.md](./design/028_multimodal_input.md)**<br>マルチモーダル入力機能（画像・PDF 添付） | 2026-12-25 | Core / App / TUI | 📝 設計完了（実装準備中） | 画像（PNG/JPEG/WEBP/GIF）＋PDF のインライン添付対応。中立型 `MediaAttachment`、標準ライブラリによるマジックバイト・解像度・アニメーション GIF 判定、`/attach`＋プロジェクト内外移動可能なファイルピッカー・添付バー・外部プレビュー、履歴保持・`/compact` テキスト化・15MB 送信前上限ガードを設計。 |
 
 ---
 
@@ -126,3 +127,4 @@
 | 2026-12-17 | AI Agent | 運用中 | `/compact` 要約圧縮の固定温度廃止（`#026` 拡張改訂）に伴い、`#026` の概要記述を「`/compact` の `temperature=0.2` 固定」から「`/compact` のサンプリング系全項目未指定（`None`）」へ同期更新（設計書本体の仕様記述および更新履歴も同時改訂）。 |
 | 2026-12-19 | AI Agent | 運用中 | `#027`（`027_openai_dynamic_model_list_and_modal_redesign.md`：OpenAI 互換 動的モデル一覧取得 ＆ モデル／思考深度モーダル刷新、ステータス: `設計完了（実装準備中）`）を作成し一覧表へ登録。 |
 | 2026-12-20 | AI Agent | 運用中 | `#027`（OpenAI 互換 動的モデル一覧取得 ＆ モデル／思考深度モーダル刷新）の実装完了に伴い、一覧表のステータスを `実装済み` へ更新し、レイヤー別クイック逆引き（Core / App・TUI・CLI）へ `#027` へのリンクを追加。 |
+| 2026-12-25 | AI Agent | 運用中 | `#028`（`028_multimodal_input.md`：マルチモーダル入力機能（画像・PDF 添付）、ステータス: `設計完了（実装準備中）`）を作成し一覧表へ登録。 |
