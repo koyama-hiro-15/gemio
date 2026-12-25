@@ -6,6 +6,7 @@ UI フレームワーク（Textual 等）に依存しないセッション統括
 
 from gemio.app.callbacks import InteractionHandler
 from gemio.app.commands import (
+    AttachCommand,
     ChatPromptInput,
     ClearCommand,
     CompactCommand,
@@ -54,8 +55,12 @@ from gemio.app.secrets import (
     get_default_trust_store_path,
 )
 from gemio.app.state import (
+    AttachmentDirectoryEntry,
+    AttachmentDirectoryListing,
+    AttachmentFileMetadata,
     ContextHealth,
     SessionSnapshot,
+    StagedAttachment,
 )
 
 __all__ = [
@@ -65,6 +70,10 @@ __all__ = [
     "APP_DEFAULT_MAX_ITERATIONS",
     "AppConfig",
     "AppStartupError",
+    "AttachCommand",
+    "AttachmentDirectoryEntry",
+    "AttachmentDirectoryListing",
+    "AttachmentFileMetadata",
     "ChatPromptInput",
     "ClearCommand",
     "CompactCommand",
@@ -90,6 +99,7 @@ __all__ = [
     "SandboxCommand",
     "SecretStore",
     "SessionSnapshot",
+    "StagedAttachment",
     "ThinkingCommand",
     "TokensCommand",
     "ToolsCommand",

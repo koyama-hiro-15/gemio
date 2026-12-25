@@ -103,6 +103,14 @@ class RedrawCommand:
     """TUI画面を強制再描画・復旧するコマンド (/redraw, /refresh)。"""
 
 
+@dataclass(frozen=True)
+class AttachCommand:
+    """ファイル添付コマンド (/attach [path | --clear | -c])。"""
+
+    action: Literal["open", "add", "clear"] = "open"
+    target: str = ""
+
+
 ParsedInput = Union[
     ChatPromptInput,
     ExitCommand,
@@ -119,6 +127,7 @@ ParsedInput = Union[
     RewindCommand,
     ToolsCommand,
     RedrawCommand,
+    AttachCommand,
 ]
 
 
@@ -129,6 +138,21 @@ def _parse_optional_bool_flag(arg: str) -> bool | None:
     if norm in {"off", "false", "disable"}:
         return False
     return None
+
+
+def _is_quoted_arg(arg: str) -> bool:
+    """引数全体が対応するクォート（"..." または '...'）で囲まれているかを判定します。"""
+    return len(arg) >= 2 and arg[0] == arg[-1] and arg[0] in {'"', "'"}
+
+
+def _strip_matching_quotes(arg: str) -> str:
+    """
+    前後の対応するクォートのみを剥がします。
+    shlex.split は使用せず、Windows のバックスラッシュを含むパスを破壊しません。
+    """
+    if _is_quoted_arg(arg):
+        return arg[1:-1]
+    return arg
 
 
 def parse_slash_command(raw_input: str) -> ParsedInput | None:
@@ -217,10 +241,24 @@ def parse_slash_command(raw_input: str) -> ParsedInput | None:
             return ToolsCommand(action="disable", target=target)
         return ToolsCommand(action="open")
 
+    if lower == "/attach" or lower.startswith(("/attach ", "/attach\t")):
+        parts = stripped.split(maxsplit=1)
+        if len(parts) == 1:
+            return AttachCommand(action="open")
+        raw_target = parts[1].strip()
+        if not raw_target:
+            return AttachCommand(action="open")
+        if _is_quoted_arg(raw_target):
+            return AttachCommand(action="add", target=_strip_matching_quotes(raw_target))
+        if raw_target.lower() in {"--clear", "-c"}:
+            return AttachCommand(action="clear")
+        return AttachCommand(action="add", target=raw_target)
+
     return ChatPromptInput(text=stripped)
 
 
 __all__ = [
+    "AttachCommand",
     "ChatPromptInput",
     "ClearCommand",
     "CompactCommand",

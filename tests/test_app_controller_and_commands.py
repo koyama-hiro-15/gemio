@@ -1,4 +1,5 @@
 import ast
+import struct
 from argparse import Namespace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -8,6 +9,7 @@ import pytest
 from gemio.app import (
     AppConfig,
     AppStartupError,
+    AttachCommand,
     ChatPromptInput,
     ClearCommand,
     CompactCommand,
@@ -20,6 +22,7 @@ from gemio.app import (
     RedrawCommand,
     RewindCommand,
     SandboxCommand,
+    StagedAttachment,
     ThinkingCommand,
     TokensCommand,
     ToolsCommand,
@@ -1655,3 +1658,654 @@ def test_controller_sampling_startup_apply_model_switch_and_clear(tmp_path):
     ctrl.clear_session()
     assert ctrl.sampling == before
     assert ctrl.chat_agent.sampling == before
+
+
+# =========================================================================
+# #028 Phase 2: マルチモーダル入力 App 制御層（添付管理・検証・ターン連携）
+# =========================================================================
+
+
+def _make_png_bytes(width: int = 16, height: int = 8) -> bytes:
+    """最小構成の PNG バイト列（IHDR のみ）を生成します。"""
+    ihdr_data = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    ihdr = (
+        struct.pack(">I", len(ihdr_data))
+        + b"IHDR"
+        + ihdr_data
+        + struct.pack(">I", 0)
+    )
+    return b"\x89PNG\r\n\x1a\n" + ihdr
+
+
+def _make_gif_bytes(
+    width: int = 8,
+    height: int = 6,
+    *,
+    frames: int = 1,
+) -> bytes:
+    """最小構成の GIF バイト列（指定フレーム数）を生成します。"""
+    header = b"GIF89a"
+    lsd = struct.pack("<HHBBB", width, height, 0x00, 0, 0)
+    image_block = b"\x2c" + b"\x00" * 9 + b"\x02" + b"\x00"
+    return header + lsd + image_block * frames + b"\x3b"
+
+
+def _make_pdf_bytes() -> bytes:
+    return b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
+
+
+def test_parse_slash_command_attach_variants():
+    """/attach コマンドの全バリエーション（引数なし・クリア・クォート・Windows パス）が正しく解析されること"""
+    assert parse_slash_command("/attach") == AttachCommand(action="open")
+    assert parse_slash_command("  /attach  ") == AttachCommand(action="open")
+
+    assert parse_slash_command("/attach --clear") == AttachCommand(action="clear")
+    assert parse_slash_command("/attach -c") == AttachCommand(action="clear")
+
+    assert parse_slash_command("/attach screen.png") == AttachCommand(
+        action="add", target="screen.png"
+    )
+    assert parse_slash_command("/attach assets/shot.png") == AttachCommand(
+        action="add", target="assets/shot.png"
+    )
+
+    # スペースを含むクォート付きパス（二重・単一クォート双方）
+    assert parse_slash_command('/attach "my folder/screen shot.png"') == AttachCommand(
+        action="add", target="my folder/screen shot.png"
+    )
+    assert parse_slash_command("/attach 'my folder/spec sheet.pdf'") == AttachCommand(
+        action="add", target="my folder/spec sheet.pdf"
+    )
+
+    # Windows バックスラッシュを破壊しないこと（クォート有無双方）
+    assert parse_slash_command(
+        r'/attach "C:\Users\me\My Docs\screen.png"'
+    ) == AttachCommand(action="add", target=r"C:\Users\me\My Docs\screen.png")
+    assert parse_slash_command(
+        r"/attach C:\Users\me\shot.png"
+    ) == AttachCommand(action="add", target=r"C:\Users\me\shot.png")
+
+    # クォートで囲まれた --clear はファイル名として扱う
+    assert parse_slash_command('/attach "--clear"') == AttachCommand(
+        action="add", target="--clear"
+    )
+
+
+def test_controller_stage_attachment_relative_outside_tilde_and_unstage(tmp_path):
+    """
+    添付ステージングの基本動作:
+    1. プロジェクト内相対パス・プロジェクト外絶対パス・~ 展開パスをそれぞれ添付できること
+    2. MediaAttachment に解像度等が反映され、local_path は解決済み実体パスが保持されること
+    3. unstage_attachment / clear_staged_attachments / SessionSnapshot の件数・合計バイト数が正確なこと
+    """
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    rel_file = proj / "assets" / "shot.png"
+    rel_file.parent.mkdir(parents=True)
+    rel_file.write_bytes(_make_png_bytes(32, 18))
+
+    outside_file = tmp_path / "outside.png"
+    outside_file.write_bytes(_make_png_bytes(10, 20))
+
+    home_file = Path.home() / "tilde_pic.png"
+    home_file.write_bytes(_make_png_bytes(7, 5))
+
+    ctrl = GemioController(
+        AppConfig(project_path=proj),
+        client_factory=FakeLLMClient.make_factory(),
+    )
+
+    staged_rel, warnings_rel = ctrl.stage_attachment_from_path("assets/shot.png")
+    assert warnings_rel == []
+    assert isinstance(staged_rel, StagedAttachment)
+    assert staged_rel.attachment_id
+    assert staged_rel.media.mime_type == "image/png"
+    assert staged_rel.media.display_name == "shot.png"
+    assert (staged_rel.media.width, staged_rel.media.height) == (32, 18)
+    assert staged_rel.local_path == rel_file.resolve()
+
+    staged_out, _ = ctrl.stage_attachment_from_path(str(outside_file))
+    assert staged_out.media.display_name == "outside.png"
+    assert (staged_out.media.width, staged_out.media.height) == (10, 20)
+    assert staged_out.local_path == outside_file.resolve()
+
+    staged_home, _ = ctrl.stage_attachment_from_path("~/tilde_pic.png")
+    assert staged_home.media.display_name == "tilde_pic.png"
+    assert (staged_home.media.width, staged_home.media.height) == (7, 5)
+    assert staged_home.local_path == home_file.resolve()
+
+    all_staged = ctrl.get_staged_attachments()
+    assert len(all_staged) == 3
+    expected_bytes = sum(s.media.size_bytes for s in all_staged)
+    assert ctrl.staged_attachment_bytes == expected_bytes
+    snap = ctrl.get_snapshot()
+    assert snap.staged_attachment_count == 3
+    assert snap.staged_attachment_bytes == expected_bytes
+
+    # 個別解除
+    assert ctrl.unstage_attachment(staged_out.attachment_id) is True
+    assert ctrl.unstage_attachment(staged_out.attachment_id) is False
+    assert [s.attachment_id for s in ctrl.get_staged_attachments()] == [
+        staged_rel.attachment_id,
+        staged_home.attachment_id,
+    ]
+
+    # 全解除
+    assert ctrl.clear_staged_attachments() == 2
+    assert ctrl.clear_staged_attachments() == 0
+    assert ctrl.get_staged_attachments() == []
+    assert ctrl.staged_attachment_bytes == 0
+    assert ctrl.get_snapshot().staged_attachment_count == 0
+
+
+def test_controller_stage_attachment_rejections_and_path_non_disclosure(tmp_path):
+    """
+    添付拒否ケース:
+    1. 存在しないパス・ディレクトリを明確な ValueError で拒否すること
+    2. 機密ファイル（.env）・機密ディレクトリ配下（.ssh, .aws）をプロジェクト内外問わずブロックすること
+    3. いずれのエラーメッセージにもローカル絶対パスを含めないこと
+    """
+    proj = tmp_path / "proj"
+    proj.mkdir()
+
+    missing = proj / "missing.png"
+    subdir = proj / "subdir"
+    subdir.mkdir()
+
+    env_file = proj / ".env"
+    env_file.write_bytes(_make_png_bytes())
+    ssh_file = proj / ".ssh" / "id_rsa"
+    ssh_file.parent.mkdir(parents=True)
+    ssh_file.write_bytes(_make_png_bytes())
+    outside_aws = tmp_path / ".aws" / "credentials"
+    outside_aws.parent.mkdir(parents=True)
+    outside_aws.write_bytes(_make_png_bytes())
+
+    ctrl = GemioController(
+        AppConfig(project_path=proj),
+        client_factory=FakeLLMClient.make_factory(),
+    )
+
+    with pytest.raises(ValueError) as exc_missing:
+        ctrl.stage_attachment_from_path(str(missing))
+    assert "存在しません" in str(exc_missing.value)
+    assert str(missing) not in str(exc_missing.value)
+
+    with pytest.raises(ValueError) as exc_dir:
+        ctrl.stage_attachment_from_path(str(subdir))
+    assert "通常ファイル" in str(exc_dir.value)
+    assert str(subdir) not in str(exc_dir.value)
+
+    for secret_path in (env_file, ssh_file, outside_aws):
+        with pytest.raises(ValueError) as exc_secret:
+            ctrl.stage_attachment_from_path(str(secret_path))
+        message = str(exc_secret.value)
+        assert "機密" in message
+        assert str(secret_path) not in message
+        assert str(secret_path.parent) not in message
+
+    assert ctrl.get_staged_attachments() == []
+
+    # ヘルパー判定
+    assert ctrl.is_path_blocked_for_attachment(env_file) is True
+    assert ctrl.is_path_blocked_for_attachment(ssh_file) is True
+    assert ctrl.is_path_blocked_for_attachment(outside_aws) is True
+    normal = proj / "normal.png"
+    normal.write_bytes(_make_png_bytes())
+    assert ctrl.is_path_blocked_for_attachment(normal) is False
+
+
+def test_controller_stage_attachment_size_guards(tmp_path):
+    """
+    サイズ上限ガード:
+    1. 15MB 超ファイルは stat() の事前確認で即座に拒否されること（絶対パス非露出）
+    2. 履歴内添付＋既存ステージング＋新規添付の合計が 15MB を超える場合は
+       AttachmentSizeLimitError（/compact または添付解除案内付き）を送出し、
+       ステージングへ追加しないこと
+    """
+    from gemio.core.context import ChatTurn
+    from gemio.core.exceptions import AttachmentSizeLimitError
+    from gemio.core.llm_types import ChatMessage
+    from gemio.core.media import MAX_REQUEST_ATTACHMENTS_BYTES, MAX_SINGLE_ATTACHMENT_BYTES
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+
+    huge_file = proj / "huge.png"
+    with open(huge_file, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n")
+        f.truncate(MAX_SINGLE_ATTACHMENT_BYTES + 1)
+
+    ctrl = GemioController(
+        AppConfig(project_path=proj),
+        client_factory=FakeLLMClient.make_factory(),
+    )
+
+    with pytest.raises(ValueError) as exc_huge:
+        ctrl.stage_attachment_from_path(str(huge_file))
+    huge_msg = str(exc_huge.value)
+    assert "上限" in huge_msg
+    assert str(huge_file) not in huge_msg
+    assert ctrl.get_staged_attachments() == []
+
+    # 合計サイズガード（履歴＋既存ステージング＋新規）
+    file_a = proj / "a.png"
+    file_b = proj / "b.png"
+    file_a.write_bytes(_make_png_bytes(4, 4))
+    file_b.write_bytes(_make_png_bytes(5, 5))
+
+    staged_a, _ = ctrl.stage_attachment_from_path("a.png")
+    staged_bytes = ctrl.staged_attachment_bytes
+
+    class _SizedDummyAttachment:
+        def __init__(self, size_bytes: int) -> None:
+            self.size_bytes = size_bytes
+
+    b_size = len(file_b.read_bytes())
+    dummy_size = MAX_REQUEST_ATTACHMENTS_BYTES - staged_bytes - b_size + 1
+    ctrl.chat_session.history.append_turn(
+        ChatTurn(
+            turn_id="dummy_turn",
+            user_prompt="dummy",
+            contents=[
+                ChatMessage(
+                    role="user",
+                    text="dummy",
+                    attachments=(_SizedDummyAttachment(dummy_size),),
+                )
+            ],
+        )
+    )
+
+    with pytest.raises(AttachmentSizeLimitError) as exc_total:
+        ctrl.stage_attachment_from_path("b.png")
+    total_msg = str(exc_total.value)
+    assert "/compact" in total_msg
+    assert "解除" in total_msg
+    assert str(file_b) not in total_msg
+    assert [s.attachment_id for s in ctrl.get_staged_attachments()] == [
+        staged_a.attachment_id
+    ]
+
+
+def test_controller_stage_animated_gif_warning(tmp_path):
+    """アニメーション GIF はステージングしつつ警告メッセージを返し、静止 GIF は警告なしであること"""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    anim_file = proj / "anim.gif"
+    anim_file.write_bytes(_make_gif_bytes(12, 10, frames=2))
+    static_file = proj / "static.gif"
+    static_file.write_bytes(_make_gif_bytes(12, 10, frames=1))
+
+    ctrl = GemioController(
+        AppConfig(project_path=proj),
+        client_factory=FakeLLMClient.make_factory(),
+    )
+
+    staged_anim, warnings_anim = ctrl.stage_attachment_from_path("anim.gif")
+    assert staged_anim.media.is_animated is True
+    assert staged_anim.media.mime_type == "image/gif"
+    assert (staged_anim.media.width, staged_anim.media.height) == (12, 10)
+    assert len(warnings_anim) == 1
+    assert "アニメーション GIF" in warnings_anim[0]
+    assert "anim.gif" in warnings_anim[0]
+    assert str(anim_file) not in warnings_anim[0]
+
+    staged_static, warnings_static = ctrl.stage_attachment_from_path("static.gif")
+    assert staged_static.media.is_animated is False
+    assert warnings_static == []
+
+
+def test_controller_run_chat_turn_with_attachment_only_and_core_path_isolation(tmp_path):
+    """
+    run_chat_turn() 連携（正常系）:
+    1. 本文が空でもステージング添付があればターンを実行できること
+    2. Core 層（FakeLLMClient のリクエスト）へ MediaAttachment のみが渡り、物理パスが渡らないこと
+    3. 正常完了時にステージングがクリアされ、get_turn_attachments() から参照できること
+    """
+    from gemio.core.llm_types import LLMResponse
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    file_path = proj / "screen shot.png"
+    file_path.write_bytes(_make_png_bytes(24, 16))
+
+    created: list[FakeLLMClient] = []
+    factory = FakeLLMClient.make_factory(
+        created_clients=created,
+        responses=[LLMResponse(text="画像を確認しました。")],
+    )
+    ctrl = GemioController(AppConfig(project_path=proj), client_factory=factory)
+    fake_client = created[0]
+
+    staged, _ = ctrl.stage_attachment_from_path("screen shot.png")
+    result = ctrl.run_chat_turn("")
+
+    assert result.aborted is False
+    assert result.response_text == "画像を確認しました。"
+    assert len(fake_client.generate_calls) == 1
+
+    sent_messages = fake_client.generate_calls[0].messages
+    assert len(sent_messages) == 1
+    user_msg = sent_messages[0]
+    assert user_msg.role == "user"
+    assert user_msg.text == ""
+    assert len(user_msg.attachments) == 1
+    sent_att = user_msg.attachments[0]
+    assert sent_att.mime_type == "image/png"
+    assert sent_att.display_name == "screen shot.png"
+    assert sent_att.data == _make_png_bytes(24, 16)
+    assert not hasattr(sent_att, "local_path")
+    assert str(file_path) not in sent_att.display_name
+
+    # ステージングはクリアされ、確定 turn_id へ紐づく
+    assert ctrl.get_staged_attachments() == []
+    assert ctrl.staged_attachment_bytes == 0
+    assert ctrl.get_snapshot().staged_attachment_count == 0
+    turn_attachments = ctrl.get_turn_attachments(result.turn.turn_id)
+    assert len(turn_attachments) == 1
+    assert turn_attachments[0].attachment_id == staged.attachment_id
+    assert turn_attachments[0].local_path == file_path.resolve()
+
+
+def test_controller_run_chat_turn_first_api_error_keeps_staged_attachments(tmp_path):
+    """
+    初回 API エラー中断（aborted=True かつ tool_call_count == 0）時は、
+    ステージング済み添付をクリアせず維持し、ターン添付マップへも紐づけないこと
+    """
+    from gemio.core.llm_types import LLMResponse  # noqa: F401
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "shot.png").write_bytes(_make_png_bytes())
+
+    created: list[FakeLLMClient] = []
+    factory = FakeLLMClient.make_factory(
+        created_clients=created,
+        responses=[RuntimeError("400 unsupported attachment")],
+    )
+    ctrl = GemioController(AppConfig(project_path=proj), client_factory=factory)
+    staged, _ = ctrl.stage_attachment_from_path("shot.png")
+
+    result = ctrl.run_chat_turn("この画像を説明して")
+
+    assert result.aborted is True
+    assert result.turn.tool_call_count == 0
+    assert [s.attachment_id for s in ctrl.get_staged_attachments()] == [
+        staged.attachment_id
+    ]
+    assert ctrl.get_turn_attachments(result.turn.turn_id) == []
+    assert ctrl.get_snapshot().staged_attachment_count == 1
+
+
+def test_controller_run_chat_turn_abort_after_tool_commits_staged_attachments(tmp_path):
+    """
+    初回リクエストがモデルに受理された後に途中中断した場合（tool_call_count > 0）は、
+    ステージングをクリアし、確定 turn_id へ添付を紐づけること
+    """
+    from gemio.core.llm_types import LLMResponse, ToolCall
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "shot.png").write_bytes(_make_png_bytes())
+
+    created: list[FakeLLMClient] = []
+    factory = FakeLLMClient.make_factory(
+        created_clients=created,
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(name="get_current_datetime", arguments={}, id="c1"),
+                ]
+            )
+        ],
+    )
+    ctrl = GemioController(AppConfig(project_path=proj), client_factory=factory)
+    staged, _ = ctrl.stage_attachment_from_path("shot.png")
+
+    orig_execute = ctrl.tool_provider.execute
+
+    def execute_and_cancel(name, args, executor=None):
+        res = orig_execute(name, args, executor=executor)
+        assert ctrl.cancel_active_execution() is True
+        return res
+
+    with patch.object(ctrl.project, "terminate_active_process"), patch.object(
+        ctrl.tool_provider, "execute", side_effect=execute_and_cancel
+    ):
+        result = ctrl.run_chat_turn("日時を確認して")
+
+    assert result.aborted is True
+    assert result.turn.tool_call_count > 0
+    assert ctrl.get_staged_attachments() == []
+    turn_attachments = ctrl.get_turn_attachments(result.turn.turn_id)
+    assert [s.attachment_id for s in turn_attachments] == [staged.attachment_id]
+
+
+def test_controller_run_chat_turn_attachment_size_limit_error_keeps_staged(tmp_path):
+    """
+    run_chat_turn() で AttachmentSizeLimitError が送出された場合、
+    API 呼び出しを行わず、ステージング済み添付を維持（復元）すること
+    """
+    from gemio.core.context import ChatTurn
+    from gemio.core.exceptions import AttachmentSizeLimitError
+    from gemio.core.llm_types import ChatMessage
+    from gemio.core.media import MAX_REQUEST_ATTACHMENTS_BYTES
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "shot.png").write_bytes(_make_png_bytes())
+
+    created: list[FakeLLMClient] = []
+    factory = FakeLLMClient.make_factory(
+        created_clients=created,
+        responses=[],
+    )
+    ctrl = GemioController(AppConfig(project_path=proj), client_factory=factory)
+    staged, _ = ctrl.stage_attachment_from_path("shot.png")
+
+    class _SizedDummyAttachment:
+        def __init__(self, size_bytes: int) -> None:
+            self.size_bytes = size_bytes
+
+    dummy_size = MAX_REQUEST_ATTACHMENTS_BYTES - ctrl.staged_attachment_bytes + 1
+    ctrl.chat_session.history.append_turn(
+        ChatTurn(
+            turn_id="dummy_turn",
+            user_prompt="dummy",
+            contents=[
+                ChatMessage(
+                    role="user",
+                    text="dummy",
+                    attachments=(_SizedDummyAttachment(dummy_size),),
+                )
+            ],
+        )
+    )
+
+    with pytest.raises(AttachmentSizeLimitError) as exc_info:
+        ctrl.run_chat_turn("送信テスト")
+    assert "/compact" in str(exc_info.value)
+    assert len(created[0].generate_calls) == 0
+    assert [s.attachment_id for s in ctrl.get_staged_attachments()] == [
+        staged.attachment_id
+    ]
+    assert ctrl.get_snapshot().staged_attachment_count == 1
+    assert ctrl.is_busy is False
+
+
+def test_controller_clear_rewind_compact_sync_attachment_maps(tmp_path):
+    """
+    1. clear_session(): ステージング済み添付とターン添付マップをクリアすること
+    2. rewind_turns(): 巻き戻された turn_id のターン添付マップを除去すること
+    3. compact_context(): 要約圧縮で履歴から削除された turn_id のエントリを除去すること
+    """
+    from gemio.core.llm_types import LLMResponse
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "shot.png").write_bytes(_make_png_bytes())
+
+    # --- 1. clear_session ---
+    created: list[FakeLLMClient] = []
+    factory = FakeLLMClient.make_factory(
+        created_clients=created,
+        responses=[LLMResponse(text="回答1")],
+    )
+    ctrl = GemioController(AppConfig(project_path=proj), client_factory=factory)
+    ctrl.stage_attachment_from_path("shot.png")
+    res1 = ctrl.run_chat_turn("質問1")
+    assert len(ctrl.get_turn_attachments(res1.turn.turn_id)) == 1
+    ctrl.stage_attachment_from_path("shot.png")
+    assert ctrl.get_snapshot().staged_attachment_count == 1
+
+    ctrl.clear_session()
+    assert ctrl.get_staged_attachments() == []
+    assert ctrl.get_turn_attachments(res1.turn.turn_id) == []
+    assert ctrl.get_snapshot().staged_attachment_count == 0
+
+    # --- 2. rewind_turns ---
+    created_rw: list[FakeLLMClient] = []
+    factory_rw = FakeLLMClient.make_factory(
+        created_clients=created_rw,
+        responses=[LLMResponse(text="A"), LLMResponse(text="B")],
+    )
+    ctrl_rw = GemioController(AppConfig(project_path=proj), client_factory=factory_rw)
+    ctrl_rw.stage_attachment_from_path("shot.png")
+    rw_t1 = ctrl_rw.run_chat_turn("1回目")
+    ctrl_rw.stage_attachment_from_path("shot.png")
+    rw_t2 = ctrl_rw.run_chat_turn("2回目")
+    assert len(ctrl_rw.get_turn_attachments(rw_t1.turn.turn_id)) == 1
+    assert len(ctrl_rw.get_turn_attachments(rw_t2.turn.turn_id)) == 1
+
+    removed = ctrl_rw.rewind_turns(1)
+    assert [t.turn_id for t in removed] == [rw_t2.turn.turn_id]
+    assert ctrl_rw.get_turn_attachments(rw_t2.turn.turn_id) == []
+    assert len(ctrl_rw.get_turn_attachments(rw_t1.turn.turn_id)) == 1
+
+    # --- 3. compact_context ---
+    created_cp: list[FakeLLMClient] = []
+    factory_cp = FakeLLMClient.make_factory(
+        created_clients=created_cp,
+        responses=[
+            LLMResponse(text="C1"),
+            LLMResponse(text="C2"),
+            LLMResponse(text="C3"),
+            LLMResponse(text="1. **目的・背景**: 要約"),
+        ],
+    )
+    ctrl_cp = GemioController(AppConfig(project_path=proj), client_factory=factory_cp)
+    turn_ids: list[str] = []
+    for idx in range(3):
+        ctrl_cp.stage_attachment_from_path("shot.png")
+        res = ctrl_cp.run_chat_turn(f"質問{idx + 1}")
+        turn_ids.append(res.turn.turn_id)
+
+    for tid in turn_ids:
+        assert len(ctrl_cp.get_turn_attachments(tid)) == 1
+
+    comp_res = ctrl_cp.compact_context(keep_recent_turns=1)
+    assert comp_res.compacted is True
+    assert ctrl_cp.get_turn_attachments(turn_ids[0]) == []
+    assert ctrl_cp.get_turn_attachments(turn_ids[1]) == []
+    assert len(ctrl_cp.get_turn_attachments(turn_ids[2])) == 1
+
+
+def test_controller_attachment_picker_helpers_filtering_and_metadata(tmp_path):
+    """
+    ファイルピッカー向け App 層ヘルパー:
+    1. list_attachment_directory() がサブディレクトリ＋対応拡張子ファイルのみを返し、
+       機密ディレクトリ・機密ファイル・プロジェクト内 IGNORED_DIRS を非表示にすること
+    2. 機密ディレクトリ自身の一覧は拒否すること
+    3. inspect_attachment_file_metadata() がヘッダーのみからサイズ・解像度・アニメーション判定を返すこと
+    """
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "sub").mkdir()
+    (proj / "sub" / "nested.pdf").write_bytes(_make_pdf_bytes())
+    (proj / ".git").mkdir()
+    (proj / ".git" / "config.png").write_bytes(_make_png_bytes())
+    (proj / "node_modules").mkdir()
+    (proj / "node_modules" / "pkg.png").write_bytes(_make_png_bytes())
+    (proj / ".ssh").mkdir()
+    (proj / ".ssh" / "id_rsa").write_bytes(_make_png_bytes())
+    (proj / ".env").write_bytes(_make_png_bytes())
+
+    png_file = proj / "a.png"
+    png_file.write_bytes(_make_png_bytes(40, 30))
+    (proj / "notes.txt").write_text("not supported", encoding="utf-8")
+    anim_gif = proj / "anim.gif"
+    anim_gif.write_bytes(_make_gif_bytes(9, 7, frames=2))
+    static_gif = proj / "static.gif"
+    static_gif.write_bytes(_make_gif_bytes(9, 7, frames=1))
+
+    ctrl = GemioController(
+        AppConfig(project_path=proj),
+        client_factory=FakeLLMClient.make_factory(),
+    )
+
+    listing = ctrl.list_attachment_directory()
+    assert listing.directory == proj.resolve()
+    names = [e.name for e in listing.entries]
+    assert names[0] == "sub"
+    assert set(names) == {"sub", "a.png", "anim.gif", "static.gif"}
+    assert ".git" not in names
+    assert "node_modules" not in names
+    assert ".ssh" not in names
+    assert ".env" not in names
+    assert "notes.txt" not in names
+
+    by_name = {e.name: e for e in listing.entries}
+    assert by_name["sub"].is_dir is True
+    assert by_name["sub"].size_bytes is None
+    assert by_name["a.png"].is_dir is False
+    assert by_name["a.png"].mime_type == "image/png"
+    assert by_name["a.png"].size_bytes == png_file.stat().st_size
+    assert by_name["sub"].path.is_absolute()
+
+    sub_listing = ctrl.list_attachment_directory(proj / "sub")
+    assert [e.name for e in sub_listing.entries] == ["nested.pdf"]
+    assert sub_listing.entries[0].mime_type == "application/pdf"
+
+    with pytest.raises(ValueError):
+        ctrl.list_attachment_directory(proj / ".ssh")
+
+    meta_png = ctrl.inspect_attachment_file_metadata(png_file)
+    assert meta_png.name == "a.png"
+    assert meta_png.size_bytes == png_file.stat().st_size
+    assert meta_png.extension_mime_type == "image/png"
+    assert meta_png.detected_mime_type == "image/png"
+    assert (meta_png.width, meta_png.height) == (40, 30)
+    assert meta_png.is_animated is False
+
+    meta_anim = ctrl.inspect_attachment_file_metadata(anim_gif)
+    assert meta_anim.detected_mime_type == "image/gif"
+    assert meta_anim.is_animated is True
+    meta_static = ctrl.inspect_attachment_file_metadata(static_gif)
+    assert meta_static.is_animated is False
+
+    with pytest.raises(ValueError) as exc_secret_meta:
+        ctrl.inspect_attachment_file_metadata(proj / ".env")
+    assert str(proj / ".env") not in str(exc_secret_meta.value)
+
+
+def test_public_api_exports_attach_command_and_staged_attachment():
+    """gemio および gemio.app の公開APIから AttachCommand / StagedAttachment 等が参照できること"""
+    import gemio
+    import gemio.app
+    from gemio.app.commands import AttachCommand as CommandsAttachCommand
+    from gemio.app.state import StagedAttachment as StateStagedAttachment
+
+    assert gemio.app.AttachCommand is CommandsAttachCommand
+    assert gemio.app.StagedAttachment is StateStagedAttachment
+    assert gemio.AttachCommand is CommandsAttachCommand
+    assert gemio.StagedAttachment is StateStagedAttachment
+    for name in (
+        "AttachCommand",
+        "StagedAttachment",
+        "AttachmentDirectoryEntry",
+        "AttachmentDirectoryListing",
+        "AttachmentFileMetadata",
+    ):
+        assert name in gemio.app.__all__
+        assert name in gemio.__all__

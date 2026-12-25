@@ -15,15 +15,32 @@ from typing import Any, Callable
 from gemio.app.callbacks import InteractionHandler
 from gemio.app.config import AppConfig
 from gemio.app.secrets import SecretStore, TrustStatus, TrustedProjectToolsStore
-from gemio.app.state import SessionSnapshot
+from gemio.app.state import (
+    AttachmentDirectoryEntry,
+    AttachmentDirectoryListing,
+    AttachmentFileMetadata,
+    SessionSnapshot,
+    StagedAttachment,
+)
 from gemio.core.agent import ChatAgent, ChatTurnResult
 from gemio.core.client import GenAIClient
+from gemio.core.exceptions import AttachmentSizeLimitError
 from gemio.core.llm_client import (
     LLMClient,
     TokenUsageTracker,
     is_loopback_base_url,
 )
 from gemio.core.llm_types import SamplingConfig
+from gemio.core.media import (
+    MAX_REQUEST_ATTACHMENTS_BYTES,
+    MAX_SINGLE_ATTACHMENT_BYTES,
+    SUPPORTED_MEDIA_EXTENSIONS,
+    build_media_attachment,
+    detect_media_mime_type,
+    extract_image_dimensions,
+    format_byte_size,
+    is_animated_gif,
+)
 from gemio.core.openai_client import OpenAICompatClient
 from gemio.core.context import (
     ChatSession,
@@ -62,6 +79,9 @@ from gemio.project import (
 )
 
 _UNSET = object()
+
+#: ファイルピッカー等の軽量メタデータ取得で読み込む先頭バイト数（ファイル全体を常駐させない）。
+ATTACHMENT_METADATA_HEADER_BYTES = 64 * 1024
 
 
 class GemioController:
@@ -112,6 +132,10 @@ class GemioController:
 
         self._exec_lock = threading.Lock()
         self._active_cancel_event: threading.Event | None = None
+
+        self._staged_attachments: list[StagedAttachment] = []
+        self._staged_attachment_seq: int = 0
+        self._turn_attachments: dict[str, list[StagedAttachment]] = {}
 
         self.circuit_breaker = CircuitBreaker()
         self.secret_store = SecretStore()
@@ -656,6 +680,8 @@ class GemioController:
             key_name=self.config.key_name,
             api_key_env=self.config.api_key_env,
             thinking_level=self.thinking_level,
+            staged_attachment_count=len(self._staged_attachments),
+            staged_attachment_bytes=self.staged_attachment_bytes,
         )
 
     def inspect_sandbox(self) -> dict[str, Any]:
@@ -678,6 +704,350 @@ class GemioController:
             "warnings": [],
             "sensitive_env_keys": [],
         }
+
+    # =====================================================================
+    # 4.5 添付ファイル管理（ステージング・安全検証・ファイルピッカー補助）
+    # =====================================================================
+
+    @staticmethod
+    def _split_raw_path_parts(raw_path: str) -> tuple[str, ...]:
+        """入力パス文字列を OS 非依存の要素列へ分解します（機密判定の事前チェック用）。"""
+        normalized = raw_path.replace("\\", "/")
+        return tuple(part for part in normalized.split("/") if part not in ("", "."))
+
+    def _resolve_attachment_candidate_path(self, raw_path: str | Path) -> Path:
+        """
+        添付・ピッカー対象パスを解決します。
+
+        `~` 展開をサポートし、相対パスはプロジェクトルート基準、絶対パスはそのまま解決します
+        （プロジェクト外ファイルも許可）。解決できない場合は ValueError を送出します。
+        """
+        raw_str = str(raw_path).strip() if raw_path is not None else ""
+        if not raw_str:
+            raise ValueError("添付するファイルのパスが指定されていません。")
+        try:
+            expanded = Path(raw_str).expanduser()
+        except (RuntimeError, KeyError):
+            raise ValueError("指定されたパスを解決できません。")
+        if not expanded.is_absolute():
+            expanded = self.project.project_path / expanded
+        try:
+            return expanded.resolve()
+        except (OSError, RuntimeError):
+            raise ValueError("指定されたパスを解決できません。")
+
+    def _is_blocked_attachment_path(self, raw_path: str, resolved: Path | None) -> bool:
+        """入力パスおよび実体解決後パスが機密ファイル・機密ディレクトリに該当するかを判定します。"""
+        raw_str = raw_path.strip()
+        if raw_str:
+            raw_parts = self._split_raw_path_parts(raw_str)
+            if raw_parts and (
+                Project._is_secret_file(raw_parts[-1])
+                or Project._is_secret_dir(raw_parts)
+            ):
+                return True
+        if resolved is not None:
+            if Project._is_secret_file(resolved.name):
+                return True
+            if Project._is_secret_dir(resolved.parts):
+                return True
+        return False
+
+    def is_path_blocked_for_attachment(self, path: Path | str) -> bool:
+        """
+        指定パスが添付・ファイルピッカー表示の対象外（機密ファイル・機密ディレクトリ）かを判定します。
+
+        ファイルピッカー（Phase 3 TUI 層）から安全な一覧・選択制御に利用できる UI 非依存ヘルパーです。
+        """
+        raw_str = str(path).strip() if path is not None else ""
+        if not raw_str:
+            return True
+        try:
+            expanded = Path(raw_str).expanduser()
+        except (RuntimeError, KeyError):
+            return True
+        if not expanded.is_absolute():
+            expanded = self.project.project_path / expanded
+        try:
+            resolved: Path | None = expanded.resolve()
+        except (OSError, RuntimeError):
+            resolved = None
+        return self._is_blocked_attachment_path(raw_str, resolved)
+
+    def stage_attachment_from_path(
+        self,
+        raw_path: str,
+    ) -> tuple[StagedAttachment, list[str]]:
+        """
+        指定パスのファイルを安全に検証してステージング添付へ追加します。
+
+        機密ファイル・機密ディレクトリ（プロジェクト内外共通）、存在しないパス・ディレクトリ、
+        空ファイル・15MB 超ファイル、履歴＋ステージング合計 15MB 超過を拒否します。
+        返却するエラー・警告メッセージにはローカル絶対パスを含めません。
+
+        Returns:
+            `(ステージング済み StagedAttachment, 警告メッセージ一覧)`
+        """
+        resolved = self._resolve_attachment_candidate_path(raw_path)
+        display_name = resolved.name or "attachment"
+        raw_str = str(raw_path)
+
+        if self._is_blocked_attachment_path(raw_str, resolved):
+            raise ValueError(
+                "セキュリティ保護のため、機密ファイルまたは機密ディレクトリ内のファイルは"
+                f"添付できません（対象: {display_name}）。"
+            )
+        if not resolved.exists():
+            raise ValueError(f"指定されたファイルが存在しません: {display_name}")
+        if not resolved.is_file():
+            raise ValueError(
+                f"指定されたパスは通常ファイルではありません: {display_name}"
+            )
+
+        try:
+            file_size = resolved.stat().st_size
+        except OSError:
+            raise ValueError(f"ファイル情報を取得できません: {display_name}")
+        if file_size == 0:
+            raise ValueError(f"空のファイルは添付できません: {display_name}")
+        if file_size > MAX_SINGLE_ATTACHMENT_BYTES:
+            raise ValueError(
+                "添付ファイルのサイズが上限を超えています"
+                f"（ファイル: {display_name}, "
+                f"サイズ: {format_byte_size(file_size)}, "
+                f"上限: {format_byte_size(MAX_SINGLE_ATTACHMENT_BYTES)}）。"
+            )
+
+        try:
+            with open(resolved, "rb") as f:
+                data = f.read()
+        except OSError:
+            raise ValueError(f"ファイルを読み込めません: {display_name}")
+
+        media = build_media_attachment(
+            data,
+            display_name=display_name,
+            expected_extension=resolved.suffix,
+        )
+
+        existing_history_bytes = (
+            self.chat_agent.session.history.total_attachment_bytes
+        )
+        staged_bytes = self.staged_attachment_bytes
+        if (
+            existing_history_bytes + staged_bytes + media.size_bytes
+            > MAX_REQUEST_ATTACHMENTS_BYTES
+        ):
+            limit_label = format_byte_size(MAX_REQUEST_ATTACHMENTS_BYTES)
+            raise AttachmentSizeLimitError(
+                "添付ファイルの合計サイズが送信上限を超えています。"
+                f"（履歴内の添付: {format_byte_size(existing_history_bytes)}, "
+                f"ステージング済み: {format_byte_size(staged_bytes)}, "
+                f"今回の添付: {format_byte_size(media.size_bytes)}, "
+                f"上限: {limit_label}）\n"
+                "「/compact」で過去の添付を要約整理するか、"
+                "添付を解除してから再度お試しください。"
+            )
+
+        warnings: list[str] = []
+        if media.is_animated:
+            warnings.append(
+                f"アニメーション GIF ({media.display_name}) を検出しました。"
+                "モデルやプロバイダによっては先頭フレームのみ処理されるか、"
+                "エラーになる場合があります。"
+            )
+
+        self._staged_attachment_seq += 1
+        staged = StagedAttachment(
+            attachment_id=f"att-{self._staged_attachment_seq}",
+            media=media,
+            local_path=resolved,
+        )
+        self._staged_attachments.append(staged)
+        return staged, warnings
+
+    def get_staged_attachments(self) -> list[StagedAttachment]:
+        """現在ステージング済みの添付一覧（コピー）を返します。"""
+        return list(self._staged_attachments)
+
+    @property
+    def staged_attachment_bytes(self) -> int:
+        """現在ステージング済み添付の合計バイト数を返します。"""
+        return sum(staged.media.size_bytes for staged in self._staged_attachments)
+
+    def unstage_attachment(self, attachment_id: str) -> bool:
+        """指定された attachment_id のステージング添付を解除します（存在しなければ False）。"""
+        for idx, staged in enumerate(self._staged_attachments):
+            if staged.attachment_id == attachment_id:
+                del self._staged_attachments[idx]
+                return True
+        return False
+
+    def clear_staged_attachments(self) -> int:
+        """ステージング済み添付をすべて解除し、解除した件数を返します。"""
+        count = len(self._staged_attachments)
+        self._staged_attachments.clear()
+        return count
+
+    def get_turn_attachments(self, turn_id: str) -> list[StagedAttachment]:
+        """
+        過去ターンに紐づく添付一覧（外部プレビュー参照用コピー）を返します。
+
+        App 層内に閉じ込める参照マップであり、Core 層へは渡しません。
+        """
+        return list(self._turn_attachments.get(turn_id, ()))
+
+    def list_attachment_directory(
+        self,
+        directory: Path | str | None = None,
+    ) -> AttachmentDirectoryListing:
+        """
+        ファイルピッカー向けに、指定ディレクトリ配下の安全な一覧を返します。
+
+        サブディレクトリと対応拡張子ファイルのみを返し、機密ディレクトリ・機密ファイルは
+        常に非表示にします。プロジェクト内では `Project.IGNORED_DIRS` 等も除外します。
+        `directory=None` の場合はプロジェクトルートを対象とします。
+        """
+        if directory is None:
+            resolved_dir = self.project.project_path
+        else:
+            resolved_dir = self._resolve_attachment_candidate_path(directory)
+
+        display_dir_name = resolved_dir.name or "directory"
+        if self.is_path_blocked_for_attachment(resolved_dir):
+            raise ValueError(
+                "セキュリティ保護のため、機密ディレクトリ内の一覧は表示できません"
+                f"（対象: {display_dir_name}）。"
+            )
+        if not resolved_dir.exists():
+            raise ValueError(
+                f"指定されたディレクトリが存在しません: {display_dir_name}"
+            )
+        if not resolved_dir.is_dir():
+            raise ValueError(
+                f"指定されたパスはディレクトリではありません: {display_dir_name}"
+            )
+
+        inside_project = resolved_dir.is_relative_to(self.project.project_path)
+        try:
+            raw_entries = list(resolved_dir.iterdir())
+        except OSError:
+            raise ValueError(f"ディレクトリを読み込めません: {display_dir_name}")
+
+        entries: list[AttachmentDirectoryEntry] = []
+        for entry in raw_entries:
+            name = entry.name
+            try:
+                is_dir = entry.is_dir()
+            except OSError:
+                continue
+
+            if is_dir:
+                if Project._is_secret_dir((name,)):
+                    continue
+                if inside_project and Project._is_ignored_dir_name(name):
+                    continue
+                if self.is_path_blocked_for_attachment(entry):
+                    continue
+                entries.append(
+                    AttachmentDirectoryEntry(
+                        name=name,
+                        path=entry,
+                        is_dir=True,
+                    )
+                )
+                continue
+
+            try:
+                if not entry.is_file():
+                    continue
+            except OSError:
+                continue
+            if Project._is_secret_file(name) or Project._is_secret_dir((name,)):
+                continue
+            if self.is_path_blocked_for_attachment(entry):
+                continue
+            mime_type = SUPPORTED_MEDIA_EXTENSIONS.get(entry.suffix.lower())
+            if mime_type is None:
+                continue
+            try:
+                size_bytes: int | None = entry.stat().st_size
+            except OSError:
+                size_bytes = None
+            entries.append(
+                AttachmentDirectoryEntry(
+                    name=name,
+                    path=entry,
+                    is_dir=False,
+                    size_bytes=size_bytes,
+                    mime_type=mime_type,
+                )
+            )
+
+        entries.sort(key=lambda e: (not e.is_dir, e.name.lower()))
+        return AttachmentDirectoryListing(
+            directory=resolved_dir,
+            entries=tuple(entries),
+        )
+
+    def inspect_attachment_file_metadata(
+        self,
+        path: Path | str,
+    ) -> AttachmentFileMetadata:
+        """
+        選択ファイルの軽量メタデータ（サイズ・種別・画像解像度等）を取得します。
+
+        ファイル全体をメモリへ読み込まず、先頭ヘッダー領域のみを読み取って解析します。
+        """
+        resolved = self._resolve_attachment_candidate_path(path)
+        display_name = resolved.name or "attachment"
+        raw_str = str(path)
+        if self._is_blocked_attachment_path(raw_str, resolved):
+            raise ValueError(
+                "セキュリティ保護のため、機密ファイルまたは機密ディレクトリ内のファイルは"
+                f"参照できません（対象: {display_name}）。"
+            )
+        if not resolved.exists():
+            raise ValueError(f"指定されたファイルが存在しません: {display_name}")
+        if not resolved.is_file():
+            raise ValueError(
+                f"指定されたパスは通常ファイルではありません: {display_name}"
+            )
+
+        try:
+            size_bytes = resolved.stat().st_size
+        except OSError:
+            raise ValueError(f"ファイル情報を取得できません: {display_name}")
+
+        extension_mime = SUPPORTED_MEDIA_EXTENSIONS.get(resolved.suffix.lower())
+        try:
+            with open(resolved, "rb") as f:
+                header = f.read(ATTACHMENT_METADATA_HEADER_BYTES)
+        except OSError:
+            raise ValueError(f"ファイルを読み込めません: {display_name}")
+
+        detected_mime: str | None = None
+        width: int | None = None
+        height: int | None = None
+        is_animated = False
+        if header:
+            detected_mime = detect_media_mime_type(header)
+            if detected_mime is not None and detected_mime.startswith("image/"):
+                dimensions = extract_image_dimensions(header, detected_mime)
+                if dimensions is not None:
+                    width, height = dimensions
+            if detected_mime == "image/gif" and is_animated_gif(header):
+                is_animated = True
+
+        return AttachmentFileMetadata(
+            name=display_name,
+            size_bytes=size_bytes,
+            extension_mime_type=extension_mime,
+            detected_mime_type=detected_mime,
+            width=width,
+            height=height,
+            is_animated=is_animated,
+        )
 
     # =====================================================================
     # 5. 設定変更・セッション操作API
@@ -845,13 +1215,18 @@ class GemioController:
         self.project.reset_rejection_state()
         self.circuit_breaker.reset()
         self.quota_manager.reset_session()
+        self.clear_staged_attachments()
+        self._turn_attachments.clear()
         return reset_summary
 
     def rewind_turns(self, steps: int = 1) -> list[ChatTurn]:
         """直近から指定ターン数だけ対話履歴を巻き戻し、取り消された ChatTurn リストを返します。"""
         self.project.reset_rejection_state()
         self.circuit_breaker.reset()
-        return self.chat_session.rewind(steps=steps)
+        removed_turns = self.chat_session.rewind(steps=steps)
+        for turn in removed_turns:
+            self._turn_attachments.pop(turn.turn_id, None)
+        return removed_turns
 
     def _refresh_context_tokens_after_compaction(self) -> None:
         """
@@ -874,12 +1249,20 @@ class GemioController:
         on_retry_warning: Callable[[str], None] | None = None,
     ) -> CompactionResult:
         """古い対話ターン群を構造化要約へ圧縮し、成功時は直近コンテキスト量を再計測して更新します。"""
+        before_turn_ids = {
+            turn.turn_id for turn in self.chat_session.history.turns
+        }
         result = self.chat_session.compact(
             client=self.ai_client,
             keep_recent_turns=keep_recent_turns,
             on_retry_warning=on_retry_warning,
         )
         if result.compacted:
+            remaining_turn_ids = {
+                turn.turn_id for turn in self.chat_session.history.turns
+            }
+            for removed_id in before_turn_ids - remaining_turn_ids:
+                self._turn_attachments.pop(removed_id, None)
             self._refresh_context_tokens_after_compaction()
         return result
 
@@ -1003,16 +1386,38 @@ class GemioController:
     ) -> ChatTurnResult:
         """
         通常のプロンプト入力に対するAI思考・ツール実行ループを1ターン実行します。
+
+        ステージング済み添付がある場合は `MediaAttachment` のみを Core 層へ渡し
+        （`local_path` は渡さない）、ターン結果に応じてステージングをクリア／維持します。
         """
+        staged_snapshot = list(self._staged_attachments)
+        turn_attachments = [staged.media for staged in staged_snapshot]
+
         cancel_event = self._begin_execution()
         try:
-            return self.chat_agent.process_prompt(
+            result = self.chat_agent.process_prompt(
                 prompt,
+                attachments=turn_attachments,
                 on_log_append=on_log,
                 cancel_event=cancel_event,
             )
+        except AttachmentSizeLimitError:
+            # サイズ上限エラー時はステージング済み添付を維持（復元）する
+            raise
         finally:
             self._end_execution(cancel_event)
+
+        turn = result.turn
+        should_commit = (not result.aborted) or (turn.tool_call_count > 0)
+        if staged_snapshot and should_commit:
+            self._turn_attachments[turn.turn_id] = list(staged_snapshot)
+            sent_ids = {staged.attachment_id for staged in staged_snapshot}
+            self._staged_attachments = [
+                staged
+                for staged in self._staged_attachments
+                if staged.attachment_id not in sent_ids
+            ]
+        return result
 
     def close(self) -> None:
         """実行中の子プロセスがあれば停止し、APIクライアントのリソースを解放します。"""

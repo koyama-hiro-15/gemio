@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from gemio.core.llm_types import MediaAttachment
 from gemio.core.models import (
     CONTEXT_TOKEN_DANGER_THRESHOLD,
     CONTEXT_TOKEN_WARNING_THRESHOLD,
@@ -20,6 +21,52 @@ from gemio.project import (
 )
 
 ContextHealth = Literal["normal", "warning", "danger"]
+
+
+@dataclass(frozen=True)
+class StagedAttachment:
+    """
+    App / TUI 層で管理する添付アイテム。
+
+    `local_path` は OS 外部アプリによるプレビュー専用であり、Core 層へは `media` のみを渡します。
+    エラーメッセージ・警告メッセージ・AI 送信内容へこのパスを含めてはいけません。
+    """
+
+    attachment_id: str
+    media: MediaAttachment
+    local_path: Path | None = None
+
+
+@dataclass(frozen=True)
+class AttachmentDirectoryEntry:
+    """ファイルピッカー向けのディレクトリ／添付候補ファイル1件を表す不変データクラス。"""
+
+    name: str
+    path: Path
+    is_dir: bool
+    size_bytes: int | None = None
+    mime_type: str | None = None
+
+
+@dataclass(frozen=True)
+class AttachmentDirectoryListing:
+    """ファイルピッカー向けの指定ディレクトリ一覧結果を表す不変データクラス。"""
+
+    directory: Path
+    entries: tuple[AttachmentDirectoryEntry, ...] = ()
+
+
+@dataclass(frozen=True)
+class AttachmentFileMetadata:
+    """選択ファイルの軽量メタデータ（ファイル全体をメモリ常駐させずに取得）を表す不変データクラス。"""
+
+    name: str
+    size_bytes: int
+    extension_mime_type: str | None = None
+    detected_mime_type: str | None = None
+    width: int | None = None
+    height: int | None = None
+    is_animated: bool = False
 
 
 @dataclass(frozen=True)
@@ -46,6 +93,8 @@ class SessionSnapshot:
     key_name: str | None = None
     api_key_env: str | None = None
     thinking_level: str = DEFAULT_THINKING_LEVEL
+    staged_attachment_count: int = 0
+    staged_attachment_bytes: int = 0
 
     @property
     def context_health(self) -> ContextHealth:
@@ -91,6 +140,10 @@ class SessionSnapshot:
 
 
 __all__ = [
+    "AttachmentDirectoryEntry",
+    "AttachmentDirectoryListing",
+    "AttachmentFileMetadata",
     "ContextHealth",
     "SessionSnapshot",
+    "StagedAttachment",
 ]
