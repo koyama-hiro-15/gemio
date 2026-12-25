@@ -1,7 +1,7 @@
 # 🏗️ Gemio アーキテクチャ & 内部仕様リファレンスマニュアル
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年12月23日  
+**最終更新日:** 2026年12月25日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 全パッケージ (`src/gemio/core/`, `src/gemio/project/`, `src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/__init__.py`)  
 
@@ -163,19 +163,20 @@ gemio/
 │   ├── __main__.py                      # `python -m gemio` 起動エントリポイント
 │   ├── core/                            # 【コア層】通信・コンテキスト・エージェント・Skills・Tools
 │   │   ├── __init__.py
-│   │   ├── exceptions.py                # 共通例外 (AgentExecutionAborted) ※SDK非依存
+│   │   ├── exceptions.py                # 共通例外 (AgentExecutionAborted, AttachmentSizeLimitError) ※SDK非依存
 │   │   ├── models.py                    # ModelInfo・モデル抽出判定・エイリアス・閾値・AgentLogCategory・思考深度プリセット ※SDK非依存
-│   │   ├── llm_types.py                 # 中立ドメイン型 (ChatMessage, GenerationConfig(thinking_level + サンプリング7項目), SamplingConfig, LLMResponse 等) ※SDK非依存
+│   │   ├── llm_types.py                 # 中立ドメイン型 (ChatMessage(attachments含む), MediaAttachment, GenerationConfig(thinking_level + サンプリング7項目), SamplingConfig, LLMResponse 等) ※SDK非依存
+│   │   ├── media.py                     # メディア添付検証・解析 (build_media_attachment, マジックバイト・解像度・アニメーション GIF 判定, 15MB 定数, format_byte_size) ※標準ライブラリのみ・SDK/UI非依存
 │   │   ├── llm_client.py                # LLMClient(ABC), 共通リトライ基盤, TokenUsageTracker, キー識別子/URL検証ヘルパー ※SDK非依存
-│   │   ├── client.py                    # GenAIClient(LLMClient) ※唯一の google.genai 境界モジュール（サンプリング7項目変換）
-│   │   ├── openai_client.py             # OpenAICompatClient(LLMClient) ※唯一の openai 境界モジュール（GET /models 動的取得・キャッシュ、サンプリング7項目変換・top_k は extra_body）
+│   │   ├── client.py                    # GenAIClient(LLMClient) ※唯一の google.genai 境界モジュール（サンプリング7項目変換・添付 Part.from_bytes 変換）
+│   │   ├── openai_client.py             # OpenAICompatClient(LLMClient) ※唯一の openai 境界モジュール（GET /models 動的取得・キャッシュ、サンプリング7項目変換・top_k は extra_body、添付 image_url/file 変換）
 │   │   ├── utils.py                     # 汎用ユーティリティ (compute_sha256, diagnose_user_pasted_text, sanitize_pasted_text) ※SDK非依存
 │   │   ├── prompts.py                   # システムプロンプト定数 & SystemPromptComposer
-│   │   ├── agent.py                     # ChatAgent (LLMClient契約ベース対話 & Function Calling ループ、sampling 保持・set_sampling())
+│   │   ├── agent.py                     # ChatAgent (LLMClient契約ベース対話 & Function Calling ループ、sampling 保持・set_sampling()、添付の15MB送信前ガード・初回APIエラー時のバイナリ除去)
 │   │   ├── context/                     # コンテキスト・セッション管理サブパッケージ
 │   │   │   ├── __init__.py
-│   │   │   ├── history.py               # ChatTurn & ChatHistory (ターン単位履歴・rewind・抽出)
-│   │   │   ├── compactor.py             # ContextCompactor (古いターンの構造化要約圧縮、サンプリング7項目すべて未指定 None)
+│   │   │   ├── history.py               # ChatTurn & ChatHistory (ターン単位履歴・rewind・抽出、添付保持・total_attachment_bytes・collect_turn_attachments)
+│   │   │   ├── compactor.py             # ContextCompactor (古いターンの構造化要約圧縮、サンプリング7項目すべて未指定 None、添付のテキスト注記化)
 │   │   │   └── session.py               # ChatSession (履歴・要約圧縮・リクエスト構築・リセット管理)
 │   │   ├── skills/                      # Skills（段階的開示）サブパッケージ
 │   │   │   ├── __init__.py
@@ -201,11 +202,11 @@ gemio/
 │   │   ├── __init__.py
 │   │   ├── config.py                    # AppConfig (プロファイル選択・4層マージ・サンプリング解決), AppStartupError, validate_project_dir
 │   │   ├── profiles.py                  # ConnectionProfile, ProfileCatalog, load_profile_catalog, format_profiles_listing (tomllib, [models."..."] 検証)
-│   │   ├── state.py                     # SessionSnapshot (不変状態スナップショット)
+│   │   ├── state.py                     # SessionSnapshot (不変状態スナップショット), StagedAttachment, AttachmentDirectoryEntry / AttachmentDirectoryListing / AttachmentFileMetadata
 │   │   ├── callbacks.py                 # InteractionHandler プロトコル (承認/質問/上限/シークレット/クォータ)
-│   │   ├── commands.py                  # parse_slash_command & 構造化コマンド群 (/tools, /materials, /thinking 等)
+│   │   ├── commands.py                  # parse_slash_command & 構造化コマンド群 (/tools, /thinking, /attach 等)
 │   │   ├── secrets.py                   # SecretStore (メモリ保持), TrustedProjectToolsStore (TOFU)
-│   │   └── controller.py                # GemioController (全コンポーネント結線・ガバナンス統括・中断制御・サンプリング同期)
+│   │   └── controller.py                # GemioController (全コンポーネント結線・ガバナンス統括・中断制御・サンプリング同期・添付ステージング/機密ブロック/ピッカー補助)
 │   ├── tui/                             # 【Textual UI層】
 │   │   ├── __init__.py
 │   │   ├── app.py                       # GemioApp(textual.app.App): メイン画面・Worker・アクション
@@ -213,15 +214,18 @@ gemio/
 │   │   ├── commands_palette.py          # GemioCommandProvider (Ctrl+P コマンドパレット統合)
 │   │   ├── messages.py                  # カスタム Message 定義 (HeaderBadgeTarget 等)
 │   │   ├── styles/app.tcss              # Textual CSS スタイルシート (256色・80x24互換)
-│   │   ├── screens/                     # 全17種 ModalScreen (thinking, model, tools, trust, quota, secret, materials 等)
-│   │   └── widgets/                     # 4ゾーン・タイムライン用 Widget (header, turn, composer 等)
+│   │   ├── screens/                     # 全17種 ModalScreen (attach, thinking, model, tools, trust, quota, secret 等)
+│   │   └── widgets/                     # 4ゾーン・タイムライン用 Widget (header, turn, composer=AttachmentBar 等)
 │   └── cli/                             # 【CLIブートストラップ層】
 │       ├── __init__.py
 │       └── main.py                      # parse_args, check_tty_available, run_cli, main
 ├── examples/tools/                      # コア非依存の外部拡張ツールリファレンス (tavily_search.py 等)
-└── tests/                               # 単体・ヘッドレスTUI・AST境界テストスイート（全18モジュール＋helpers）
+└── tests/                               # 単体・ヘッドレスTUI・AST境界テストスイート（全19モジュール＋helpers）
     ├── test_app_profiles.py             # ~/.gemio/profiles.toml の読込・厳格検証・一覧整形の単体テスト (#024)
-    └── helpers/fake_client.py           # FakeLLMClient (外部SDK非依存テスト用)
+    ├── test_core_media.py               # メディア添付検証・解析（マジックバイト・解像度・アニメーション GIF・15MB 上限）の単体テスト (#028)
+    └── helpers/
+        ├── fake_client.py               # FakeLLMClient (外部SDK非依存テスト用)
+        └── media_fixtures.py            # 最小 PNG/GIF/PDF バイト列フィクスチャ生成ヘルパー (#028)
 ```
 
 ---
@@ -230,17 +234,18 @@ gemio/
 
 | レイヤー | モジュールパス | 主要クラス / 関数 | 主な責務 |
 | :--- | :--- | :--- | :--- |
-| **Core** | `core/exceptions.py` | `AgentExecutionAborted` | Abort選択・サーキットブレーカー発動時の作業ループ強制遮断例外 |
+| **Core** | `core/exceptions.py` | `AgentExecutionAborted`, `AttachmentSizeLimitError` | Abort選択・サーキットブレーカー発動時の作業ループ強制遮断例外、および送信リクエスト添付合計 15MB 超過時の中断例外（`#028`） |
 | **Core** | `core/models.py` | `ModelInfo`, `is_text_generation_model`, `resolve_model_name`, `AgentLogCategory`, `DEFAULT_THINKING_LEVEL`, `VALID_THINKING_LEVELS`, `GEMINI_THINKING_LEVELS`, `OPENAI_THINKING_LEVELS`, `get_supported_thinking_levels`, `normalize_thinking_level` | モデルスペック構造体、テキスト生成/Thinking対応判定、エイリアス解決、ログ種別定数、思考の深度プリセット定義・プロバイダ別検証（`#025`） |
-| **Core** | `core/llm_types.py` | `MessageRole`, `ToolCall`, `ToolResult`, `ChatMessage`, `GenerationConfig`, `TokenUsage`, `LLMResponse`, `SAMPLING_PARAM_FIELDS`, `SamplingConfig`, `validate_sampling_values` | 外部SDK完全非依存の中立対話メッセージ・生成設定（`thinking_level` ＋サンプリング 7 項目、既定 `None`）・応答・使用量ドメイン型群（`provider_payload` 往復対応含む）、サンプリング設定の厳格バリデーション・`merge_with()`（`#026`） |
+| **Core** | `core/llm_types.py` | `MessageRole`, `ToolCall`, `ToolResult`, `ChatMessage`, `MediaAttachment`, `GenerationConfig`, `TokenUsage`, `LLMResponse`, `SAMPLING_PARAM_FIELDS`, `SamplingConfig`, `validate_sampling_values` | 外部SDK完全非依存の中立対話メッセージ（`attachments`・`total_attachment_bytes` 含む）・添付中立型 `MediaAttachment`（basename 正規化・メタデータ整形・`to_compaction_note()`・`#028`）・生成設定（`thinking_level` ＋サンプリング 7 項目、既定 `None`）・応答・使用量ドメイン型群（`provider_payload` 往復対応含む）、サンプリング設定の厳格バリデーション・`merge_with()`（`#026`） |
+| **Core** | `core/media.py` | `MAX_SINGLE_ATTACHMENT_BYTES`, `MAX_REQUEST_ATTACHMENTS_BYTES`, `SUPPORTED_MEDIA_EXTENSIONS`, `SUPPORTED_MEDIA_MIME_TYPES`, `detect_media_mime_type`, `extract_image_dimensions`, `is_animated_gif`, `build_media_attachment`, `format_byte_size` | Python 標準ライブラリのみ・ファイルシステム非依存のメディア検証・解析（マジックバイト検証、PNG/JPEG/GIF/WEBP 解像度抽出、アニメーション GIF 判定、15MB 上限検証、サイズ整形・`#028`） |
 | **Core** | `core/llm_client.py` | `LLMClient`, `TokenUsageTracker`, リトライ定数, `GEMIO_API_KEY_PREFIX`, `API_KEY_NAME_PATTERN`, `normalize_api_key_name`, `key_name_to_env_var`, `resolve_api_key_by_name`, `validate_base_url`, `is_loopback_base_url` | 外部SDK完全非依存の抽象クライアント契約、`LLMClient._execute_with_retry()` 共通リトライ基盤、ソース別トークン集計、キー識別子の正規化・環境変数解決（フォールバック禁止）、`base_url` 安全性検証・ループバック判定 |
-| **Core** | `core/client.py` | `GenAIClient` *(+ `LLMClient` / `TokenUsageTracker` 再エクスポート)* | プロジェクト唯一の `google.genai` 境界モジュール。中立型⇄`types.*` 変換、`key_name` 対応（`api_key_env` プロパティ・生キー非保持）、動的モデルカタログ、`ThinkingConfig(thinking_level=..., include_thoughts=...)` 変換と明示指定時の 400 非フォールバック（`#025`）、サンプリング 7 パラメータの同名キー変換（未指定はキー非送信・`#026`） |
-| **Core** | `core/openai_client.py` | `OpenAICompatClient` | プロジェクト唯一の `openai` 境界モジュール。`GET /models` 動的モデル一覧取得・キャッシュ（`model_id` 昇順・重複排除・独自拡張フィールド安全取得・例外/空一覧時フォールバック・`get_model_info(force_refresh=True)`・`#027`）、Chat Completions API 変換、`key_name` 対応（`api_key_env` プロパティ・生キー非保持）、`validate_base_url()` 適用、`reasoning_effort` 変換（`auto` 時は未送信・`#025`）、サンプリング 7 パラメータ変換（`max_output_tokens` ➔ `max_tokens`、`top_k` ➔ `extra_body={"top_k": ...}`・`#026`）、壊れた JSON 検知、`usage` 正規化 |
+| **Core** | `core/client.py` | `GenAIClient` *(+ `LLMClient` / `TokenUsageTracker` 再エクスポート)* | プロジェクト唯一の `google.genai` 境界モジュール。中立型⇄`types.*` 変換、`key_name` 対応（`api_key_env` プロパティ・生キー非保持）、動的モデルカタログ、`ThinkingConfig(thinking_level=..., include_thoughts=...)` 変換と明示指定時の 400 非フォールバック（`#025`）、サンプリング 7 パラメータの同名キー変換（未指定はキー非送信・`#026`）、添付の `types.Part.from_bytes` 変換（本文空＋添付のみ送信対応・`#028`） |
+| **Core** | `core/openai_client.py` | `OpenAICompatClient` | プロジェクト唯一の `openai` 境界モジュール。`GET /models` 動的モデル一覧取得・キャッシュ（`model_id` 昇順・重複排除・独自拡張フィールド安全取得・例外/空一覧時フォールバック・`get_model_info(force_refresh=True)`・`#027`）、Chat Completions API 変換、`key_name` 対応（`api_key_env` プロパティ・生キー非保持）、`validate_base_url()` 適用、`reasoning_effort` 変換（`auto` 時は未送信・`#025`）、サンプリング 7 パラメータ変換（`max_output_tokens` ➔ `max_tokens`、`top_k` ➔ `extra_body={"top_k": ...}`・`#026`）、壊れた JSON 検知、`usage` 正規化、添付の画像 `image_url`（data URI）/ PDF `file`（`filename` は basename のみ）変換（未対応 MIME は `ValueError`・`#028`） |
 | **Core** | `core/prompts.py` | `SystemPromptComposer`, `DEFAULT_SYSTEM_INSTRUCTION` | 汎用基本ルール・追加ルールセクション・動的ツールカタログ・Skills手順の動的合成 |
-| **Core** | `core/agent.py` | `ChatAgent`, `ChatTurnResult`, `emit_agent_log` | 通常対話・Function Callingループ、エラー回復、上限継続確認、`cancel_event` 安全中断、ターン記録、`thinking_level` 保持・`set_thinking_level()`（`#025`）、`sampling` 保持・`set_sampling()`・`temperature=0.0` ハードコード撤廃（`#026`） |
-| **Core** | `core/context/history.py` | `ChatTurn`, `ChatHistory` | ターン単位の対話履歴保持、安全な `rewind()`、Markdown抽出、要約展開 |
+| **Core** | `core/agent.py` | `ChatAgent`, `ChatTurnResult`, `emit_agent_log` | 通常対話・Function Callingループ、エラー回復、上限継続確認、`cancel_event` 安全中断、ターン記録、`thinking_level` 保持・`set_thinking_level()`（`#025`）、`sampling` 保持・`set_sampling()`・`temperature=0.0` ハードコード撤廃（`#026`）、`process_prompt(..., attachments=...)` の添付送信・15MB 送信前ガード・アニメーション GIF 警告・初回 API エラー中断時の履歴バイナリ除去（`#028`） |
+| **Core** | `core/context/history.py` | `ChatTurn`, `ChatHistory`, `collect_turn_attachments` | ターン単位の対話履歴保持、安全な `rewind()`、Markdown抽出、要約展開、添付保持・`total_attachment_bytes`・Markdown 添付注記（`#028`） |
 | **Core** | `core/utils.py` | `compute_sha256`, `diagnose_user_pasted_text`, `sanitize_pasted_text`, `InputTextDiagnosis` | 外部SDK・UI非依存の共通ユーティリティ。SHA-256計算、テキスト診断（機密ブロック・パス注意・不可視文字/IPI/サイズ警告）・不可視文字/制御トークン無害化 |
-| **Core** | `core/context/compactor.py` | `ContextCompactor`, `CompactionResult` | 古い `ChatTurn` 群をLLMで4項目構造化サマリへ要約圧縮（`include_thoughts=False` / `thinking_level="auto"` 固定・`#025`、`temperature` を含むサンプリング系 7 項目すべて未指定 `None`・セッション設定非継承・`#026`） |
+| **Core** | `core/context/compactor.py` | `ContextCompactor`, `CompactionResult` | 古い `ChatTurn` 群をLLMで4項目構造化サマリへ要約圧縮（`include_thoughts=False` / `thinking_level="auto"` 固定・`#025`、`temperature` を含むサンプリング系 7 項目すべて未指定 `None`・セッション設定非継承・`#026`、添付のテキスト注記化・バイナリ非送信・`#028`） |
 | **Core** | `core/context/session.py` | `ChatSession` | `ChatHistory` の統合管理、要約圧縮・巻き戻し・API送信用コンテンツ構築・リセット |
 | **Core** | `core/skills/loader.py` | `SkillLoader`, `SkillSpec`, `get_user_skills_dir`, `parse_skill_markdown` | 固定3箇所（`builtin/`, `~/.gemio/skills/`, `.gemio/skills/`）からのフロントマター解析・本文遅延ロード |
 | **Core** | `core/skills/manager.py` | `SkillManager` | スキルカタログ構築、有効化状態管理、`activate_skill` メタツール提供 |
@@ -255,13 +260,13 @@ gemio/
 | **Project** | `project/prompts.py` | `PROJECT_SYSTEM_INSTRUCTION`, `DEVELOPER_PROJECT_INSTRUCTION` | `Project` および `DeveloperProject` 固有のツール・承認・探索・サンドボックス規約定数 |
 | **Project** | `project/base.py` | `Project`, `summarize_text_for_display` | パス境界・機密保護、ファイル操作・範囲/一括読み込み・BFS探索・メタデータ・置換ツール、3段階承認、共有サーキットブレーカー、`ask_user` |
 | **Project** | `project/developer.py` | `DeveloperProject`, `SandboxSecurityError`, `scrub_environment`, `is_sensitive_env_key`, `SCRUBBED_ENV_PREFIXES` | コンテナ判定、脱獄構成ブロック、環境変数スクラブ（完全一致・サフィックス・前方一致 `GEMIO_API_KEY_*`）、`/sandbox` 診断、`run_sandbox_command` |
-| **App** | `app/config.py`, `state.py` | `AppConfig`, `SessionSnapshot` | 起動設定正規化、パス検証、プロファイル選択と 4 層マージ（`profile_name` / `key_name` / `api_key_env` / `thinking_level`）、サンプリング解決（`profile_sampling` / `profile_model_id` / `model_sampling_entries` / `resolve_sampling_for_model()`・`#026`）、UI非依存の不変状態スナップショット（`thinking_level` 含む） |
+| **App** | `app/config.py`, `state.py` | `AppConfig`, `SessionSnapshot`, `StagedAttachment`, `AttachmentDirectoryEntry`, `AttachmentDirectoryListing`, `AttachmentFileMetadata` | 起動設定正規化、パス検証、プロファイル選択と 4 層マージ（`profile_name` / `key_name` / `api_key_env` / `thinking_level`）、サンプリング解決（`profile_sampling` / `profile_model_id` / `model_sampling_entries` / `resolve_sampling_for_model()`・`#026`）、UI非依存の不変状態スナップショット（`thinking_level`・添付件数/合計バイト数含む）、および App/TUI 層の添付ステージング・ピッカー用データ型（`local_path` は App/TUI 層専用・`#028`） |
 | **App** | `app/profiles.py` | `ConnectionProfile`, `ProfileCatalog`, `ProfileConfigError`, `load_profile_catalog`, `format_profiles_listing`, `get_default_profiles_path`, `ALLOWED_MODEL_FIELDS`, `MAX_MODEL_ID_LENGTH` | `~/.gemio/profiles.toml` の読込・厳格検証（標準 `tomllib` のみ）、`thinking` キーのプロバイダ別検証（`#025`）、`[models."<model_id>"]` の厳格検証と `ConnectionProfile.sampling` / `ProfileCatalog.model_sampling`（`#026`）、平文シークレット拒否、シンボリックリンク/サイズ上限ガード、`--list-profiles` 用整形（値非表示・`thinking=<level>` 表示） |
-| **App** | `app/commands.py` | `parse_slash_command`, `ToolsCommand`, `ClearCommand`, `ThinkingCommand` 等 | 全スラッシュコマンドの構造化パース（`/tools`, `/clear`（オプション廃止・不明引数エラー）, `/thinking` (`/think`) 等） |
+| **App** | `app/commands.py` | `parse_slash_command`, `ToolsCommand`, `ClearCommand`, `ThinkingCommand`, `AttachCommand` 等 | 全スラッシュコマンドの構造化パース（`/tools`, `/clear`（オプション廃止・不明引数エラー）, `/thinking` (`/think`), `/attach`（`open` / `add` / `clear`・クォート除去）等） |
 | **App** | `app/secrets.py` | `SecretStore`, `TrustedProjectToolsStore` | メモリ内シークレット保持、プロジェクトツールの TOFU ハッシュ永続記録・検証 |
-| **App** | `app/controller.py`, `callbacks.py` | `GemioController`, `InteractionHandler` | コンポーネント結線（`client_factory` DI対応・`key_name` 結線）、非ループバック平文 HTTP 警告、思考深度の 3 ケース整合制御（`_validate_initial_thinking_level` / `set_thinking_level` / `set_model_and_sync_thinking`・`#025`）、サンプリングの起動時適用・モデル切替時同期・`clear_session()` 維持（`#026`）、拡張ツールガバナンス（TOFU・シークレット・クォータ・ON/OFF）、ターン中断 |
-| **TUI** | `tui/app.py`, `bridge.py` | `GemioApp`, `ThreadModalBridge` | Textual メインアプリ、Worker管理、ワーカースレッド⇄ModalScreen間の同期確認ブリッジ、`/model` → `ModelSelectModal`・`/thinking`（引数なし）/`#hdr-thinking` クリック → `ThinkingSelectModal` の起動と結果反映（`#027`） |
-| **TUI** | `tui/widgets/*`, `screens/*` | `StatusHeader`, `TurnWidget`, `WelcomeBanner`, `ModelSelectModal`, `ThinkingSelectModal`, 17種 `ModalScreen` | ユーザー生テキスト表示＋AI Markdown描画、`StatusHeader` のモデル名・思考深度の独立隣接バッジ（`#hdr-model` / `#hdr-thinking`・自動伸縮切り替え・ツールチップ）、`WelcomeBanner` の `Profile` / `KeyEnv` / `Thinking` 表示、`ModelSelectModal`（ファジー検索・入力欄主導操作・固定高さ・表示上限 100 件・`[一覧更新]`・`str \| None` 返却・`ModelSelectResult` 廃止）、独立した `ThinkingSelectModal`（プリセット選択・`str \| None` 返却）、`ToolsModal`, `ProjectToolsTrustModal`, `ToolQuotaModal`, `SecretInputModal` 等 |
+| **App** | `app/controller.py`, `callbacks.py` | `GemioController`, `InteractionHandler` | コンポーネント結線（`client_factory` DI対応・`key_name` 結線）、非ループバック平文 HTTP 警告、思考深度の 3 ケース整合制御（`_validate_initial_thinking_level` / `set_thinking_level` / `set_model_and_sync_thinking`・`#025`）、サンプリングの起動時適用・モデル切替時同期・`clear_session()` 維持（`#026`）、拡張ツールガバナンス（TOFU・シークレット・クォータ・ON/OFF）、ターン中断、添付管理（プロジェクト内外パス読み込み・機密ファイル/ディレクトリ自動ブロック・15MB ガード・`local_path` の App/TUI 層隔離・ステージング/ターン参照マップのライフサイクル同期・ファイルピッカー補助 API・`#028`） |
+| **TUI** | `tui/app.py`, `bridge.py` | `GemioApp`, `ThreadModalBridge` | Textual メインアプリ、Worker管理、ワーカースレッド⇄ModalScreen間の同期確認ブリッジ、`/model` → `ModelSelectModal`・`/thinking`（引数なし）/`#hdr-thinking` クリック → `ThinkingSelectModal` の起動と結果反映（`#027`）、`/attach` → `AttachModal` 起動・添付バー同期・添付バッジ外部プレビュー（`#028`） |
+| **TUI** | `tui/widgets/*`, `screens/*` | `StatusHeader`, `TurnWidget`, `WelcomeBanner`, `AttachmentBar`, `AttachModal`, `ModelSelectModal`, `ThinkingSelectModal`, 17種 `ModalScreen` | ユーザー生テキスト表示＋AI Markdown描画、`StatusHeader` のモデル名・思考深度の独立隣接バッジ（`#hdr-model` / `#hdr-thinking`・自動伸縮切り替え・ツールチップ）、`WelcomeBanner` の `Profile` / `KeyEnv` / `Thinking` 表示、`AttachmentBar`（0件時非表示・サマリ・`[IMG]`/`[PDF]` チップ・個別解除/全解除・空本文＋添付のみ送信）、`AttachModal`（ファイルピッカー・`[↑ 上へ]`/`[Project]`/`[Home]`/パス入力・絞り込み・メタデータ表示・外部プレビュー・`80×24` 互換）、`UserMessageCard` の添付バッジ表示とクリック外部プレビュー（`#028`）、`ModelSelectModal`（ファジー検索・入力欄主導操作・固定高さ・表示上限 100 件・`[一覧更新]`・`str \| None` 返却・`ModelSelectResult` 廃止）、独立した `ThinkingSelectModal`（プリセット選択・`str \| None` 返却）、`ToolsModal`, `ProjectToolsTrustModal`, `ToolQuotaModal`, `SecretInputModal` 等 |
 | **CLI** | `cli/main.py` | `parse_args`, `check_tty_available`, `run_cli`, `main`, `_run_list_profiles` | CLI引数解析（`--key-name`, `-p`/`--profile`, `--list-profiles`, `--thinking`）、TTY・パス・サンドボックスのプリフライト検証、`--list-profiles` の非 TTY 実行、`GemioApp` 起動と終了コード管理 |
 
 ---
@@ -273,6 +278,17 @@ gemio/
 #### 中立ドメイン型 (`src/gemio/core/llm_types.py`)
 * 外部SDKに依存しない不変データ構造群として `MessageRole` (`"user" | "assistant" | "tool"`), `ToolCall(name, arguments, id, parse_error)`, `ToolResult(name, result, call_id)`, `ChatMessage`, `GenerationConfig`, `TokenUsage`, `LLMResponse` を提供します。
 * `ChatMessage` は `user()` / `assistant()` / `tool_result()` / `from_tool_results()` ファクトリを持ち、Gemini Thinking モデルの `thought_signature` 等のプロバイダ固有パート情報を無損失で次ターンへ往復させる `provider_name` / `provider_payload` 領域を備えます（`with_text()` で本文差し替え時は安全のため自動クリアされます）。
+* **添付対応 (`#028`)**: `ChatMessage` に `attachments: tuple[MediaAttachment, ...] = ()` と `total_attachment_bytes` プロパティを追加し、`ChatMessage.user(text="", *, attachments=...)` で本文空＋添付のみのメッセージも構築できます。`with_text()` は `attachments` を保持したまま `text` のみ差し替えます。
+* **`MediaAttachment`（不変データクラス・`#028`）**: `mime_type` / `data` / `display_name` / `width` / `height` / `is_animated` を保持するプロバイダ中立型です。`__post_init__` で `mime_type` の前後空白除去＋小文字化（空拒否）、`data` の `bytes` 型・非空検証、`display_name` の basename 正規化（パス区切り除去・空/`.`/`..` 時は MIME に応じた既定名補完）を行います。補助として `size_bytes` / `is_image` / `is_pdf`、`format_size()`、`format_metadata()`、`to_compaction_note()`（`[添付: screen.png (image/png, 128KB, 1280×720)]` 形式）を提供します。
+
+#### メディア検証・解析 (`src/gemio/core/media.py`, `#028`)
+外部ライブラリ・ファイルシステム非依存（Python 標準ライブラリ `struct` のみ）の検証・解析モジュールで、`gemio.core` / `gemio` から公開されています。
+* **定数**: `MAX_SINGLE_ATTACHMENT_BYTES = 15 * 1024 * 1024`、`MAX_REQUEST_ATTACHMENTS_BYTES = 15 * 1024 * 1024`、`SUPPORTED_MEDIA_EXTENSIONS`（`.png`/`.jpg`/`.jpeg`/`.webp`/`.gif`/`.pdf`）、`SUPPORTED_MEDIA_MIME_TYPES`。
+* **`detect_media_mime_type(data) -> str | None`**: マジックバイト（PNG / JPEG / GIF87a・GIF89a / RIFF-WEBP / 先頭 1024 バイト以内の `%PDF-`）で実体 MIME を判定します。
+* **`extract_image_dimensions(data, mime_type) -> tuple[int, int] | None`**: PNG（IHDR）、GIF（Logical Screen Descriptor）、JPEG（SOF マーカー走査）、WEBP（`VP8 ` / `VP8L` / `VP8X`）の解像度を抽出し、破損・非対応時は例外を出さず `None` を返します。
+* **`is_animated_gif(data) -> bool`**: GIF ブロックを走査し Image Descriptor (`0x2C`) が 2 個以上で `True`、破損・途中終端時は `False` を返します。
+* **`build_media_attachment(data, *, display_name, expected_extension=None) -> MediaAttachment`**: 空データ・15MB 超・未対応形式・拡張子矛盾を明確な `ValueError` で拒否した上で、解像度抽出・アニメーション GIF 判定を実行して `MediaAttachment` を返します。
+* **`format_byte_size(num_bytes) -> str`**: 人間可読なサイズ表記（`512B` / `128KB` / `2.4MB` 等）を返す補助関数です。
 * **`GenerationConfig.thinking_level` (`#025`)**: 既定値 `DEFAULT_THINKING_LEVEL`（`"auto"`）を持つ思考の深度プリセットです。`__post_init__` では正規化せず値をそのまま保持し、検証・正規化は設定層（`normalize_thinking_level()`）と境界クライアント（`_to_genai_config()` / `_to_openai_kwargs()`）で行います。
 * **サンプリング 7 項目 (`#026`)**: `GenerationConfig` は `temperature`, `top_p`, `top_k`, `max_output_tokens`, `presence_penalty`, `frequency_penalty`, `seed` の 7 フィールドを持ち、既定値はすべて `None`（未指定）です。`__post_init__` で `validate_sampling_values()` による厳格検証（`bool`・`NaN`/`Inf`・範囲外・整数系への `float` 拒否、実数系の `float` 正規化）を実行します。
 
@@ -325,6 +341,7 @@ gemio/
 * **中立型 ⇄ `google.genai.types` 相互変換境界**:
   * `generate(messages: Sequence[ChatMessage], config: GenerationConfig | None, ...) -> LLMResponse` と `count_tokens(messages: Sequence[ChatMessage], ...)` にAPIを一本化しています（レガシー互換用の旧 `generate_content()` は `#021` Stage 5 にて廃止）。
   * 内部ヘルパー `_to_genai_contents` / `_to_genai_config` / `_from_genai_response` / `_extract_token_usage_from_genai` により、`provider_payload` の無損失復元、ツール有無に応じた `AutomaticFunctionCallingConfig(disable=True)` 付与、Thinking 対応有無に応じた `ThinkingConfig(include_thoughts=True)` 付与を集約しています。
+  * **添付変換 (`_to_genai_contents`, `#028`)**: `role == "user"` 分岐で `msg.text` が非空なら `types.Part.from_text(...)`、各添付を `types.Part.from_bytes(data=attachment.data, mime_type=attachment.mime_type)` として `parts` へ追加します。本文空＋添付のみでも有効な `types.Content(role="user", parts=parts)` を送信し、テキスト・添付とも空の場合のみ空テキスト Part を 1 件入れます。
   * **思考の深度変換 (`_to_genai_config`, `#025`)**: `normalize_thinking_level(getattr(config, "thinking_level", DEFAULT_THINKING_LEVEL), provider="gemini")` で防御的境界チェック（文字列以外・プリセット外・Gemini 非対応の `none`/`max` は `ValueError`）を行った上で、`include_thoughts=True`（`_thinking_disabled_models` 未登録時のみ）と `thinking_level`（`auto` 以外のときのみ）を `types.ThinkingConfig(**thinking_kwargs)` へ変換します。思考ログの抽出・表示は深度に関わらず常時有効です。
   * **サンプリング 7 パラメータ変換 (`_to_genai_config`, `#026`)**: `None` でない 7 フィールドをそれぞれ `sdk_cfg` の同名キー（`temperature`, `top_p`, `top_k`, `max_output_tokens`, `presence_penalty`, `frequency_penalty`, `seed`）へ設定します。未指定（`None`）の項目はキー自体を送信しません。既存の 400 フォールバックは `thinking_config`（`thinking_level == "auto"` 時のみ）に限定されるため、サンプリングパラメータ起因の 400 エラーはフォールバックせず即座に送出されます。
 * **動的モデルカタログ & スペックキャッシュ (`list_available_models`, `get_model_info`, `supports_thinking`)**:
@@ -340,6 +357,7 @@ gemio/
 * **認証・URL・リトライ方針**: API キーの解決優先順位は **①明示 `api_key` > ②`key_name`（`resolve_api_key_by_name()` で `GEMIO_API_KEY_<NAME>` を参照。未設定時は `ValueError` でフォールバック禁止） > ③`OPENAI_API_KEY` > ④`"not-needed"` ダミーキー** です（`#024`）。`base_url` は引数未指定時に `OPENAI_BASE_URL` を参照し、いずれの経路でも `validate_base_url()` による安全性検証（スキーム・`userinfo`・クエリ・フラグメント）を適用します。SDK の自動リトライは `max_retries=0` で無効化し、`LLMClient._execute_with_retry()` へ一本化しています。
 * **`key_name` 対応 (`#024`)**: `self.key_name` と `api_key_env` プロパティ（`GEMIO_API_KEY_<NAME>` を返す。未指定時 `None`）のみを保持し、API キーの生値はインスタンス属性として保持しません。
 * **変換とエラー耐性**: `callables_to_openai_tools()` で `tools` を構築し、`response_mime_type == "application/json"` 時のみ `response_format` を送信します。壊れたツール引数 JSON や非 `dict` JSON 受信時は例外で中断せず `ToolCall.parse_error` を設定し、`ChatAgent` 経由で AI に再試行させます。
+* **添付変換 (`_to_openai_messages`, `#028`)**: `msg.attachments` が空の場合は従来通り文字列 `content` を維持します。添付がある場合はパート配列とし、テキスト（非空時）＋画像 `image_url`（`data:<mime>;base64,...`）＋PDF `type: "file"`（`filename` は basename のみ、`file_data` は data URI）へ変換します。未対応 MIME が混入した場合はサイレント無視せず `ValueError` を送出します。
 * **思考の深度変換 (`_to_openai_kwargs`, `#025`)**: `normalize_thinking_level(..., provider="openai")` で検証した上で、`auto` 以外のときのみ `kwargs["reasoning_effort"] = raw_level` を設定します（`auto` 時はキー自体を送信しません）。`none`〜`max` の全 8 種をそのまま送信し、モデル／サーバー側の判定に委ねます。`400 BadRequestError` 等の非リトライ対象エラーは再送・フォールバックせず即座に送出し、`ChatAgent` が処理を中断します。
 * **サンプリング 7 パラメータ変換 (`_to_openai_kwargs`, `#026`)**: `None` でないフィールドを `temperature`, `top_p`, `max_output_tokens` ➔ `max_tokens`, `presence_penalty`, `frequency_penalty`, `seed` へ変換し、`top_k` は `extra_body={"top_k": ...}` 経由でのみ送信します（`top_k` が `None` なら `extra_body` を付与しません）。未指定項目はキー自体を送信しません。明示指定したパラメータが 400 エラー等となった場合は再送・フォールバックせず即座に送出します。
 * **動的モデル一覧取得・キャッシュ・フォールバック (`#027`)**:
@@ -366,6 +384,7 @@ gemio/
 
 * **要約圧縮時の思考深度固定 (`ContextCompactor.compact`, `#025`)**: 圧縮リクエストは `GenerationConfig(..., include_thoughts=False, thinking_level=DEFAULT_THINKING_LEVEL)` を明示して構築し、セッションで設定中の思考深度を引き継ぎません（要約品質の安定とトークン消費の予測可能性を優先）。
 * **要約圧縮時のサンプリング全項目未指定 (`ContextCompactor.compact`, `#026`)**: 圧縮リクエストは `temperature` を含むサンプリング系 7 項目（`temperature`, `top_p`, `top_k`, `max_output_tokens`, `presence_penalty`, `frequency_penalty`, `seed`）すべてを既定値 `None`（未指定）のまま構築し、API リクエストへキー自体を送信せずにモデル／サーバー側の既定動作に委ねます（`temperature` 非対応モデルでも `/compact` がエラーなく動作します）。セッションのサンプリング設定・思考深度設定は引き継ぎません。なお初期実装で定義していた固定定数 `COMPACTION_TEMPERATURE` は廃止済みです。
+* **添付の保持・注記化・解放 (`#028`)**: `ChatTurn` / `ChatHistory` は添付を保持し `total_attachment_bytes` を提供します（`collect_turn_attachments(turn)` が明示 `ChatTurn.attachments` を優先し、未設定時は `contents` 内ユーザーメッセージ添付を収集）。`ChatHistory.format_turns_markdown()` はユーザー発話部に `to_compaction_note()` の注記を併記し、`ContextCompactor.build_compaction_prompt()` は圧縮対象ターンの添付を `[添付ファイル]` 行として列挙します（要約リクエストにバイナリは送信しません）。古いターンが `apply_compaction()` で除去されると添付バイナリも同時に解放されます。
 
 #### 履歴のデータ構造のポイント
 * **`ChatTurn` による境界保護 (`history.py`)**:
@@ -381,6 +400,7 @@ gemio/
   ループの各ステップ先頭で `self.prompt_composer.compose()` と `self.tool_provider.get_active_tools()` を呼び出して `GenerationConfig` を再構築し、あわせて `self.client.supports_thinking()` に応じて `include_thoughts` を設定した上で `self.client.generate(...)` を呼び出します。`LLMResponse.thoughts` として返された思考テキストは `AgentLogCategory.THOUGHT` として即時送出されます。これにより、ループ途中の `activate_skill` や `request_tools`、モデル切替が直後のイテレーションから即座に反映されます。
 * **思考の深度の保持と伝播 (`#025`)**: `ChatAgent.__init__(..., thinking_level: str = DEFAULT_THINKING_LEVEL)` で受け取り、`self.thinking_level` として保持します。`set_thinking_level(level)` は前後空白除去・小文字化・未指定時 `auto` フォールバックのみを行う静的ヘルパー `_normalize_thinking_level()` を介して更新し（プリセット検証は設定層・境界クライアントの責務）、`_build_generation_config()` が毎イテレーション `GenerationConfig(..., include_thoughts=self.client.supports_thinking(), thinking_level=self.thinking_level, ...)` を構築して伝播します。
 * **サンプリング設定の保持と伝播 (`#026`)**: `ChatAgent.__init__(..., sampling: SamplingConfig | None = None)` で受け取り、`self.sampling` として保持します（未指定時は全項目 `None` の `SamplingConfig()`）。`set_sampling(sampling)` で差し替え可能（`None` 指定時は全項目未指定へリセット）。`_build_generation_config()` は `temperature=0.0` ハードコードを撤廃し、`self.sampling` の 7 フィールドを `GenerationConfig` へそのまま渡します。
+* **添付送信・サイズガード・エラー整合 (`#028`)**: `process_prompt(..., attachments=...)` は空本文＋添付のみ送信を許可します。送信前に「既存履歴の `total_attachment_bytes` ＋今回添付合計 > `MAX_REQUEST_ATTACHMENTS_BYTES`（15MB）」を検査し、超過時は API 呼び出し前に `AttachmentSizeLimitError` を送出します。アニメーション GIF が含まれる場合は送信を継続しつつ `AgentLogCategory.WARNING` で警告ログを出力します。非対応モデル等による初回 API エラー中断（`aborted=True` かつ `total_tool_calls == 0` かつ添付あり）時は、履歴の `user_content` から添付バイナリを除去して `[添付送信中断: ...]` 注記へ置換し `turn.attachments = ()` とします（再送時の 15MB 二重計上・連続エラー防止）。`total_tool_calls > 0`（ツール実行後の中断）は文脈整合のため添付を保持します。
 * **ロール・ペア整合性の徹底保護（400 Bad Request 防止）**:
   1. **サーバーエラー中断時**: ツール実行後にリトライ上限で失敗した場合、実行済みの `ChatMessage.tool_result(...)` は破棄せず保持したまま、末尾に中断案内の `ChatMessage.assistant(...)` を補完して `ChatTurn(aborted=True)` として確定保存します。
   2. **`AgentExecutionAborted` 発生時（Abort選択 / サーキットブレーカー発動）**: モデルが1ターンに複数の `ToolCall`（例: `[call_1, call_2, call_3]`）を返し、`call_1` で Abort が発生した場合、`call_1` に `[ABORTED]` 応答を付与するだけでなく、**未実行の後続 `call_2`, `call_3` に対してもスキップ通知の `ChatMessage.tool_result(..., call_id=tc.id)` を自動付与**してからループを抜けます（プロバイダのツール呼び出し・応答ペア数一致制約を守るため）。
@@ -499,7 +519,8 @@ gemio/
 * **`AppConfig` (`config.py`)**: 起動オプションの正規化、パス検証（`AppStartupError`）、プロバイダ判定（`--base-url` 単独指定時は自動 `openai`、OpenAI 時は `--model` 必須）、`--trust`/`--edit` の初期承認モード解決を行います。`#024` で `profile_name` / `key_name` フィールドと `api_key_env` プロパティ（`key_name_to_env_var()` 由来）を追加し、`from_namespace()` に **プロファイル選択ロジック**（`-p`/`--profile` 明示時は該当プロファイル必須、未指定時は `--provider`/`--base-url` 明示がなければ `default_profile` を適用）と **4 層マージ**（CLI 明示引数 > 適用プロファイル > 環境変数フォールバック > 組み込み既定値）、`validate_base_url()` / `normalize_api_key_name()` 検証、`key_name` 指定時の `resolve_api_key_by_name()` による **Fail-Fast 存在検証**（取得値は破棄し保持しない）を実装しています。`ProfileConfigError` / `ValueError` はすべて `AppStartupError` へ変換されます。`#025` で `thinking_level: str = DEFAULT_THINKING_LEVEL` を追加し、`from_namespace()` で **CLI `--thinking` > プロファイル `thinking` > 既定値 `auto`** のマージ後に、確定した `provider` に対して `normalize_thinking_level()` で最終検証します（`--base-url` と `--thinking none` の同時指定は `provider="openai"` として受理、Gemini で `--thinking none` は `AppStartupError`）。`#026` で `profile_sampling: SamplingConfig` / `profile_model_id: str | None` / `model_sampling_entries: tuple[tuple[str, SamplingConfig], ...]` を追加し、`from_namespace()` はカタログを 1 回だけ読み込んでプロファイル選択と `[models."..."]` 取り込みの双方に利用します（`--provider` / `--base-url` 明示時も `[models."..."]` は取り込む）。`resolve_sampling_for_model(model_id)` が **プロファイル > モデル別 > 未指定** のマージを一元化し、プロファイル上書きは `profile_model_id`（起動時の初期解決済みモデル）と一致する場合のみ適用します。
 * **`ConnectionProfile` / `ProfileCatalog` / `load_profile_catalog()` / `format_profiles_listing()` (`profiles.py`, `#024`)**: 外部 SDK・UI 非依存の純粋な設定読込・検証モジュールで、`src/gemio/app/__init__.py` から公開されています。標準ライブラリ `tomllib` のみで `~/.gemio/profiles.toml`（`get_default_profiles_path()`）を読み込み、トップレベル許可キー（`default_profile`, `profiles`, `models`）・プロファイル名形式（`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`）・プロファイル内許可キー（`provider`, `base_url`, `model`, `key_name`, `thinking`, `description` ＋サンプリング 7 キー）を厳格検証します。`#025` で `ConnectionProfile.thinking: str | None` を追加し、`thinking` 指定時は実効プロバイダ（`provider` 明示 > `base_url` 有無による自動判定）に対して `normalize_thinking_level()` を適用して不正値・Gemini での `none`/`max` を `ProfileConfigError` として拒否します。平文シークレットキー（`FORBIDDEN_SECRET_FIELDS`）の明示拒否、未知キー検知、シンボリックリンク拒否、1 MiB（`MAX_PROFILES_FILE_BYTES`）超過拒否、`default_profile` 存在検証を備え、違反時は `ProfileConfigError(ValueError)` を送出します。`format_profiles_listing()` は各 `api_key_env` の**設定有無のみ**を表示し、環境変数の値は絶対に読み取り・表示しません。`#025` で `thinking` が設定されている場合は詳細行へ `thinking=<level>` を併記します。`#026` でトップレベル許可キーに `models` を追加し、`ALLOWED_MODEL_FIELDS = SAMPLING_PARAM_FIELDS`・`MAX_MODEL_ID_LENGTH = 256` を定義しました。`ConnectionProfile.sampling: SamplingConfig` と `ProfileCatalog.model_sampling: dict[str, SamplingConfig]` を追加し、`[models."<model_id>"]` に対してテーブル型・モデル ID（前後空白除去後の非空・制御文字禁止・256 文字以内・重複禁止）・平文機密キー拒否・未知キー拒否・7 パラメータの厳格バリデーションを実施します。`format_profiles_listing()` の出力にサンプリングパラメータは表示しません。
 * **`SessionSnapshot` (`state.py`)**: UI ヘッダー・WelcomeBanner・モーダルが参照する不変スナップショット（`provider_name`, `base_url` に加え、`#024` で `profile_name` / `key_name` / `api_key_env`、`#025` で `thinking_level: str = DEFAULT_THINKING_LEVEL` を追加）を定義します。
-* **`parse_slash_command` (`commands.py`)**: 入力文字列を型付きコマンド構造体（`ClearCommand`, `ModelCommand`, `ThinkingCommand`, `RewindCommand`, `CompactCommand`, `CopyCommand` 等）または `ChatPromptInput` へ変換します。`ClearCommand(invalid_args: str = "")` はオプションを受け付けず、引数が指定された場合はエラー通知対象とします。`#025` の `ThinkingCommand(level: str | None = None)` は `/thinking` / `/think`（引数あり・なし双方）を解析し、`level=None` は選択 UI 表示を表します。
+* **添付ステージング・ピッカー用データ型 (`state.py`, `#028`)**: `StagedAttachment`（`attachment_id` / `media` / `local_path`。`local_path` は App/TUI 層の外部プレビュー専用であり Core 層へは `media` のみ渡します）、`AttachmentDirectoryEntry` / `AttachmentDirectoryListing` / `AttachmentFileMetadata` を定義します。`SessionSnapshot` には `staged_attachment_count` / `staged_attachment_bytes` を追加しています。
+* **`parse_slash_command` (`commands.py`)**: 入力文字列を型付きコマンド構造体（`ClearCommand`, `ModelCommand`, `ThinkingCommand`, `RewindCommand`, `CompactCommand`, `CopyCommand` 等）または `ChatPromptInput` へ変換します。`ClearCommand(invalid_args: str = "")` はオプションを受け付けず、引数が指定された場合はエラー通知対象とします。`#025` の `ThinkingCommand(level: str | None = None)` は `/thinking` / `/think`（引数あり・なし双方）を解析し、`level=None` は選択 UI 表示を表します。`#028` の `AttachCommand(action: Literal["open", "add", "clear"] = "open", target: str = "")` は `/attach`（ピッカー起動）、`/attach <path>`（前後クォート除去対応・Windows バックスラッシュ非破壊）、`/attach --clear` / `-c`（全解除）を解析します。
 * **`SecretStore` & `TrustedProjectToolsStore` (`app/secrets.py`)**:
   * `SecretStore` は環境変数またはオンデマンド・マスク入力で得た拡張ツール用シークレットをメモリ内のみに保持します。
   * `TrustedProjectToolsStore` はプロジェクト固有 `.gemio/tools/*.py` の SHA-256 を `~/.gemio/trusted_project_tools.json` に記録し、`trusted` / `new` / `modified` を判定します。
@@ -511,6 +532,7 @@ gemio/
     * **ケース B（対話中）`set_thinking_level(raw_level) -> tuple[str, bool, str | None]`**: 不正値・Gemini での `none`/`max` は `ValueError`。Gemini かつ `auto` 以外かつ非対応モデルの場合は値を `auto` に維持して警告メッセージを返却。適用時は `self.thinking_level` と `chat_agent.set_thinking_level()` を同期し `(確定値, 変更有無, None)` を返します。
     * **ケース C（モデル切替時）`set_model_and_sync_thinking(model_name_or_alias) -> tuple[str, bool]`**: モデル切替後、Gemini かつ `auto` 以外かつ非対応モデルなら `auto` へ自動リセットし `(モデル名, True)` を返却（呼び出し元が警告通知）。既存 `set_model()` はその後方互換ラッパーです。`get_snapshot()` は `thinking_level` を含め、`/clear` 後も設定値を維持します。
   * **サンプリング設定の同期 (`#026`)**: `__init__` で `self.sampling = config.resolve_sampling_for_model(self.current_model)` を初期化して `ChatAgent(..., sampling=self.sampling)` へ渡します。`set_model_and_sync_thinking()`（およびラッパー `set_model()`）はモデル切替後に `self.sampling` を再解決して `chat_agent.set_sampling(self.sampling)` で同期します（別モデル切替時は旧プロファイル上書き解除、初期モデル復帰時は再適用）。`clear_session()`（`/clear`）では `self.sampling` および `chat_agent.sampling` を維持します。
+  * **添付管理 (`#028`)**: `stage_attachment_from_path(raw_path)` は `~` 展開・相対パスはプロジェクトルート基準・絶対パスはそのまま解決（プロジェクト外許可）を行い、機密ファイル・機密ディレクトリ（`Project._is_secret_file` / `_is_secret_dir`）を実体解決後パスにも適用してブロックします。`stat().st_size` で 15MB 超を読み込み前に拒否し、`build_media_attachment()` で検証後、履歴＋ステージング合計が 15MB を超える場合は `AttachmentSizeLimitError` を送出します。エラー・警告メッセージにローカル物理パスを含めません。`get_staged_attachments()` / `staged_attachment_bytes` / `unstage_attachment()` / `clear_staged_attachments()` / `get_turn_attachments()` を提供し、ファイルピッカー補助として `is_path_blocked_for_attachment()` / `list_attachment_directory()` / `inspect_attachment_file_metadata()`（先頭 64 KiB のみ読込）を備えます。`run_chat_turn()` はステージングの `media` のみを Core 層へ渡し、正常完了またはツール実行後中断時にステージングをクリアして `turn_id` へ紐づけ、サイズ上限エラー・初回 API エラー中断時はステージングを維持します。`clear_session()`・`rewind_turns()`・`compact_context()` でステージング／ターン添付参照マップを同期整理します。
   * `resolve_pending_project_tool()`, `load_skipped_project_tool()`, `list_toolsets_status()`, `set_toolset_enabled()`, `set_tool_secret()`, `clear_tool_secret()`, `set_tool_quota_override()`, `clear_tool_quota_override()` のツール管理 API を提供します。
   * `cancel_active_execution()` により `cancel_event.set()` と `project.terminate_active_process()` を同時実行し、**アプリ自体を落とさず進行中ターンと子プロセスのみを安全に停止**します。
 
@@ -524,18 +546,21 @@ gemio/
      * **`WelcomeBanner` の `Profile` / `KeyEnv` 表示 (`#024`)**: `snap.profile_name` がある場合に `Profile : <name>`、`snap.api_key_env` がある場合に `KeyEnv  : GEMIO_API_KEY_<NAME>` を表示します。**環境変数の「値」は一切表示せず**、未指定項目は行ごと省略されます（既存表示と 100% 互換）。
      * **`WelcomeBanner` の `Thinking` 行 (`#025`)**: `snap.thinking_level` が `auto` 以外のときのみ `Thinking: <level>` 行を `Model` 行の直後に表示します（`auto` 時は行ごと省略）。
   2. `ChatTimeline` & `TurnWidget`:
-     * **`UserMessageCard`**: `Static(..., markup=False)` により Markdown・Richマークアップを一切解釈せず、**入力されたプロンプト・記号・インデントを生テキストのまま正確に表示**します。
+     * **`UserMessageCard`**: `Static(..., markup=False)` により Markdown・Richマークアップを一切解釈せず、**入力されたプロンプト・記号・インデントを生テキストのまま正確に表示**します。添付がある場合は本文下部に添付バッジ（`[IMG]` / `[PDF]` のプレーンテキスト表記、`Content(...)` 描画）を表示し、本文が空の添付のみターンでも不自然な空白を出しません。バッジクリックで `AttachmentPreviewRequested` を送出し外部プレビューを起動します（`#028`）。
      * **`ActivityGroup`**: ツール呼び出し・リトライ警告・思考テキストを `Collapsible` で折りたたみ集約します。
      * **`AssistantMessageCard`**: Textual `Markdown` ウィジェットでリッチ描画します。
      * **`SummaryCard`** (`/compact` 要約カード): 要約済みターンと保持ターンの境界（保持ターン0件時は末尾）へ破線枠のカードとして挿入されます（スクロール位置非変更＋トースト通知）。初期状態は `Collapsible(collapsed=True)` による折りたたみとし、展開時に Markdown 本文を遅延レンダリングし、`[Copy]` ボタンで全文コピーが可能です。
-  3. `ActivityBar` + `PromptComposer`: ASCIIスピナー・経過秒数・`[Esc: ターン中断]` と、改行・折り返し連動の自動高さ伸縮（3〜8行）・`Ctrl+J` 送信・`Enter` 改行・標準 `F7`➔`Backspace` 全消去・`Ctrl+Z`/`Ctrl+Y` Undo/Redoを備えた入力欄。
+  3. `ActivityBar` + `PromptComposer`: ASCIIスピナー・経過秒数・`[Esc: ターン中断]` と、改行・折り返し連動の自動高さ伸縮（3〜8行）・`Ctrl+J` 送信・`Enter` 改行・標準 `F7`➔`Backspace` 全消去・`Ctrl+Z`/`Ctrl+Y` Undo/Redoを備えた入力欄。入力欄直上には送信前添付バー **`AttachmentBar`**（0 件時 `display = False`、1 件以上でサマリ・`[IMG]`/`[PDF]`/`[FILE]` チップ・個別解除 `[×]`・全解除 `[クリア]`、`Content(...)` 描画・`MAX_ATTACHMENT_LABEL_CHARS = 64` 省略）を配置し、本文が空でも添付が 1 件以上あれば `Ctrl+J` / `[Send]` で送信を許可します（`#028`）。
   4. `Footer`: キーバインド表示（`^Q`:終了 / `F1`:ヘルプ / `F2`:モデル / `F3`:承認切替 / `F4`:入力欄 / `^L`:再描画）および `GemioCommandProvider`（`Ctrl+P` コマンドパレット）連携。
   5. **リンククリック一元処理 (`links.py`, `screens/link_action.py`)**: タイムラインおよび各モーダル内の `Markdown` はすべて `open_links=False` で構築し、`GemioApp.on_markdown_link_clicked()` で `LinkActionModal`（コピー・ブラウザ起動・`FilePreviewModal`・`app.suspend()` 併用外部エディタ起動）を表示します。
   6. **画面復旧機構 (`action_redraw_screen`)**: `Ctrl+L` / `F8` / `/redraw`（`/refresh`）/ Footer クリック / コマンドパレットから `app.suspend()` 再初期化＋全スクリーン再描画を実行できます。
-* **`ThreadModalBridge` (`bridge.py`) と全16種 `ModalScreen` (`screens/`)**:
+* **`ThreadModalBridge` (`bridge.py`) と全17種 `ModalScreen` (`screens/`)**:
   * 重い AI 通信・`/sandbox` 診断はすべて `@work(thread=True)` ワーカースレッド上で実行します。
   * ワーカースレッドからの承認要求・`ask_user`・上限確認・未設定シークレット入力・ツールクォータ追加確認時は、`ThreadModalBridge` が `app.call_from_thread` ＋ `threading.Event` でメインスレッドに `ApprovalModal` / `AskUserModal` / `IterationLimitModal` / `SecretInputModal` / `ToolQuotaModal` をプッシュし、メインイベントループを一切ブロックせずにユーザーの応答を返します。
   * `/tools` からは `ToolsModal`（＋ `ToolQuotaEditModal` / `SecretInputModal` / `ProjectToolsTrustModal`）を開き、ツールセット一覧・ON/OFF・シークレット設定・回数上限上書き・スキップツールの後追い読み込みを行えます。
+* **ファイル添付 UI (`#028`)**:
+  * **`AttachModal` (`screens/attach.py`, `tui/__init__.py` から公開)**: `ModalScreen[Path | None]`。初期ディレクトリはプロジェクトルートで、`[↑ 上へ]` / `[Project]` / `[Home]` ナビゲーション、パス直接入力（ディレクトリ移動）・ファイル名絞り込み（`#attach-path-input`）、`OptionList`（`[DIR]` / `[IMG]` / `[PDF]` 表記、機密・除外ディレクトリ非表示）、選択ファイルのメタデータ表示（`inspect_attachment_file_metadata()` 利用）、`[添付]` / `[外部プレビュー]`（`open_local_file_externally()`）/ `[閉じる (Esc)]` を備え、最小 `80×24` で見切れず `Esc` で閉じられます。
+  * **`GemioApp` (`app.py`) / `GemioCommandProvider` (`commands_palette.py`) / `HelpModal` (`screens/help.py`)**: `AttachCommand` の `open` / `add` / `clear` を処理し、`action_attach_file()` で `AttachModal` を起動、添付追加・解除・全解除・`AttachmentPreviewRequested` 外部プレビュー・エラー時（`AttachmentSizeLimitError` 含む）通知を行います。コマンドパレットに `Attach: ファイル（画像・PDF）を添付 (/attach)` を登録し、ヘルプに `/attach` の使い方を記載しています。
 * **モデル／思考深度モーダル UI (`#025` / `#027`)**:
   * **`ModelSelectModal` (`screens/model.py`, `tui/__init__.py` から公開)**: モデル選択専用の `ModalScreen[str | None]`（確定時はモデル名、キャンセル時は `None`。旧 `ModelSelectResult` は廃止）。コンストラクタ引数は `current_model`, `models: list[ModelInfo] | None = None`, `*, provider_name="gemini"`, `fetch_callback: Callable[[bool], list[ModelInfo]] | None = None`, `auto_fetch=False`。入力欄 `#model-custom-input` を初期フォーカスに配置し、`textual.fuzzy.Matcher` によるリアルタイムファジー検索（対象は `model_id` / `description` / `display_name`、スコア降順・同スコアは元順序維持、`model_id` の一致箇所ハイライト）、表示件数上限 `MAX_DISPLAYED_MODELS = 100`、画面高のみで決まる固定ダイアログ高さ（`max(16, min(int(screen_height * 0.85), 32))`）を備えます。入力欄フォーカス時の `↑` / `↓` は候補ハイライトを移動してモデル名を入力欄へ反映し（内部フラグで再絞り込みを抑止）、入力欄 `Enter` は現在の入力文字列を確定、`Tab` は標準フォーカス移動で一覧へ移り `Enter` またはクリックで項目を確定します。`[一覧更新]`（`fetch_callback` 指定時のみ表示）・`[適用]`・`[キャンセル (Esc)]` ボタン、`Esc` でのキャンセル、未検索時のプロバイダ別並び順（Gemini＝`sort_model_catalog` の新バージョン優先 / OpenAI 互換＝`model_id` 昇順）、使用中モデルのハイライト・自動スクロール、取得失敗・0 件一致・上限超過のステータス案内を実装します。`R` キー（一覧更新）および数字キー `1-9`（モデル選択）のショートカットは廃止され、入力欄への通常文字として扱われます。
   * **`ThinkingSelectModal` (`screens/thinking.py`, `tui/__init__.py` から公開)**: 思考深度専用の独立 `ModalScreen[str | None]`（確定時は深度文字列、キャンセル時は `None`）。コンストラクタ引数は `current_model`, `current_thinking=DEFAULT_THINKING_LEVEL`, `provider_name="gemini"`。初期値は `normalize_thinking_level()` でプロバイダ別に正規化（不正値・非対応値は `auto` へ退避）。`get_supported_thinking_levels(provider_name)` に従い Gemini は 6 種 / OpenAI 互換は 8 種のプリセットボタン（`#thinking-preset-row`、選択中は `variant="primary"`・初期フォーカス）を表示し、`←` / `→` でフォーカス循環移動、クリックまたは `Enter` で一時選択、`[適用]`（`#btn-apply`）で確定、`Esc` / `[キャンセル (Esc)]` でキャンセルします。注記「※ 非対応の値を指定するとAPIエラーとなり処理が中断されます」を常時表示します。
@@ -592,8 +617,9 @@ PromptSubmitted ➔ GemioApp._start_chat_worker()
 `src/gemio/__init__.py` は、`tui` や `cli` をインポートせず、外部のPythonアプリケーションや自動化スクリプトから軽量にインポートできるよう設計されています。
 
 * **パッケージメタ情報**: `__version__` (`"0.5.0"`)
-* **アプリケーション制御 (`app`)**: `AppConfig`, `AppStartupError`, `GemioController`, `InteractionHandler`, `SessionSnapshot`, `SecretStore`, `TrustedProjectToolsStore`, `TrustStatus`, `ToolsCommand`, `ThinkingCommand`, `get_default_trust_store_path`, `parse_slash_command`, `validate_project_dir`, `APP_DEFAULT_MAX_ITERATIONS`
-* **エージェント・中立型・通信**: `LLMClient`, `GenAIClient`, `OpenAICompatClient`, `TokenUsageTracker`, `MessageRole`, `ToolCall`, `ToolResult`, `ChatMessage`, `GenerationConfig`, `TokenUsage`, `LLMResponse`, `ChatAgent`, `ChatTurnResult`
+* **アプリケーション制御 (`app`)**: `AppConfig`, `AppStartupError`, `GemioController`, `InteractionHandler`, `SessionSnapshot`, `SecretStore`, `TrustedProjectToolsStore`, `TrustStatus`, `ToolsCommand`, `ThinkingCommand`, `AttachCommand`, `StagedAttachment`, `AttachmentDirectoryEntry`, `AttachmentDirectoryListing`, `AttachmentFileMetadata`, `get_default_trust_store_path`, `parse_slash_command`, `validate_project_dir`, `APP_DEFAULT_MAX_ITERATIONS`
+* **エージェント・中立型・通信**: `LLMClient`, `GenAIClient`, `OpenAICompatClient`, `TokenUsageTracker`, `MessageRole`, `ToolCall`, `ToolResult`, `ChatMessage`, `MediaAttachment`, `GenerationConfig`, `TokenUsage`, `LLMResponse`, `ChatAgent`, `ChatTurnResult`
+* **メディア添付 (`#028`、`gemio` / `gemio.core` から公開)**: `MediaAttachment`, `MAX_SINGLE_ATTACHMENT_BYTES`, `MAX_REQUEST_ATTACHMENTS_BYTES`, `SUPPORTED_MEDIA_EXTENSIONS`, `SUPPORTED_MEDIA_MIME_TYPES`, `detect_media_mime_type`, `extract_image_dimensions`, `is_animated_gif`, `build_media_attachment`, `AttachmentSizeLimitError`（`format_byte_size` は `gemio.core.media` の補助関数）
 * **コンテキスト & セッション・共通ユーティリティ**: `ChatSession`, `ChatHistory`, `ChatTurn`, `ContextCompactor`, `CompactionResult`, `compute_sha256`, `DIAGNOSIS_CAUTION_CHARS`, `DIAGNOSIS_WARNING_CHARS`, `SizeLevel`, `InputTextDiagnosis`, `diagnose_user_pasted_text`, `sanitize_pasted_text`
 * **プロンプト & モデル設定**: `SystemPromptComposer`, `DEFAULT_SYSTEM_INSTRUCTION`, `DEFAULT_COMPACTION_INSTRUCTION`, `PROJECT_SYSTEM_INSTRUCTION`, `DEVELOPER_PROJECT_INSTRUCTION`, `ProviderName`, `VALID_PROVIDERS`, `DEFAULT_AI_MODEL_NAME`, `MIN_SUPPORTED_GEMINI_MAJOR`, `EXCLUDED_MODEL_KEYWORDS`, `MODEL_PRESETS`, `MODEL_ALIASES`, `ModelInfo`, `extract_model_version`, `normalize_model_id`, `resolve_model_name`, `is_text_generation_model`, `is_thinking_supported`, `model_info_from_sdk`, `get_fallback_model_catalog`, `sort_model_catalog`, `AgentLogCategory`
 * **思考の深度（Thinking Depth）プリセット (`#025`、`gemio` / `gemio.core` から公開)**: `DEFAULT_THINKING_LEVEL`, `VALID_THINKING_LEVELS`, `GEMINI_THINKING_LEVELS`, `OPENAI_THINKING_LEVELS`, `get_supported_thinking_levels`, `normalize_thinking_level`（`GenerationConfig.thinking_level` は中立型のフィールドとして提供）
@@ -602,7 +628,7 @@ PromptSubmitted ➔ GemioApp._start_chat_worker()
   * `gemio` / `gemio.core`: `SAMPLING_PARAM_FIELDS`, `SamplingConfig`（`gemio.core` は `validate_sampling_values` も公開）
   * `gemio.app`: `ALLOWED_MODEL_FIELDS`, `MAX_MODEL_ID_LENGTH`（既存の `ALLOWED_PROFILE_FIELDS`, `ALLOWED_TOP_LEVEL_FIELDS`, `ConnectionProfile`, `ProfileCatalog` 等と併せて公開）
 * **Skills & ツール基盤・ガバナンス**: `SkillLoader`, `SkillManager`, `SkillSpec`, `get_user_skills_dir`, `parse_skill_markdown`, `ApprovalRequirement`, `ToolPolicy`, `format_tool_approval_description`, `summarize_arg_value`, `ToolRuntimeContext`, `bind_tool_context`, `get_current_tool_context`, `reset_tool_context`, `CircuitBreaker`, `ToolQuotaManager`, `ToolExecutionGuard`, `apply_output_governance`, `truncate_tool_output`, `wrap_untrusted_external_output`, `TrustOrigin`, `ToolRegistry`, `Toolset`, `ToolSpec`, `ToolProvider`, `StaticToolProvider`, `DynamicToolsetProvider`, `get_builtin_toolset`, `ProjectToolCandidate`, `get_user_tools_dir`, `scan_project_tool_candidates`, `load_tool_candidate`, `load_user_toolsets`, `load_project_toolsets`, `agent_tools`, `get_current_datetime`
-* **プロジェクト & セキュリティ**: `Project`, `DeveloperProject`, `APPROVAL_MODE_NORMAL`, `APPROVAL_MODE_EDIT`, `APPROVAL_MODE_TRUST`, `AgentExecutionAborted`, `SandboxSecurityError`, `scrub_environment`, `is_sensitive_env_key`, `truncate_command_output`, `summarize_text_for_display`
+* **プロジェクト & セキュリティ**: `Project`, `DeveloperProject`, `APPROVAL_MODE_NORMAL`, `APPROVAL_MODE_EDIT`, `APPROVAL_MODE_TRUST`, `VALID_APPROVAL_MODES`, `AgentExecutionAborted`, `SandboxSecurityError`, `scrub_environment`, `is_sensitive_env_key`, `truncate_command_output`, `summarize_text_for_display`
 * **キー識別子・接続先プロファイル (`#024`、`gemio.core` / `gemio.app` から公開)**:
   * `gemio.core`: `GEMIO_API_KEY_PREFIX`, `API_KEY_NAME_PATTERN`, `normalize_api_key_name`, `key_name_to_env_var`, `resolve_api_key_by_name`, `validate_base_url`, `is_loopback_base_url`
   * `gemio.app`: `ConnectionProfile`, `ProfileCatalog`, `ProfileConfigError`, `load_profile_catalog`, `format_profiles_listing`, `get_default_profiles_path`, `PROFILES_FILENAME`, `PROFILE_NAME_PATTERN`, `MAX_PROFILES_FILE_BYTES`, `ALLOWED_PROFILE_FIELDS`, `ALLOWED_TOP_LEVEL_FIELDS`, `FORBIDDEN_SECRET_FIELDS`
@@ -702,3 +728,4 @@ finally:
 | 2026-12-20 | AI Agent | 運用中 | `#027`（OpenAI 互換 動的モデル一覧取得 ＆ モデル／思考深度モーダル刷新）完了に伴い、`OpenAICompatClient` の `GET /models` 動的取得・キャッシュ・独自拡張フィールド安全取得・フォールバック・`get_model_info(force_refresh=True)` 仕様、`ModelSelectModal` の刷新（ファジー検索・入力欄主導操作・固定高さ・表示上限 100 件・`[一覧更新]`・`str \| None` 返却）、独立 `ThinkingSelectModal` 追加、`ModelSelectResult` 廃止、`#hdr-thinking` クリック／`/thinking`（引数なし）の `action_select_thinking()` 接続、コマンドパレット個別モデル項目廃止、`tui/screens/` 全17種 ModalScreen 構成、および公開 TUI API を同期。 |
 | 2026-12-21 | AI Agent | 運用中 | 作業前提資料機能（`MaterialStore` / `/materials` / `MaterialsModal` / `/clear --all`）の廃止に伴い、`compute_sha256`・`diagnose_user_pasted_text`・`sanitize_pasted_text` 等を `core/utils.py` へ移設し、全16種 `ModalScreen` 構成・`ClearCommand` 引数エラー仕様・公開API一覧を同期。 |
 | 2026-12-23 | AI Agent | 運用中 | ツール仕様改修に伴い、`core/tools/builtin.py` の `get_current_datetime` 統合をツリー・責務一覧表・公開APIへ反映し、`Project` の `read_file` 範囲読み込み・上限保護（1,000 行 / 50,000 文字）、`preview_file` 廃止、`read_files_batch` 上限保護（1 ファイル 25,000 文字 / 合計 80,000 文字）、`syntax_check(file_path)` 引数名統一、`search_text` の `file_pattern` / `case_sensitive` 対応、`search_and_replace_file` の空 `find_text` ガード・複数一致行番号通知、`get_file_metadata` の `line_count` 追加を §4.1 に追記。 |
+| 2026-12-25 | AI Agent | 運用中 | `#028`（マルチモーダル入力機能（画像・PDF 添付））完了に伴い、ディレクトリツリー・責務一覧表へ `core/media.py`・`tui/screens/attach.py`・`tests/test_core_media.py`・`tests/helpers/media_fixtures.py` を追加。Core 層節へ `MediaAttachment`・`AttachmentSizeLimitError`・`core/media.py`（マジックバイト/解像度/アニメーション GIF 判定/`format_byte_size`）・両クライアントの添付変換・`ChatHistory`/`ContextCompactor` の添付保持・注記化・解放・`ChatAgent` の 15MB 送信前ガード・アニメーション GIF 警告・初回 API エラー時のバイナリ除去を反映。App 層節へ `StagedAttachment`・`AttachmentDirectoryEntry`/`AttachmentDirectoryListing`/`AttachmentFileMetadata`・`AttachCommand`・`GemioController` の添付管理（機密ブロック・`local_path` 隔離・ライフサイクル同期・ピッカー補助 API）を反映。TUI 層節へ `AttachmentBar`・`AttachModal`・`UserMessageCard` 添付バッジ・コマンドパレット/ヘルプ連携・全17種 `ModalScreen` を反映。公開 API リファレンス（§7.1）を `src/gemio/__init__.py` と同期。 |

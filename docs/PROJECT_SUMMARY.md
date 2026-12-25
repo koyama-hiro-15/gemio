@@ -684,3 +684,25 @@
     - `manuals/06_SKILLS_AND_TOOLS_MANUAL.md`（`get_current_datetime`、`project_read` の `preview_file` 削除）、`manuals/07_ARCHITECTURE_REFERENCE.md`（`builtin.py` の `get_current_datetime`、§4.1 ツール仕様）、`manuals/09_MANUAL_TEST_GUIDELINE.md`（B-1 / F-3）を最新仕様へ同期。
   - **検証**:
     - `tests/` 全 18 テストモジュール・**全 471 テスト PASS**（失敗 0・エラー 0）を確認（`PYTHONPATH=src pytest -q -n 4`、`test_architecture_boundaries.py` の AST 境界ガード含む）。バージョン `v0.5.0` 据え置き。
+- **2026年12月25日**: マルチモーダル入力機能（画像・PDF インライン添付）の実装完了（`#028` / `v0.5.0` 据え置き）
+  - **背景・目的**:
+    - UI スクリーンショット・エラー画面・設計図・PDF 仕様書などを直接 AI モデルへ渡して分析・相談できるよう、画像（PNG / JPEG / WEBP / GIF）および PDF（`application/pdf`）のインライン添付入力を、4 層単方向依存・外部 SDK 1 ファイル局所化・ローカル物理パス秘匿・最小 `80×24` 互換・外部ライブラリ追加ゼロの厳守規約の下で実現した。
+  - **Core 層（`src/gemio/core/`）**:
+    - `llm_types.py`: プロバイダ中立の不変型 `MediaAttachment`（`mime_type` / `data` / `display_name` / `width` / `height` / `is_animated`、basename 正規化・既定名補完・`format_size()` / `format_metadata()` / `to_compaction_note()`）を追加し、`ChatMessage.attachments` と `ChatMessage.user(..., attachments=...)`・`total_attachment_bytes` を拡張（`with_text()` は添付を保持）。
+    - `media.py`（新設）: 標準ライブラリのみで 15MB 上限定数（`MAX_SINGLE_ATTACHMENT_BYTES` / `MAX_REQUEST_ATTACHMENTS_BYTES`）、対応拡張子・MIME マップ、マジックバイト検証 `detect_media_mime_type()`、PNG / JPEG / GIF / WEBP(VP8/VP8L/VP8X) の解像度抽出 `extract_image_dimensions()`、アニメーション GIF 判定 `is_animated_gif()`、一括検証 `build_media_attachment()`、サイズ整形 `format_byte_size()` を実装。
+    - `exceptions.py`: `AttachmentSizeLimitError` を追加。
+    - `client.py` / `openai_client.py`: Gemini は `types.Part.from_bytes`、OpenAI 互換は画像 `image_url`（data URI）・PDF `type: "file"`（`filename` は basename のみ）へ変換。添付なし時の OpenAI 文字列 `content` 互換を維持し、未対応 MIME は `ValueError` を送出。
+    - `context/history.py` / `compactor.py`: `collect_turn_attachments()`・`ChatTurn` / `ChatHistory.total_attachment_bytes` を追加。`/compact` は添付をテキスト注記化してバイナリを送信せず、古いターン除去でバイナリを解放。
+    - `agent.py`: `process_prompt(..., attachments=...)` 拡張、空本文＋添付のみ送信、履歴累積 15MB 送信前ガード、アニメーション GIF 警告ログ、初回 API エラー中断（`total_tool_calls == 0`）時の履歴バイナリ除去＋テキスト注記化（再送時の上限二重計上・連続エラー防止）、ツール実行後中断時のバイナリ保持を実装。
+  - **App 層（`src/gemio/app/`）**:
+    - `state.py`: `StagedAttachment`（`local_path` は App/TUI 層専用）・`AttachmentDirectoryEntry` / `AttachmentDirectoryListing` / `AttachmentFileMetadata`、`SessionSnapshot` の添付件数・合計バイト数を追加。
+    - `commands.py`: `AttachCommand`（`/attach`, `/attach <path>`, `/attach --clear` / `-c`、クォート除去対応）を追加。
+    - `controller.py`: プロジェクト内外パスの安全読み込み（`~` 展開・機密ファイル／機密ディレクトリ自動ブロック・`stat()` による 15MB 事前拒否・物理パス非露出）、ステージング管理、ファイルピッカー補助 API（`is_path_blocked_for_attachment` / `list_attachment_directory` / `inspect_attachment_file_metadata`）、`run_chat_turn()` の添付スナップショット送信と成功時クリア／エラー時維持、`/clear`・`/rewind`・`/compact` の参照マップ同期を実装。
+  - **TUI 層（`src/gemio/tui/`）**:
+    - `widgets/composer.py`: 送信前添付バー `AttachmentBar`（0 件時非表示・サマリ・`[IMG]` / `[PDF]` チップ・`[×]` / `[クリア]`・空本文＋添付のみ送信許可）。
+    - `screens/attach.py`（新設）: ファイルピッカーモーダル `AttachModal`（`[↑ 上へ]` / `[Project]` / `[Home]` / パス入力・絞り込み・`[DIR]` / `[IMG]` / `[PDF]` 一覧・メタデータ表示・`[添付]` / `[外部プレビュー]` / `[閉じる (Esc)]`・`80×24` 互換）。
+    - `widgets/turn.py`: `UserMessageCard` の添付バッジ表示とクリック外部プレビュー、`commands_palette.py`・`screens/help.py` への `/attach` 連携、`screens/__init__.py` / `tui/__init__.py` への `AttachModal` 公開。
+  - **テスト・ドキュメント同期・検証**:
+    - `tests/test_core_media.py`（新設）および `tests/helpers/media_fixtures.py` を追加し、既存の Core / App / TUI 各テストへ `#028` の検証観点を追加。
+    - 設計書 `#028` を `実装完了（現行）` へ更新し、`docs/README.md`・`manuals/{01,07,08}_*.md`・`CHANGELOG.md` を同期（バージョン `0.5.0` 据え置き）。
+    - `tests/` 全 19 テストモジュール・**全 514 テスト PASS**（失敗 0・エラー 0）を確認（`PYTHONPATH=src pytest -n 4`、`test_architecture_boundaries.py` の AST 境界ガード含む）。

@@ -2,8 +2,8 @@
 
 **作成日:** 2026年12月25日  
 **最終更新日:** 2026年12月25日  
-**ステータス:** 設計完了（実装準備中）  
-**対象システム:** `src/gemio/core/llm_types.py`, `src/gemio/core/media.py`（新設）, `src/gemio/core/client.py`, `src/gemio/core/openai_client.py`, `src/gemio/core/context/`, `src/gemio/core/agent.py`, `src/gemio/app/`, `src/gemio/tui/`, `tests/`  
+**ステータス:** 実装完了（現行）  
+**対象システム:** `src/gemio/core/llm_types.py`, `src/gemio/core/media.py`（新設）, `src/gemio/core/exceptions.py`, `src/gemio/core/client.py`, `src/gemio/core/openai_client.py`, `src/gemio/core/context/`, `src/gemio/core/agent.py`, `src/gemio/app/`, `src/gemio/tui/`, `tests/`（`tests/helpers/media_fixtures.py` 含む）  
 
 ### 【要約】
 Gemio に画像（PNG / JPEG / WEBP / GIF）および PDF（`application/pdf`）のインライン添付入力機能を追加する。プロバイダ非依存の中立添付型 `MediaAttachment` を導入して Gemini / OpenAI 互換双方の SDK 境界で変換し、`/attach` コマンド・プロジェクト内外を移動可能なファイルピッカーモーダル・送信前添付バー・メタデータ＋外部アプリによるプレビュー、および履歴保持・`/compact` 統合・15MB サイズ上限ガードを一貫したセキュリティ境界の下で実現する。
@@ -122,8 +122,9 @@ class MediaAttachment:
 * GIF バイナリをヘッダー＋Logical Screen Descriptor＋Global Color Table の後からブロック単位（Extension `0x21` / Image Descriptor `0x2C` / Trailer `0x3B`）で安全に走査し、Image Descriptor (`0x2C`) が **2 個以上** 出現した時点で `True` を返す。
 * 破損データや途中終端時は例外を出さず `False` を返す。
 
-#### 生成エントリーポイント (`build_media_attachment(...) -> MediaAttachment`)
+#### 生成エントリーポイント (`build_media_attachment(data, *, display_name, expected_extension=None) -> MediaAttachment`)
 * サイズ検証（空ファイル拒否、15MB 超拒否）、マジックバイト検証、拡張子との整合チェック（拡張子が指定され実体と矛盾する場合は明確な `ValueError`）、解像度抽出・アニメーション GIF 判定を一括実行して `MediaAttachment` を返す。
+* **`format_byte_size(num_bytes: int) -> str`**（補助関数）: バイト数を人間可読なサイズ表記（例: `"512B"`, `"128KB"`, `"2.4MB"`）へ整形する。App / TUI 層のサイズ上限表示・メタデータ表示でも共有される。
 
 ---
 
@@ -168,8 +169,8 @@ class MediaAttachment:
 ### 3.4 履歴管理・`/compact`・`ChatAgent`
 
 #### `ChatTurn` / `ChatHistory` (`src/gemio/core/context/history.py`)
-* `ChatTurn` に `attachments: tuple[MediaAttachment, ...] = ()` フィールドを追加（または `contents` 内のユーザーメッセージ添付と同期保持）。
-* `ChatTurn.total_attachment_bytes -> int`: ターン内の全 `ChatMessage` に含まれる添付合計バイト数。
+* `ChatTurn` に `attachments: tuple[MediaAttachment, ...] = ()` フィールドを追加し、`collect_turn_attachments(turn) -> list[MediaAttachment]`（明示 `ChatTurn.attachments` を優先し、未設定時は `contents` 内のユーザーメッセージ添付を収集）を提供する。
+* `ChatTurn.total_attachment_bytes -> int`: ターン内の全 `ChatMessage` に含まれる添付合計バイト数（`contents` 側が 0 の場合は `turn.attachments` の合計を返す）。
 * `ChatHistory.total_attachment_bytes -> int`: 現在保持している全ターンの添付合計バイト数。
 * `ChatHistory.format_turns_markdown()`: ユーザー発話部に添付がある場合は `[添付: screen.png (image/png, 128KB, 1280×720)]` 形式の注記を併記する。
 
@@ -255,16 +256,20 @@ class StagedAttachment:
    * `media.is_animated` が `True` の場合、警告メッセージを返却リストに含める。
 
 #### ステージング管理とライフサイクル
-* `get_staged_attachments() -> list[StagedAttachment]`
+* `get_staged_attachments() -> list[StagedAttachment]` / `staged_attachment_bytes` プロパティ（合計バイト数）
 * `unstage_attachment(attachment_id: str) -> bool`
 * `clear_staged_attachments() -> int`
 * `get_turn_attachments(turn_id: str) -> list[StagedAttachment]`: 過去ターンのタイムラインカードから外部プレビューするための参照マップ（App 層内でのみ保持し、`/clear`・`/rewind`・`/compact` で同期整理する）。
+* **ファイルピッカー向け補助 API（UI 非依存）**:
+  * `is_path_blocked_for_attachment(path) -> bool`: 機密ファイル・機密ディレクトリ判定（ファイルピッカーからも利用）。
+  * `list_attachment_directory(directory=None) -> AttachmentDirectoryListing`: 指定ディレクトリ配下のサブディレクトリと対応拡張子ファイルを一覧化（機密・プロジェクト内 `IGNORED_DIRS` は常に非表示）。
+  * `inspect_attachment_file_metadata(path) -> AttachmentFileMetadata`: 先頭ヘッダー領域（`ATTACHMENT_METADATA_HEADER_BYTES = 64 KiB`）のみを読み取る軽量メタデータ取得（サイズ・種別・解像度・アニメーション GIF 判定）。
 * **`run_chat_turn()` の拡張**:
   * 呼び出し時にステージング済み添付のスナップショットを取得し、`[s.media for s in staged]` を `ChatAgent.process_prompt(..., attachments=...)` へ渡す。
-  * **ターンが正常完了した場合のみ**、ステージングをクリアし、確定した `turn_id` へ `staged` を紐づける。
-  * **サイズ上限エラー・API エラー・ユーザーによる中断時**は、ステージング済み添付をクリアせず維持（復元）する。
+  * **ターンが正常完了した場合、またはツール実行後（`tool_call_count > 0`）に中断した場合**、ステージングをクリアし、確定した `turn_id` へ `staged` を紐づける。
+  * **サイズ上限エラー（`AttachmentSizeLimitError`）・初回 API エラー中断（`tool_call_count == 0` かつ中断）時**は、ステージング済み添付をクリアせず維持（復元）する。
 * **`clear_session()` の拡張**:
-  * 履歴クリアと同時に `clear_staged_attachments()` およびターン添付マップをクリアする。
+  * 履歴クリアと同時に `clear_staged_attachments()` およびターン添付マップをクリアする。`/rewind`・`/compact` でも除去ターンの参照マップを同期整理する。
 
 ---
 
@@ -274,10 +279,10 @@ class StagedAttachment:
 * `PromptTextArea` の直上に `AttachmentBar` ウィジェットを配置する。
 * **0 件時は `display = False`（非表示）** とし、最小 `80×24` 端末での表示領域を圧迫しない。
 * 1 件以上ある場合、以下をコンパクトに 1〜2 行で表示する：
-  * 添付サマリ（件数・合計サイズ / 15MB 上限）
-  * 各添付チップ：例 `[📎 screen.png (128KB, 1280×720)]`（クリックで外部プレビュー）＋ 個別解除ボタン `[×]`
+  * 添付サマリ（`添付 N件 / 合計サイズ (上限 15MB)`）
+  * 各添付チップ：`[IMG] screen.png (128KB, 1280×720)` / `[PDF] spec.pdf (1.2MB)` / `[FILE] ...` 形式（Nerd Fonts 非依存・`Content(...)` によるプレーンテキスト描画、長いラベルは `MAX_ATTACHMENT_LABEL_CHARS = 64` で末尾省略）。クリックで外部プレビュー要求を送出し、個別解除ボタン `[×]` を併設する。
   * 全解除ボタン `[クリア]`
-* **空本文送信の許可**: `PromptComposer` 送信（`Ctrl+J`）時、入力欄が空であっても `AttachmentBar` に 1 件以上添付があれば `PromptSubmitted(text="")` として送信を許可する。
+* **空本文送信の許可**: `PromptComposer` 送信（`Ctrl+J`）および `[Send]` ボタン押下時、入力欄が空であっても `AttachmentBar` に 1 件以上添付があれば `PromptSubmitted(text="")` として送信を許可する。
 
 ### 5.2 ファイルピッカーモーダル (`src/gemio/tui/screens/attach.py` 新設)
 * `ModalScreen` を継承し、最小 `80×24` 端末で崩れず、キーボードのみで完結・`Esc` で閉じられる設計とする。
@@ -286,18 +291,18 @@ class StagedAttachment:
      * `[↑ 上へ]`（親ディレクトリへ移動）、`[Project]`（プロジェクトルートへ復帰）、`[Home]`（ホームディレクトリへ移動）、現在ディレクトリ表示（`markup=False`）。
   2. **パス直接入力 / 絞り込み入力欄**:
      * ディレクトリパスを入力して Enter で移動、またはファイル名フィルタによる絞り込み。
-  3. **ファイル一覧（`OptionList` 等）**:
-     * 初期ディレクトリはプロジェクトルート（`.`）。
-     * ディレクトリ（`[DIR] subdir/`）と対応拡張子ファイル（`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.pdf`）を表示。
+  3. **ファイル一覧（`OptionList`）**:
+     * 初期ディレクトリはプロジェクトルート。
+     * ディレクトリ（`[DIR] subdir/`）と対応拡張子ファイル（`[IMG]` / `[PDF]` タグ付き。`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.pdf`）を表示。
      * 機密ディレクトリ（`.ssh`, `.aws` 等）および機密ファイルは常に非表示。プロジェクト内では `Project.IGNORED_DIRS`（`.git`, `node_modules`, `.venv` 等）も非表示にする。
   4. **選択中ファイルのメタデータ＆プレビュー行**:
-     * ファイル名、種別、サイズ、画像解像度（選択時に軽量ヘッダー読み取りで表示）。
+     * `ファイル: ... | 種別: ... | サイズ: ... | 解像度: W×H`（選択時に `inspect_attachment_file_metadata()` による軽量ヘッダー読み取りで表示。アニメーション GIF 時は注記を付加）。
   5. **フッターボタン**:
      * `[添付]`、`[外部プレビュー]`（`open_local_file_externally()` を呼び出し）、`[閉じる (Esc)]`。
 
 ### 5.3 タイムラインの過去ターン表示 (`src/gemio/tui/widgets/turn.py`)
 * `UserMessageCard` のコンストラクタに `attachments: Sequence[StagedAttachment] = ()` を追加する。
-* 添付がある場合、本文の上部または下部に添付バッジ群を表示する（例: `[📎 screen.png (128KB, 1280×720)]`、`markup=False`）。
+* 添付がある場合、本文の下部に添付バッジ群を表示する（例: `[IMG] screen.png (128KB, 1280×720)` / `[PDF] spec.pdf (1.2MB)`、`Content(...)` によるプレーンテキスト描画）。
 * テキスト本文が空の添付のみターンでも、`UserMessageCard` が不自然な空白にならず添付バッジが主役として綺麗に表示されるようにする。
 * 添付バッジをクリックすると、対応する `local_path` を用いて `open_local_file_externally()` を起動する（ファイルが削除済み、または GUI 非対応環境の場合はトースト／通知メッセージを表示）。
 
@@ -339,7 +344,7 @@ class StagedAttachment:
 5. **`tests/test_app_controller_and_commands.py`**:
    * `AttachCommand`（`/attach`, `/attach <path>`, クォート付きパス, `/attach --clear`）解析。
    * プロジェクト内外パスの添付成功、機密ファイル・`.ssh` 配下のブロック、送信失敗時のステージング維持、送信成功時・`/clear` 時のクリア、Core 層へ物理パスが渡らないことの検証。
-6. **`tests/test_tui_app.py` / `tests/test_tui_modals.py`**:
+6. **`tests/test_tui_app.py` / `tests/test_tui_modals.py`**（最小バイナリフィクスチャ生成は `tests/helpers/media_fixtures.py` の `make_png_bytes` / `make_gif_bytes` / `make_pdf_bytes` を利用）:
    * `AttachmentBar` の表示/非表示・個別解除・全解除・空本文送信。
    * `AttachModal`（ファイルピッカー）の `80×24` 表示、上位ディレクトリ移動、機密ファイル非表示、添付選択、外部プレビューボタン呼び出し（モック検証）。
    * `UserMessageCard` の添付バッジ描画とクリック時の外部プレビュー連携。
@@ -363,3 +368,5 @@ class StagedAttachment:
 | :--- | :--- | :--- | :--- |
 | 2026-12-25 | AI Agent | 設計完了（実装準備中） | 初版作成。画像（PNG/JPEG/WEBP/GIF）＋PDF インライン添付、プロジェクト内外対応ファイルピッカー、メタデータ＋外部プレビュー、履歴保持・`/compact` テキスト化・15MB 上限（案 A）・アニメーション GIF 警告の全体設計を策定。 |
 | 2026-12-25 | AI Agent | 設計完了（実装準備中） | `GenAIClient._to_genai_contents()` への名称訂正、および初回 API エラー中断時（`total_tool_calls == 0`）の履歴内バイナリ除去＋テキスト注記化仕様（3.4 節・6 章・7 章）を追記。 |
+| 2026-12-25 | AI Agent | 実装完了（現行） | Phase 1〜3（Core 基盤・App 制御層・TUI 層）の実装完了に伴い、ステータスを `実装完了（現行）` へ更新。`format_byte_size` / `collect_turn_attachments`、`GemioController` のファイルピッカー補助 API（`is_path_blocked_for_attachment` / `list_attachment_directory` / `inspect_attachment_file_metadata`）、`AttachmentBar` / `UserMessageCard` のプレーンテキストタグ表記、`tests/helpers/media_fixtures.py` 等の実装事実を同期。 |
+| 2026-12-25 | AI Agent | 実装完了（現行） | Phase 4（最終検証・ドキュメント同期）完了。全 19 テストモジュール・514 テスト PASS を確認し、`docs/README.md`・`docs/PROJECT_SUMMARY.md`・`manuals/01`・`manuals/07`・`manuals/08`・`CHANGELOG.md` を同期。 |
