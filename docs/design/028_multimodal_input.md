@@ -130,7 +130,7 @@ class MediaAttachment:
 ### 3.3 SDK 境界の変換仕様
 
 #### Gemini クライアント (`src/gemio/core/client.py`)
-`_messages_to_contents()` 内の `msg.role == "user"` 分岐を以下のように拡張する：
+`_to_genai_contents()` 内の `msg.role == "user"` 分岐を以下のように拡張する：
 * `parts: list[types.Part] = []` を構築する。
 * `msg.text` が非空であれば `parts.append(types.Part.from_text(text=msg.text))`。
 * `msg.attachments` の各要素について `parts.append(types.Part.from_bytes(data=att.data, mime_type=att.mime_type))` を追加する。
@@ -198,8 +198,10 @@ class MediaAttachment:
   * エラーメッセージには現在の履歴内添付サイズ・今回添付サイズ・上限（15 MB）および「`/compact` で過去の添付を要約整理するか、添付を解除してください」という対処法を含める。
 * **アニメーション GIF の警告ログ**:
   * `attachments` に `is_animated=True` の画像が含まれる場合、送信は継続しつつ `AgentLogCategory.WARNING` で警告ログを出力する（例: `アニメーション GIF (sample.gif) を検出しました。モデルやプロバイダによっては先頭フレームのみ処理されるか、エラーになる場合があります。`）。
-* **エラー・中断時の整合性**:
-  * 非対応モデル等による API エラー時はサイレントフォールバックせず中断し、失敗ターンが履歴を汚染しないこと（および App 層側でステージング済み添付を保持・復元できること）を保証する。
+* **エラー・中断時の整合性（バイナリ非残留）**:
+  * 非対応モデル等による API エラー時はサイレントフォールバックせず中断する。
+  * **`aborted=True` かつ `total_tool_calls == 0` かつ `attachments` が非空**で中断した場合（初回 API 呼び出し自体がモデルに受理されなかった場合）、ロール整合を保って中断ターン自体は履歴へ記録しつつ、履歴内の `user_content` から添付バイナリを除去してテキスト注記（例: `[添付送信中断: spec.pdf (application/pdf, 10MB)]`）へ置換し、`turn.attachments = ()` とする。これにより、非対応添付の残留による次ターン以降の連続 HTTP 400 や、モデル切替後の再送時における 15MB 上限の二重計上・二重送信を防止する。
+  * なお、`total_tool_calls > 0`（初回リクエストでモデルが添付を正常受理し、ツール実行後の後続ループでエラー・中断した場合）は、実行済みツール結果との文脈整合性を保つため従来通り添付を保持する。
 
 ---
 
@@ -315,7 +317,7 @@ class StagedAttachment:
 | 1 ファイルが 15MB 超過 | ファイル読み込み前に `stat()` で検知し、上限超過エラーを表示。 |
 | 履歴＋今回添付の合計が 15MB 超過（案 A） | 送信前に中断し、合計サイズ・上限・`/compact` または添付解除の案内を表示。ステージングは維持。 |
 | アニメーション GIF を添付・送信 | 添付時および送信時に警告通知・ログを出しつつ、送信は継続。 |
-| テキスト専用モデルや PDF 非対応サーバーへ送信 | API エラー（400 等）をそのまま分かりやすく表示してターン中断（サイレントフォールバック禁止）。ステージングは維持・復元。 |
+| テキスト専用モデルや PDF 非対応サーバーへ送信 | API エラー（400 等）をそのまま分かりやすく表示してターン中断（サイレントフォールバック禁止）。初回失敗（`total_tool_calls == 0`）時は履歴内からバイナリを除去してテキスト注記のみ残し、ステージングを維持・復元してモデル切替後の再送を可能にする。 |
 | 本文が空で添付のみ `Ctrl+J` 送信 | 正常に送信許可。`UserMessageCard` には添付バッジを表示。 |
 | `/clear` 実行 | 対話履歴と同時にステージング済み添付・ターン添付参照マップもクリア。 |
 | GUI なし環境（SSH 等）で外部プレビュー実行 | `open_local_file_externally()` の失敗結果を受け取り、エラーにならず「外部アプリを起動できませんでした」と通知。メタデータ表示は常時利用可能。 |
@@ -328,12 +330,12 @@ class StagedAttachment:
    * `MediaAttachment` の不変性・バリデーション・パス区切りサニタイズ・メタデータ整形。
    * PNG / JPEG / WEBP / 静止 GIF / アニメーション GIF / PDF の最小バイナリフィクスチャによるマジックバイト検証、解像度抽出、アニメーション GIF 判定、拡張子偽装・破損データ・15MB 超過拒否。
 2. **`tests/test_core_client_and_models.py`（唯一の `google.genai` 境界テスト）**:
-   * `GenAIClient._messages_to_contents()` が画像・PDF を `types.Part.from_bytes` へ正しく変換すること、本文空＋添付のみ送信に対応すること。
+   * `GenAIClient._to_genai_contents()` が画像・PDF を `types.Part.from_bytes` へ正しく変換すること、本文空＋添付のみ送信に対応すること。
 3. **`tests/test_core_openai_client.py`（唯一の `openai` 境界テスト）**:
    * `OpenAICompatClient._to_openai_messages()` が画像 ➔ `image_url` (data URI)、PDF ➔ `type: "file"` (`file_data` Base64 + `filename` は basename のみ) へ変換すること、添付なし時は従来通り文字列 `content` を維持すること。
 4. **`tests/test_core_context.py` / `tests/test_core_agent_chat.py`**:
    * `ChatHistory.total_attachment_bytes`、`ContextCompactor` 実行時の添付テキスト注記化とバイナリ解放。
-   * `ChatAgent.process_prompt()` の空本文＋添付のみ送信、履歴累積 15MB 超過時の送信前中断（案 A）、アニメーション GIF 警告ログ出力、API エラー時の履歴非汚染。
+   * `ChatAgent.process_prompt()` の空本文＋添付のみ送信、履歴累積 15MB 超過時の送信前中断（案 A）、アニメーション GIF 警告ログ出力、初回 API エラー中断（`total_tool_calls == 0`）時の履歴バイナリ除去＋テキスト注記化（再送時 15MB 非二重計上・連続エラー防止）およびツール実行後中断時のバイナリ保持。
 5. **`tests/test_app_controller_and_commands.py`**:
    * `AttachCommand`（`/attach`, `/attach <path>`, クォート付きパス, `/attach --clear`）解析。
    * プロジェクト内外パスの添付成功、機密ファイル・`.ssh` 配下のブロック、送信失敗時のステージング維持、送信成功時・`/clear` 時のクリア、Core 層へ物理パスが渡らないことの検証。
@@ -360,3 +362,4 @@ class StagedAttachment:
 | 日付 | 更新者 | ステータス | 変更内容の要約 |
 | :--- | :--- | :--- | :--- |
 | 2026-12-25 | AI Agent | 設計完了（実装準備中） | 初版作成。画像（PNG/JPEG/WEBP/GIF）＋PDF インライン添付、プロジェクト内外対応ファイルピッカー、メタデータ＋外部プレビュー、履歴保持・`/compact` テキスト化・15MB 上限（案 A）・アニメーション GIF 警告の全体設計を策定。 |
+| 2026-12-25 | AI Agent | 設計完了（実装準備中） | `GenAIClient._to_genai_contents()` への名称訂正、および初回 API エラー中断時（`total_tool_calls == 0`）の履歴内バイナリ除去＋テキスト注記化仕様（3.4 節・6 章・7 章）を追記。 |
