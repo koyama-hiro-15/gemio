@@ -345,15 +345,6 @@ class GenAIClient(LLMClient):
                 contents.append(types.Content(role="user", parts=tool_parts))
         return contents
 
-    @staticmethod
-    def _messages_to_contents(messages: Sequence[ChatMessage]) -> list[types.Content]:
-        """
-        中立 ChatMessage シーケンスを types.Content リストへ変換します。
-
-        `_to_genai_contents()` の設計書上の別名エイリアスです。
-        """
-        return GenAIClient._to_genai_contents(messages)
-
     def _to_genai_config(
         self,
         config: GenerationConfig | None,

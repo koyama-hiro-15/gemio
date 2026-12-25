@@ -632,6 +632,23 @@ class ChatAgent:
                         final_assistant_msg = None
                         break
 
+            recorded_attachments = attachment_tuple
+            if aborted and total_tool_calls == 0 and attachment_tuple:
+                # 初回 API 呼び出し自体がモデルに受理されなかった場合、履歴内の添付バイナリを除去して
+                # テキスト注記へ置換する（非対応添付の残留による連続エラー・再送時の上限二重計上を防止）。
+                interrupted_notes = "\n".join(
+                    f"[添付送信中断: {att.display_name} ({att.format_metadata()})]"
+                    for att in attachment_tuple
+                )
+                interrupted_text = (
+                    f"{prompt}\n{interrupted_notes}" if prompt else interrupted_notes
+                )
+                turn_contents[0] = ChatMessage.user(
+                    interrupted_text,
+                    attachments=(),
+                )
+                recorded_attachments = ()
+
             turn_contents.append(
                 final_assistant_msg or ChatMessage.assistant(response_text)
             )
@@ -644,7 +661,7 @@ class ChatAgent:
                 tool_call_count=total_tool_calls,
                 aborted=aborted,
                 created_at=created_at,
-                attachments=attachment_tuple,
+                attachments=recorded_attachments,
             )
             self.session.history.append_turn(turn)
             return ChatTurnResult(

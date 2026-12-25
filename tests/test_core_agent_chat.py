@@ -204,8 +204,8 @@ def test_agent_process_prompt_warns_animated_gif_and_continues():
 
 def test_agent_process_prompt_api_error_with_attachment_aborts_without_fallback():
     """
-    添付付き送信で API エラーが発生した場合、サイレントにテキストのみ再送せず中断し、
-    履歴のロール構造を壊さないこと
+    添付付き送信で初回 API エラーが発生した場合、サイレントにテキストのみ再送せず中断し、
+    履歴のロール構造を壊さずに添付バイナリを除去してテキスト注記へ置換すること
     """
     attachment = MediaAttachment(
         mime_type="application/pdf",
@@ -225,15 +225,187 @@ def test_agent_process_prompt_api_error_with_attachment_aborts_without_fallback(
 
     assert res.aborted is True
     assert res.turn.aborted is True
+    assert res.turn.tool_call_count == 0
     assert "APIリクエストエラー" in res.response_text
     # 添付を落としたテキストのみの再送は行われないこと
     assert len(client.generate_calls) == 1
     assert client.generate_calls[0].messages[0].attachments == (attachment,)
 
+    # 中断ターン自体は記録しつつ、履歴内の添付バイナリは除去されテキスト注記のみ残ること
+    assert res.turn.attachments == ()
+    assert res.turn.total_attachment_bytes == 0
+    assert agent.session.history.total_attachment_bytes == 0
+
     flat = agent.session.history.to_contents()
     assert [m.role for m in flat] == ["user", "assistant"]
-    assert flat[0].attachments == (attachment,)
+    assert flat[0].attachments == ()
+    assert "仕様書を確認して" in flat[0].text
+    assert "[添付送信中断: spec.pdf (application/pdf, 7B)]" in flat[0].text
     assert "一時中断しました" in flat[1].text
+
+
+def test_agent_initial_api_error_removes_attachment_binary_and_allows_resend():
+    """
+    10MB 添付の初回 API エラー中断後、履歴内バイナリが除去されるため、
+    同じ 10MB 添付の再送が 15MB 上限の二重計上で拒否されず正常送信できること
+    """
+    attachment = MediaAttachment(
+        mime_type="application/pdf",
+        data=b"p" * (10 * 1024 * 1024),
+        display_name="spec.pdf",
+    )
+    client = FakeLLMClient(
+        responses=[
+            ValueError("400 INVALID_ARGUMENT: pdf is not supported"),
+            LLMResponse(text="再送に成功しました。"),
+        ]
+    )
+    agent = ChatAgent(client=client, tools=[])
+
+    res1 = agent.process_prompt(
+        "仕様書を確認して",
+        attachments=[attachment],
+        on_log_append=lambda _: None,
+    )
+    assert res1.aborted is True
+    assert res1.turn.tool_call_count == 0
+    assert res1.turn.attachments == ()
+    assert agent.session.history.total_attachment_bytes == 0
+
+    flat_after_error = agent.session.history.to_contents()
+    assert [m.role for m in flat_after_error] == ["user", "assistant"]
+    assert flat_after_error[0].attachments == ()
+    assert "[添付送信中断: spec.pdf (application/pdf, 10MB)]" in flat_after_error[0].text
+
+    # 同じ 10MB 添付を再送しても AttachmentSizeLimitError にならず正常送信できること
+    res2 = agent.process_prompt(
+        "仕様書を確認して",
+        attachments=[attachment],
+        on_log_append=lambda _: None,
+    )
+    assert res2.aborted is False
+    assert res2.response_text == "再送に成功しました。"
+    assert res2.turn.attachments == (attachment,)
+    assert agent.session.history.total_attachment_bytes == attachment.size_bytes
+    assert len(client.generate_calls) == 2
+    # 再送リクエストには過去ターンの注記（添付なし）と今回の添付のみが含まれること
+    second_request_messages = client.generate_calls[1].messages
+    assert second_request_messages[0].attachments == ()
+    assert second_request_messages[-1].attachments == (attachment,)
+
+
+def test_agent_initial_api_error_with_empty_prompt_records_note_only():
+    """
+    本文が空で添付のみ送信した初回 API エラー中断時、履歴のユーザーメッセージ本文は
+    添付注記のみとなり、添付バイナリが残らないこと
+    """
+    attachment = MediaAttachment(
+        mime_type="image/png",
+        data=b"pngdata",
+        display_name="screen.png",
+        width=100,
+        height=50,
+    )
+    client = FakeLLMClient(
+        responses=[ValueError("400 INVALID_ARGUMENT: image is not supported")]
+    )
+    agent = ChatAgent(client=client, tools=[])
+
+    res = agent.process_prompt(
+        "",
+        attachments=[attachment],
+        on_log_append=lambda _: None,
+    )
+
+    assert res.aborted is True
+    assert res.turn.tool_call_count == 0
+    assert agent.session.history.total_attachment_bytes == 0
+
+    flat = agent.session.history.to_contents()
+    assert [m.role for m in flat] == ["user", "assistant"]
+    assert flat[0].attachments == ()
+    assert flat[0].text == "[添付送信中断: screen.png (image/png, 7B, 100×50)]"
+
+
+def test_agent_text_followup_after_initial_attachment_error_sends_no_binary():
+    """
+    初回 API エラー中断後に通常テキスト質問を続けた場合、
+    リクエスト内に添付バイナリが一切残らず正常送信できること
+    """
+    attachment = MediaAttachment(
+        mime_type="application/pdf",
+        data=b"pdfdata",
+        display_name="spec.pdf",
+    )
+    client = FakeLLMClient(
+        responses=[
+            ValueError("400 INVALID_ARGUMENT: pdf is not supported"),
+            LLMResponse(text="通常のテキスト応答です。"),
+        ]
+    )
+    agent = ChatAgent(client=client, tools=[])
+
+    res1 = agent.process_prompt(
+        "仕様書を確認して",
+        attachments=[attachment],
+        on_log_append=lambda _: None,
+    )
+    assert res1.aborted is True
+
+    res2 = agent.process_prompt("通常の質問です", on_log_append=lambda _: None)
+    assert res2.aborted is False
+    assert res2.response_text == "通常のテキスト応答です。"
+    assert len(client.generate_calls) == 2
+    assert all(
+        message.attachments == ()
+        for message in client.generate_calls[1].messages
+    )
+
+
+def test_agent_tool_executed_then_api_error_retains_attachment_binary():
+    """
+    初回リクエストが受理されてツール実行後（total_tool_calls > 0）に API エラー中断した場合は、
+    文脈整合性のため履歴内の添付バイナリが引き続き保持されること
+    """
+    def sample_tool(file_name: str) -> str:
+        return f"Created {file_name}"
+
+    attachment = MediaAttachment(
+        mime_type="application/pdf",
+        data=b"pdfdata",
+        display_name="spec.pdf",
+    )
+    client = FakeLLMClient(
+        responses=[
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="sample_tool",
+                        arguments={"file_name": "example.txt"},
+                    )
+                ]
+            ),
+            RuntimeError("503 Service Unavailable"),
+        ]
+    )
+    agent = ChatAgent(client=client, tools=[sample_tool])
+
+    res = agent.process_prompt(
+        "example.txt を作成して",
+        attachments=[attachment],
+        on_log_append=lambda _: None,
+    )
+
+    assert res.aborted is True
+    assert res.turn.tool_call_count == 1
+    assert res.turn.attachments == (attachment,)
+    assert agent.session.history.total_attachment_bytes == attachment.size_bytes
+
+    flat = agent.session.history.to_contents()
+    assert [m.role for m in flat] == ["user", "assistant", "tool", "assistant"]
+    assert flat[0].attachments == (attachment,)
+    assert flat[0].text == "example.txt を作成して"
+    assert "[添付送信中断" not in flat[0].text
 
 
 def test_agent_process_prompt_async_passes_attachments():

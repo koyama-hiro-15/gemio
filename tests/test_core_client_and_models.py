@@ -1134,11 +1134,6 @@ def test_genai_client_to_genai_contents_converts_user_attachments_and_empty_text
     assert len(contents[2].parts) == 1
     assert contents[2].parts[0].text == ""
 
-    # 設計書上の別名エイリアスも同一変換結果を返す
-    alias_contents = GenAIClient._messages_to_contents(messages)
-    assert len(alias_contents) == 3
-    assert alias_contents[1].parts[0].inline_data.mime_type == "application/pdf"
-
 
 def test_genai_client_sampling_param_400_error_does_not_fallback():
     """
