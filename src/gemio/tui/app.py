@@ -6,6 +6,7 @@ ModalScreen 群、コマンドパレット (Ctrl+P)、ワーカースレッド�
 およびアプリを終了させない安全なターン中断（Esc）を統合管理します。
 """
 
+from pathlib import Path
 from typing import Any, Callable
 
 from textual import work
@@ -15,6 +16,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Footer, Markdown
 
 from gemio.app import (
+    AttachCommand,
     ChatPromptInput,
     ClearCommand,
     CompactCommand,
@@ -29,11 +31,13 @@ from gemio.app import (
     SandboxCommand,
     ThinkingCommand,
     TokensCommand,
+    StagedAttachment,
     ToolsCommand,
     TrustModeCommand,
     parse_slash_command,
 )
 from gemio.core.agent import ChatTurnResult
+from gemio.core.exceptions import AttachmentSizeLimitError
 from gemio.core.models import get_now_time_text
 from gemio.project import (
     APPROVAL_MODE_EDIT,
@@ -51,6 +55,9 @@ from gemio.tui.links import (
     parse_markdown_link,
 )
 from gemio.tui.messages import (
+    AttachmentPreviewRequested,
+    AttachmentRemoveRequested,
+    AttachmentsClearRequested,
     CancelTurnRequested,
     CopyTextRequested,
     HeaderBadgeClicked,
@@ -59,6 +66,7 @@ from gemio.tui.messages import (
 from gemio.tui.screens import (
     ApprovalModal,
     AskUserModal,
+    AttachModal,
     FilePreviewModal,
     HelpModal,
     IterationLimitModal,
@@ -172,6 +180,7 @@ class GemioApp(App[int]):
 
     def on_mount(self) -> None:
         self.composer.focus_editor()
+        self._sync_attachment_bar()
         for warn in self.controller.startup_warnings:
             self.notify(warn, title="拡張読み込み警告", severity="warning")
         self._run_startup_onboarding()
@@ -438,6 +447,117 @@ class GemioApp(App[int]):
     def on_cancel_turn_requested(self, message: CancelTurnRequested) -> None:
         self.action_cancel_turn()
 
+    def on_attachment_preview_requested(
+        self,
+        message: AttachmentPreviewRequested,
+    ) -> None:
+        self._open_attachment_externally(
+            message.local_path,
+            display_name=message.display_name,
+        )
+
+    def on_attachment_remove_requested(
+        self,
+        message: AttachmentRemoveRequested,
+    ) -> None:
+        removed = self.controller.unstage_attachment(message.attachment_id)
+        self._sync_attachment_bar()
+        if removed:
+            self.notify("添付を解除しました。")
+
+    def on_attachments_clear_requested(
+        self,
+        message: AttachmentsClearRequested,
+    ) -> None:
+        count = self.controller.clear_staged_attachments()
+        self._sync_attachment_bar()
+        if count:
+            self.notify(f"ステージング済みの添付をすべて解除しました（{count}件）。")
+        else:
+            self.notify("解除対象の添付はありませんでした。")
+
+    def _sync_attachment_bar(self) -> None:
+        """コントローラのステージング済み添付一覧を添付バーへ確実に同期します。"""
+        if not self.is_mounted:
+            return
+        self.composer.sync_attachments(self.controller.get_staged_attachments())
+
+    def _handle_attach_command(self, command: AttachCommand) -> None:
+        if command.action == "open":
+            self.action_attach_file()
+            return
+        if command.action == "add":
+            self._add_attachment_from_path(command.target)
+            return
+        if command.action == "clear":
+            count = self.controller.clear_staged_attachments()
+            self._sync_attachment_bar()
+            if count:
+                self.notify(f"添付をすべて解除しました（{count}件）。")
+            else:
+                self.notify("解除対象の添付はありませんでした。")
+
+    def _add_attachment_from_path(self, raw_path: str) -> None:
+        try:
+            staged, warnings = self.controller.stage_attachment_from_path(raw_path)
+        except AttachmentSizeLimitError as err:
+            self.notify(str(err), severity="error")
+            return
+        except ValueError as err:
+            self.notify(str(err), severity="error")
+            return
+
+        self._sync_attachment_bar()
+        self.notify(
+            f"添付を追加しました: {staged.media.display_name} "
+            f"({staged.media.format_size()})"
+        )
+        for warning in warnings:
+            self.notify(warning, severity="warning")
+
+    def _on_attach_modal_closed(self, selected_path: Path | None) -> None:
+        if selected_path is not None:
+            self._add_attachment_from_path(str(selected_path))
+        self.composer.focus_editor()
+
+    def _open_attachment_externally(
+        self,
+        local_path: Path | None,
+        *,
+        display_name: str = "",
+    ) -> None:
+        if local_path is None:
+            self.notify(
+                "この添付にはローカルパス情報がないため外部プレビューできません。",
+                severity="warning",
+            )
+            return
+        if not local_path.exists():
+            label = display_name or local_path.name
+            self.notify(
+                f"添付ファイルが見つかりません（削除された可能性があります）: {label}",
+                severity="warning",
+            )
+            return
+        try:
+            ok, msg = open_local_file_externally(
+                local_path,
+                suspend_cm=self.suspend,
+            )
+        except Exception:
+            ok, msg = False, "外部アプリ/エディタの起動に失敗しました。"
+        self.notify(msg, severity="information" if ok else "warning")
+
+    def action_attach_file(self) -> None:
+        """ファイルピッカーモーダル（AttachModal）を開いて画像・PDF を添付します。"""
+        if self.controller.is_busy:
+            self.notify("AI処理中は添付を追加できません。", severity="warning")
+            return
+        self.push_screen(
+            AttachModal(self.controller),
+            callback=self._on_attach_modal_closed,
+        )
+
     def on_header_badge_clicked(self, message: HeaderBadgeClicked) -> None:
         if message.target == "sandbox":
             self.action_show_sandbox()
@@ -453,6 +573,17 @@ class GemioApp(App[int]):
     def on_prompt_submitted(self, message: PromptSubmitted) -> None:
         parsed = parse_slash_command(message.text)
         if parsed is None:
+            # 本文が空（または空白のみ）でもステージング済み添付があればチャットターンとして送信する
+            if not self.controller.get_staged_attachments():
+                return
+            if self.controller.is_busy:
+                self.notify(
+                    "現在AIが処理中です（現在のターンを中断するには Esc を押してください）。",
+                    severity="warning",
+                )
+                return
+            self.composer.clear_after_accept()
+            self._start_chat_worker("")
             return
 
         if isinstance(parsed, ExitCommand):
@@ -521,6 +652,8 @@ class GemioApp(App[int]):
                 self._set_toolset_enabled_action(parsed.target, False)
             else:
                 self.action_show_tools()
+        elif isinstance(parsed, AttachCommand):
+            self._handle_attach_command(parsed)
         elif isinstance(parsed, ChatPromptInput):
             self._start_chat_worker(parsed.text)
 
@@ -572,6 +705,7 @@ class GemioApp(App[int]):
         snap = self.controller.get_snapshot()
         self.status_header.update_snapshot(snap)
         self.timeline.reset_timeline(snap)
+        self._sync_attachment_bar()
         self.notify(
             f"対話セッションをリセットしました（消去履歴: {summary['cleared_messages']}件）。"
         )
@@ -643,7 +777,10 @@ class GemioApp(App[int]):
     # =====================================================================
 
     def _start_chat_worker(self, prompt_text: str) -> None:
-        turn_widget = TurnWidget(prompt_text)
+        staged_snapshot: list[StagedAttachment] = (
+            self.controller.get_staged_attachments()
+        )
+        turn_widget = TurnWidget(prompt_text, attachments=staged_snapshot)
         self.timeline.mount_entry(turn_widget, force_scroll=True)
         self.activity_bar.start_busy("Gemioが思考・実行中...")
         self._run_chat_in_thread(prompt_text, turn_widget)
@@ -703,6 +840,7 @@ class GemioApp(App[int]):
             aborted=turn_result.aborted,
         )
         self.activity_bar.stop_busy()
+        self._sync_attachment_bar()
         self.refresh_status()
         self.timeline.follow_if_near_bottom()
 
@@ -711,19 +849,34 @@ class GemioApp(App[int]):
         turn_widget: TurnWidget,
         error: Exception,
     ) -> None:
-        err_msg = (
-            f"**予期せぬエラーが発生しました:** `{error}`\n\n"
-            "直前までのツール実行結果などの作業状態は維持されています。"
-        )
+        if isinstance(error, AttachmentSizeLimitError):
+            err_msg = (
+                "**添付ファイルの合計サイズが上限を超えています:**\n\n"
+                f"{error}\n\n"
+                "ステージング済みの添付は維持されています。"
+                "`/compact` で過去の添付を要約整理するか、"
+                "添付を解除してから再送してください。"
+            )
+            self.notify(
+                str(error),
+                title="添付サイズ上限",
+                severity="error",
+            )
+        else:
+            err_msg = (
+                f"**予期せぬエラーが発生しました:** `{error}`\n\n"
+                "直前までのツール実行結果などの作業状態は維持されています。"
+            )
+            self.notify(f"エラーが発生しました: {error}", severity="error")
         turn_widget.assistant_card.set_response(
             err_msg,
             timestamp=get_now_time_text(),
             aborted=True,
         )
         self.activity_bar.stop_busy()
+        self._sync_attachment_bar()
         self.refresh_status()
         self.timeline.follow_if_near_bottom()
-        self.notify(f"エラーが発生しました: {error}", severity="error")
 
     def _start_compact_worker(self, keep_recent_turns: int) -> None:
         if self.controller.is_busy:

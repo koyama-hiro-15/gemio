@@ -216,6 +216,31 @@ UserMessageCard {
     color: $text;
 }
 
+/* UserMessageCard 添付バッジ群 (過去ターンの外部プレビュー用チップ) */
+.user-attachments {
+    width: 100%;
+    height: auto;
+    margin-top: 0;
+}
+
+.attachment-badge-btn {
+    width: auto;
+    max-width: 100%;
+    height: 1;
+    min-width: 0;
+    border: none;
+    padding: 0 1;
+    background: $surface-lighten-1;
+    color: $accent;
+    content-align: left middle;
+}
+
+.attachment-badge-btn:hover, .attachment-badge-btn:focus {
+    background: $accent;
+    color: $surface;
+    text-style: bold;
+}
+
 /* ActivityGroup (ツール呼び出し・思考ログ折りたたみ) */
 ActivityGroup {
     width: 100%;
@@ -339,18 +364,105 @@ ActivityBar.busy {
     text-style: bold;
 }
 
+
+
 PromptComposer {
     width: 100%;
     height: auto;
+    layout: vertical;
     background: $panel;
     border-top: solid $primary;
     padding: 0 1;
 }
 
-PromptComposer Horizontal {
+PromptComposer > Horizontal {
     width: 100%;
     height: auto;
     align: left bottom;
+}
+
+/* 送信前の添付バー (添付 0 件時は display=False で非表示) */
+AttachmentBar {
+    width: 100%;
+    height: auto;
+    background: $panel;
+    padding: 0;
+    margin: 0;
+}
+
+#attachment-summary-row {
+    width: 100%;
+    height: 1;
+    align: left middle;
+}
+
+.attachment-summary {
+    width: 1fr;
+    height: 1;
+    color: $accent;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+
+.attachment-clear-btn {
+    width: auto;
+    min-width: 7;
+    height: 1;
+    border: none;
+    padding: 0 1;
+    background: $error;
+    color: $text;
+    text-style: bold;
+}
+
+.attachment-clear-btn:hover, .attachment-clear-btn:focus {
+    background: $accent;
+    color: $surface;
+}
+
+#attachment-chip-list {
+    width: 100%;
+    height: auto;
+}
+
+.attachment-chip-row {
+    width: 100%;
+    height: 1;
+    align: left middle;
+}
+
+.attachment-chip-btn {
+    width: 1fr;
+    height: 1;
+    min-width: 0;
+    border: none;
+    padding: 0 1;
+    background: $surface-lighten-1;
+    color: $text;
+    content-align: left middle;
+}
+
+.attachment-chip-btn:hover, .attachment-chip-btn:focus {
+    background: $accent;
+    color: $surface;
+    text-style: bold;
+}
+
+.attachment-remove-btn {
+    width: auto;
+    min-width: 4;
+    height: 1;
+    border: none;
+    padding: 0 1;
+    background: $error;
+    color: $text;
+    text-style: bold;
+}
+
+.attachment-remove-btn:hover, .attachment-remove-btn:focus {
+    background: $accent;
+    color: $surface;
 }
 
 PromptTextArea {
@@ -383,6 +495,7 @@ PromptTextArea:focus {
 /* 4. Modal Screens (80x24 互換オーバーレイダイアログ) */
 ApprovalModal,
 AskUserModal,
+AttachModal,
 IterationLimitModal,
 TrustConsentModal,
 SecretInputModal,
@@ -693,4 +806,86 @@ SandboxStatusModal .modal-data-table {
 .modal-buttons Button {
     margin-left: 1;
     min-width: 10;
+}
+
+/* AttachModal (ファイルピッカー: 80x24 互換・フッターボタン可視) */
+#attach-dialog {
+    width: 96%;
+    max-width: 112;
+    height: 92%;
+    max-height: 30;
+    padding: 0 2;
+}
+
+#attach-dialog .modal-title {
+    height: 1;
+    margin-bottom: 0;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+
+#attach-dialog .modal-buttons {
+    margin-top: 0;
+}
+
+#attach-dialog .modal-buttons Button {
+    min-width: 0;
+    height: 1;
+    padding: 0 1;
+}
+
+#attach-nav-row {
+    width: 100%;
+    height: 1;
+    align: left middle;
+}
+
+#attach-nav-row Button {
+    width: auto;
+    min-width: 0;
+    height: 1;
+    margin: 0 1 0 0;
+    padding: 0 1;
+}
+
+.attach-current-dir {
+    width: 100%;
+    height: 1;
+    color: $text-muted;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+
+#attach-path-input {
+    width: 100%;
+    margin: 0;
+}
+
+#attach-option-list {
+    width: 100%;
+    height: 1fr;
+    margin: 0;
+}
+
+.attach-metadata {
+    width: 100%;
+    height: 2;
+    color: $text;
+    overflow: hidden;
+}
+
+.attach-status {
+    width: 100%;
+    height: 1;
+    color: $text-muted;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+}
+
+.attach-status-error {
+    color: $error;
+    text-style: bold;
 }

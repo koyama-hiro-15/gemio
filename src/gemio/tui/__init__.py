@@ -8,6 +8,7 @@ from gemio.tui.commands_palette import GemioCommandProvider
 from gemio.tui.screens import (
     ApprovalModal,
     AskUserModal,
+    AttachModal,
     FilePreviewModal,
     HelpModal,
     IterationLimitModal,
@@ -27,6 +28,7 @@ from gemio.tui.screens import (
 __all__ = [
     "ApprovalModal",
     "AskUserModal",
+    "AttachModal",
     "FilePreviewModal",
     "GemioApp",
     "GemioCommandProvider",

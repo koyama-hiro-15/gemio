@@ -4,6 +4,7 @@ Gemio Textual UI モーダル画面（ModalScreen）公開ファサード。
 
 from gemio.tui.screens.approval import ApprovalModal
 from gemio.tui.screens.ask_user import AskUserModal
+from gemio.tui.screens.attach import AttachModal
 from gemio.tui.screens.consent import TrustConsentModal
 from gemio.tui.screens.help import HelpModal
 from gemio.tui.screens.iteration import IterationLimitModal
@@ -20,6 +21,7 @@ from gemio.tui.screens.tools import ToolQuotaEditModal, ToolsModal
 __all__ = [
     "ApprovalModal",
     "AskUserModal",
+    "AttachModal",
     "FilePreviewModal",
     "HelpModal",
     "IterationLimitModal",

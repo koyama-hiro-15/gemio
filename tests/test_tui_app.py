@@ -1226,3 +1226,409 @@ async def test_shutdown_while_modal_bridge_waiting_does_not_deadlock(tmp_path):
     elapsed = time.monotonic() - started_exit
     assert elapsed < 5.0
     assert not (tmp_path / "never_written.txt").exists()
+
+
+# =========================================================================
+# マルチモーダル入力（#028 Phase 3） - 添付バー・空本文送信・エラー復元・プレビュー
+# =========================================================================
+
+
+async def test_attach_command_bar_visibility_remove_clear_and_clear_session(tmp_path):
+    """
+    1. 添付 0 件時は AttachmentBar が非表示（display=False）であること
+    2. `/attach <path>` で添付バーが表示され、サマリ・チップ（解像度付き）が描画されること
+    3. 個別解除 `[×]`・全解除 `[クリア]`・`/attach --clear`・`/clear` の各経路で
+       ステージング添付が解除され添付バーが非表示へ戻ること
+    4. ファイル名に含まれる Rich マークアップ風文字列が誤解釈されずそのまま表示されること
+    """
+    from textual.widgets import Button, Static
+
+    from gemio.tui.widgets import AttachmentBar
+    from tests.helpers.media_fixtures import make_png_bytes
+
+    (tmp_path / "screen.png").write_bytes(make_png_bytes(1280, 720))
+    (tmp_path / "[bold red]shot.png").write_bytes(make_png_bytes(10, 10))
+
+    cfg = AppConfig(project_path=tmp_path)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        bar = app.composer.attachment_bar
+        assert isinstance(bar, AttachmentBar)
+        assert bar.display is False
+        assert bar.has_attachments is False
+
+        app.composer.editor.insert("/attach screen.png")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+
+        assert len(ctrl.get_staged_attachments()) == 1
+        assert bar.display is True
+        summary_text = str(bar.query_one("#attachment-summary", Static).render())
+        assert "添付 1件" in summary_text
+        assert "上限 15MB" in summary_text
+
+        chip = bar.query_one(".attachment-chip-btn", Button)
+        assert "[IMG] screen.png" in str(chip.label)
+        assert "1280×720" in str(chip.label)
+
+        # 添付チップのクリックで外部プレビュー要求が発火すること
+        with patch(
+            "gemio.tui.app.open_local_file_externally",
+            return_value=(True, "外部アプリで開きました。"),
+        ) as mock_open, patch.object(app, "notify") as mock_notify:
+            await pilot.click(chip)
+            await pilot.pause()
+        mock_open.assert_called_once()
+        assert mock_open.call_args.args[0] == (tmp_path / "screen.png").resolve()
+        mock_notify.assert_called_with(
+            "外部アプリで開きました。",
+            severity="information",
+        )
+        await pilot.pause(0.3)
+
+        # 個別解除 [×]
+        await pilot.click(bar.query_one(".attachment-remove-btn", Button))
+        await pilot.pause()
+        assert ctrl.get_staged_attachments() == []
+        assert bar.display is False
+
+        # マークアップ誤認防止（角括弧付きファイル名をそのまま表示）
+        app.composer.focus_editor()
+        await pilot.pause()
+        app.composer.editor.insert("/attach [bold red]shot.png")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert len(ctrl.get_staged_attachments()) == 1
+        chip = bar.query_one(".attachment-chip-btn", Button)
+        assert "[bold red]shot.png" in str(chip.label)
+
+        # 全解除 [クリア] ボタン
+        await pilot.click("#attachment-clear-btn")
+        await pilot.pause()
+        assert ctrl.get_staged_attachments() == []
+        assert bar.display is False
+
+        # /attach --clear
+        app.composer.focus_editor()
+        await pilot.pause()
+        app.composer.editor.insert("/attach screen.png")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert bar.display is True
+        app.composer.editor.insert("/attach --clear")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert ctrl.get_staged_attachments() == []
+        assert bar.display is False
+
+        # /clear でもステージング添付がクリアされ添付バーが非表示になること
+        app.composer.editor.insert("/attach screen.png")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert bar.display is True
+        app.composer.editor.insert("/clear")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert ctrl.get_staged_attachments() == []
+        assert bar.display is False
+
+
+async def test_attach_command_error_secret_block_and_animated_gif_warning(tmp_path):
+    """
+    1. 存在しないパス指定はエラー通知のみでステージングされないこと
+    2. 機密ファイル（.env）はブロックされエラー通知されること
+    3. アニメーション GIF は警告通知しつつ添付は追加されること
+    """
+    from tests.helpers.media_fixtures import make_gif_bytes
+
+    (tmp_path / "anim.gif").write_bytes(make_gif_bytes(4, 4, animated=True))
+    (tmp_path / ".env").write_text("SECRET=DUMMY_VALUE", encoding="utf-8")
+
+    cfg = AppConfig(project_path=tmp_path)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        with patch.object(app, "notify", wraps=app.notify) as spy:
+            app.composer.editor.insert("/attach missing.png")
+            await pilot.press("ctrl+j")
+            await pilot.pause()
+        assert any(sev == "error" for _, sev in _notify_records(spy))
+        assert ctrl.get_staged_attachments() == []
+        assert app.composer.attachment_bar.display is False
+
+        with patch.object(app, "notify", wraps=app.notify) as spy:
+            app.composer.editor.insert("/attach .env")
+            await pilot.press("ctrl+j")
+            await pilot.pause()
+        records = _notify_records(spy)
+        assert any(sev == "error" for _, sev in records)
+        assert any("機密" in msg for msg, sev in records if sev == "error")
+        assert ctrl.get_staged_attachments() == []
+
+        with patch.object(app, "notify", wraps=app.notify) as spy:
+            app.composer.editor.insert("/attach anim.gif")
+            await pilot.press("ctrl+j")
+            await pilot.pause()
+        records = _notify_records(spy)
+        assert any(
+            sev == "warning" and "アニメーション GIF" in msg
+            for msg, sev in records
+        )
+        assert len(ctrl.get_staged_attachments()) == 1
+        assert app.composer.attachment_bar.display is True
+
+
+async def test_empty_prompt_with_attachment_send_via_ctrl_j_and_send_button(tmp_path):
+    """
+    1. 本文空＋添付ありで Ctrl+J 送信でき、FakeLLMClient へ添付付きの空本文ユーザーメッセージが渡ること
+    2. UserMessageCard に添付バッジが表示され、本文空時は user-prompt-body が描画されないこと
+    3. 正常完了後に AttachmentBar がクリアされ、ターン添付参照マップへ紐づくこと
+    4. 本文空＋添付ありで Send ボタンからも送信できること
+    """
+    from textual.widgets import Button
+
+    from gemio.core.llm_types import LLMResponse
+    from tests.helpers.media_fixtures import make_png_bytes
+
+    (tmp_path / "screen.png").write_bytes(make_png_bytes(1280, 720))
+
+    created: list[FakeLLMClient] = []
+    factory = FakeLLMClient.make_factory(
+        created_clients=created,
+        responses=[
+            LLMResponse(text="1枚目の画像を確認しました。"),
+            LLMResponse(text="2枚目の画像も確認しました。"),
+        ],
+    )
+    cfg = AppConfig(project_path=tmp_path)
+    ctrl = GemioController(cfg, client_factory=factory)
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        app.composer.editor.insert("/attach screen.png")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert app.composer.editor.text == ""
+        assert app.composer.attachment_bar.display is True
+
+        # 本文空のまま Ctrl+J 送信
+        await pilot.press("ctrl+j")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert len(created[0].generate_calls) == 1
+        user_msgs = [
+            m
+            for m in created[0].generate_calls[0].messages
+            if m.role == "user"
+        ]
+        assert user_msgs
+        assert user_msgs[-1].text == ""
+        assert len(user_msgs[-1].attachments) == 1
+        assert user_msgs[-1].attachments[0].display_name == "screen.png"
+
+        turns = list(app.timeline.query(TurnWidget))
+        assert len(turns) == 1
+        turn = turns[0]
+        assert turn.prompt_text == ""
+        assert len(turn.user_card.attachments) == 1
+        assert len(turn.user_card.query(".user-prompt-body")) == 0
+        badge = turn.user_card.query_one(".attachment-badge-btn", Button)
+        assert "[IMG] screen.png" in str(badge.label)
+        assert turn.assistant_card.response_text == "1枚目の画像を確認しました。"
+        assert ctrl.get_staged_attachments() == []
+        assert app.composer.attachment_bar.display is False
+        assert turn.turn_id is not None
+        assert len(ctrl.get_turn_attachments(turn.turn_id)) == 1
+
+        # 本文空＋添付ありで Send ボタン送信
+        app.composer.editor.insert("/attach screen.png")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert app.composer.attachment_bar.display is True
+        assert app.composer.editor.text == ""
+
+        await pilot.click("#send-btn")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert len(created[0].generate_calls) == 2
+        turns = list(app.timeline.query(TurnWidget))
+        assert len(turns) == 2
+        assert turns[1].prompt_text == ""
+        assert app.composer.attachment_bar.display is False
+
+
+async def test_attachment_size_limit_and_initial_api_error_keep_staged_and_show_error(
+    tmp_path,
+):
+    """
+    1. 送信時の AttachmentSizeLimitError をワーカースレッド内で安全に捕捉し、
+       クラッシュせずエラー表示・通知のうえ UI をアイドル状態へ戻し、
+       ステージング済み添付と AttachmentBar を維持すること
+    2. 初回 API エラー中断（total_tool_calls == 0）でもステージング添付が維持され、
+       エラー表示のまま再送可能であること
+    """
+    from gemio.core.exceptions import AttachmentSizeLimitError
+    from gemio.core.llm_types import LLMResponse
+
+    from tests.helpers.media_fixtures import make_png_bytes
+
+    (tmp_path / "screen.png").write_bytes(make_png_bytes(1280, 720))
+
+    # 1. AttachmentSizeLimitError
+    cfg = AppConfig(project_path=tmp_path)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        app.composer.editor.insert("/attach screen.png")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert app.composer.attachment_bar.display is True
+
+        with patch.object(app, "notify", wraps=app.notify) as spy, patch.object(
+            ctrl,
+            "run_chat_turn",
+            side_effect=AttachmentSizeLimitError("上限超過テスト（15MB）"),
+        ):
+            await pilot.press("ctrl+j")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+        assert app.activity_bar.is_busy is False
+        turns = list(app.timeline.query(TurnWidget))
+        assert len(turns) == 1
+        assert turns[0].assistant_card.aborted is True
+        assert "上限" in turns[0].assistant_card.response_text
+        records = _notify_records(spy)
+        assert any(sev == "error" and "上限" in msg for msg, sev in records)
+        assert len(ctrl.get_staged_attachments()) == 1
+        assert app.composer.attachment_bar.display is True
+
+    # 2. 初回 API エラー中断（実フロー: ChatAgent が aborted 応答を返し、Controller はステージングを維持）
+    err_ctrl = GemioController(
+        AppConfig(project_path=tmp_path),
+        client_factory=FakeLLMClient.make_factory(
+            responses=[RuntimeError("HTTP 400: unsupported media")]
+        ),
+    )
+    err_app = GemioApp(err_ctrl)
+    async with err_app.run_test(size=(80, 24)) as pilot:
+        err_app.composer.editor.insert("/attach screen.png")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert err_app.composer.attachment_bar.display is True
+
+        await pilot.press("ctrl+j")
+        await err_app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert err_app.activity_bar.is_busy is False
+        assert len(err_ctrl.get_staged_attachments()) == 1
+        assert err_app.composer.attachment_bar.display is True
+        turns = list(err_app.timeline.query(TurnWidget))
+        assert len(turns) == 1
+        assert turns[0].assistant_card.aborted is True
+        assert "API" in turns[0].assistant_card.response_text
+
+
+async def test_past_turn_attachment_badge_click_previews_and_handles_missing(tmp_path):
+    """
+    1. 過去ターンの UserMessageCard 添付バッジクリックで open_local_file_externally() が呼ばれること
+    2. ファイルが削除済みの場合は外部起動を呼ばず安全に警告通知すること
+    3. local_path が None の添付バッジでも安全に警告通知すること
+    """
+    from textual.widgets import Button
+
+    from gemio.app import StagedAttachment
+    from gemio.core.llm_types import LLMResponse, MediaAttachment
+    from tests.helpers.media_fixtures import make_png_bytes
+
+    png_path = tmp_path / "screen.png"
+    png_bytes = make_png_bytes(1280, 720)
+    png_path.write_bytes(png_bytes)
+
+    factory = FakeLLMClient.make_factory(
+        responses=[LLMResponse(text="確認しました。")]
+    )
+    cfg = AppConfig(project_path=tmp_path)
+    ctrl = GemioController(cfg, client_factory=factory)
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        app.composer.editor.insert("/attach screen.png")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        await pilot.press("ctrl+j")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        turn = list(app.timeline.query(TurnWidget))[0]
+        badge = turn.user_card.query_one(".attachment-badge-btn", Button)
+
+        with patch(
+            "gemio.tui.app.open_local_file_externally",
+            return_value=(True, "外部アプリで開きました。"),
+        ) as mock_open, patch.object(app, "notify") as mock_notify:
+            await pilot.click(badge)
+            await pilot.pause()
+        mock_open.assert_called_once()
+        assert mock_open.call_args.args[0] == png_path.resolve()
+        assert "suspend_cm" in mock_open.call_args.kwargs
+        mock_notify.assert_called_with(
+            "外部アプリで開きました。",
+            severity="information",
+        )
+
+        # ファイル削除後は外部起動を呼ばず警告通知
+        png_path.unlink()
+        await pilot.pause(0.3)
+        with patch(
+            "gemio.tui.app.open_local_file_externally",
+            return_value=(True, "外部アプリで開きました。"),
+        ) as mock_open_missing, patch.object(app, "notify") as mock_notify_missing:
+            await pilot.click(badge)
+            await pilot.pause()
+        mock_open_missing.assert_not_called()
+        mock_notify_missing.assert_called_once()
+        assert "見つかりません" in mock_notify_missing.call_args.args[0]
+        assert mock_notify_missing.call_args.kwargs.get("severity") == "warning"
+
+        # local_path=None の添付バッジ
+        media = MediaAttachment(
+            mime_type="image/png",
+            data=png_bytes,
+            display_name="ghost.png",
+            width=1280,
+            height=720,
+        )
+        ghost_turn = TurnWidget(
+            "",
+            attachments=[
+                StagedAttachment(
+                    attachment_id="ghost-1",
+                    media=media,
+                    local_path=None,
+                )
+            ],
+        )
+        app.timeline.mount_entry(ghost_turn, force_scroll=True)
+        await pilot.pause()
+        app.timeline.scroll_to_widget(ghost_turn, animate=False)
+        await pilot.pause()
+        ghost_badge = ghost_turn.user_card.query_one(
+            ".attachment-badge-btn", Button
+        )
+        with patch(
+            "gemio.tui.app.open_local_file_externally"
+        ) as mock_open_ghost, patch.object(app, "notify") as mock_notify_ghost:
+            await pilot.click(ghost_badge)
+            await pilot.pause()
+        mock_open_ghost.assert_not_called()
+        mock_notify_ghost.assert_called_once()
+        assert "ローカルパス情報" in mock_notify_ghost.call_args.args[0]
+        assert mock_notify_ghost.call_args.kwargs.get("severity") == "warning"

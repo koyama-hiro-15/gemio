@@ -4,6 +4,7 @@ Gemio Textual UI 常駐・タイムラインウィジェット公開ファサー
 
 from gemio.tui.widgets.composer import (
     ActivityBar,
+    AttachmentBar,
     MAX_COMPOSER_LINES,
     MIN_COMPOSER_LINES,
     PromptComposer,
@@ -25,6 +26,7 @@ from gemio.tui.widgets.welcome import WelcomeBanner
 __all__ = [
     "ActivityBar",
     "ActivityGroup",
+    "AttachmentBar",
     "AssistantMessageCard",
     "ChatTimeline",
     "MAX_COMPOSER_LINES",

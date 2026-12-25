@@ -1792,3 +1792,254 @@ async def test_approval_modal_default_focus_and_enter_behavior(tmp_path):
         await pilot.pause()
 
     assert results == ["y", "n"]
+
+
+# =========================================================================
+# マルチモーダル入力（#028 Phase 3） - AttachModal（ファイルピッカー）
+# =========================================================================
+
+
+async def test_attach_modal_navigation_metadata_filter_and_attach_80x24(tmp_path):
+    """
+    `/attach`（引数なし）で AttachModal が開き、80×24 画面でフッターボタンが見切れず収まること。
+    ディレクトリ移動（選択確定・[↑ 上へ]・[Project]・パス直接入力）、機密ディレクトリのブロック、
+    絞り込み、選択ファイルのメタデータ表示、[添付] によるステージング追加を検証します。
+    """
+    from textual.widgets import Button, Input, OptionList, Static
+
+    from gemio.tui import AttachModal
+    from tests.helpers.media_fixtures import make_pdf_bytes, make_png_bytes
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    sub = proj / "sub"
+    sub.mkdir()
+    root_png = proj / "screen.png"
+    root_png.write_bytes(make_png_bytes(1280, 720))
+    (sub / "inner.png").write_bytes(make_png_bytes(64, 32))
+    (proj / "spec.pdf").write_bytes(make_pdf_bytes())
+    (proj / ".env").write_text("SECRET=DUMMY_VALUE", encoding="utf-8")
+    ssh_dir = proj / ".ssh"
+    ssh_dir.mkdir()
+    (ssh_dir / "key.png").write_bytes(make_png_bytes(4, 4))
+    (proj / "notes.txt").write_text("unsupported extension", encoding="utf-8")
+
+    cfg = AppConfig(project_path=proj)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        app.composer.editor.insert("/attach")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        assert isinstance(app.screen, AttachModal)
+        modal = app.screen
+
+        # 80×24 でダイアログ・フッターボタンが見切れないこと
+        dlg = modal.query_one("#attach-dialog")
+        btns = modal.query_one(".modal-buttons")
+        assert dlg.region.contains_region(btns.region)
+        for btn_id in (
+            "#btn-attach-confirm",
+            "#btn-attach-preview",
+            "#btn-attach-close",
+        ):
+            btn = modal.query_one(btn_id, Button)
+            assert btn.region.width > 0
+            assert dlg.region.contains_region(btn.region)
+
+        current_dir = modal.query_one("#attach-current-dir", Static)
+        assert str(current_dir.render()) == str(proj.resolve())
+
+        opt_list = modal.query_one("#attach-option-list", OptionList)
+        option_texts = [
+            str(opt_list.get_option_at_index(i).prompt)
+            for i in range(opt_list.option_count)
+        ]
+        assert any("[DIR] sub/" in text for text in option_texts)
+        assert any("[IMG] screen.png" in text for text in option_texts)
+        assert any("[PDF] spec.pdf" in text for text in option_texts)
+        assert not any(".env" in text for text in option_texts)
+        assert not any(".ssh" in text for text in option_texts)
+        assert not any("notes.txt" in text for text in option_texts)
+
+        # ディレクトリを選択・確定して移動
+        dir_idx = next(
+            i for i, text in enumerate(option_texts) if "[DIR] sub/" in text
+        )
+        opt_list.focus()
+        opt_list.highlighted = dir_idx
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert str(current_dir.render()) == str(sub.resolve())
+        sub_texts = [
+            str(opt_list.get_option_at_index(i).prompt)
+            for i in range(opt_list.option_count)
+        ]
+        assert any("inner.png" in text for text in sub_texts)
+
+        # [↑ 上へ] で親ディレクトリへ移動
+        await pilot.click("#btn-attach-up")
+        await pilot.pause()
+        assert str(current_dir.render()) == str(proj.resolve())
+
+        # パス直接入力（相対パス）で Enter 移動
+        path_input = modal.query_one("#attach-path-input", Input)
+        path_input.focus()
+        path_input.value = "sub"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert str(current_dir.render()) == str(sub.resolve())
+
+        # 機密ディレクトリはブロックされ移動しないこと
+        path_input.focus()
+        path_input.value = str(ssh_dir)
+        await pilot.press("enter")
+        await pilot.pause()
+        assert str(current_dir.render()) == str(sub.resolve())
+        status_text = str(modal.query_one("#attach-status", Static).render())
+        assert "セキュリティ" in status_text or "表示できません" in status_text
+
+        # [Project] でプロジェクトルートへ復帰
+        await pilot.click("#btn-attach-project")
+        await pilot.pause()
+        assert str(current_dir.render()) == str(proj.resolve())
+
+        # リアルタイム絞り込み
+        path_input.focus()
+        path_input.value = "screen"
+        await pilot.pause()
+        assert opt_list.option_count == 1
+        assert "screen.png" in str(opt_list.get_option_at_index(0).prompt)
+
+        # 選択中ファイルのメタデータ表示（種別・サイズ・解像度）
+        opt_list.focus()
+        opt_list.highlighted = 0
+        await pilot.pause()
+        meta_text = str(modal.query_one("#attach-metadata", Static).render())
+        assert "screen.png" in meta_text
+        assert "image/png" in meta_text
+        assert "1280×720" in meta_text
+
+        # [添付] で選択 Path を返してモーダルを閉じ、App 側でステージングへ追加されること
+        await pilot.click("#btn-attach-confirm")
+        await pilot.pause()
+        assert not isinstance(app.screen, AttachModal)
+        staged = ctrl.get_staged_attachments()
+        assert len(staged) == 1
+        assert staged[0].media.display_name == "screen.png"
+        assert staged[0].local_path == root_png.resolve()
+        assert app.composer.attachment_bar.display is True
+
+
+async def test_attach_modal_external_preview_failure_home_esc_and_command_palette(
+    tmp_path,
+):
+    """
+    1. コマンドパレット項目 `Attach: ファイル（画像・PDF）を添付 (/attach)` から AttachModal が開くこと
+    2. [外部プレビュー] が open_local_file_externally() をモック検証どおり呼び出すこと
+    3. 外部プレビュー失敗時（GUI なし等）も例外を出さず警告案内すること
+    4. Esc でキャンセルされステージングに追加されないこと
+    5. [Home] ボタンでユーザーホームへ移動できること
+    """
+    from pathlib import Path
+
+    from textual.widgets import OptionList, Static
+
+    from gemio.tui import AttachModal
+    from gemio.tui.commands_palette import GemioCommandProvider
+    from tests.helpers.media_fixtures import make_png_bytes
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    png_path = proj / "screen.png"
+    png_path.write_bytes(make_png_bytes(1280, 720))
+
+    cfg = AppConfig(project_path=proj)
+    ctrl = GemioController(cfg, client_factory=FakeLLMClient.make_factory())
+    app = GemioApp(ctrl)
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        provider = GemioCommandProvider(app.screen)
+        commands = provider._collect_commands()
+        titles = [title for title, _, _ in commands]
+        attach_title = "Attach: ファイル（画像・PDF）を添付 (/attach)"
+        assert attach_title in titles
+
+        attach_cb = next(
+            cb for title, _, cb in commands if title == attach_title
+        )
+        attach_cb()
+        await pilot.pause()
+        assert isinstance(app.screen, AttachModal)
+        modal = app.screen
+
+        # 外部プレビュー成功
+        with patch(
+            "gemio.tui.screens.attach.open_local_file_externally",
+            return_value=(True, "外部アプリで開きました。"),
+        ) as mock_open, patch.object(app, "notify") as mock_notify:
+            await pilot.click("#btn-attach-preview")
+            await pilot.pause()
+        mock_open.assert_called_once()
+        assert mock_open.call_args.args[0] == png_path.resolve()
+        assert "suspend_cm" in mock_open.call_args.kwargs
+        mock_notify.assert_called_with(
+            "外部アプリで開きました。",
+            severity="information",
+        )
+        assert isinstance(app.screen, AttachModal)
+
+        # 外部プレビュー失敗時もクラッシュせず警告案内
+        await pilot.pause(0.3)
+        with patch(
+            "gemio.tui.screens.attach.open_local_file_externally",
+            return_value=(
+                False,
+                "開ける外部アプリまたはエディタが見つかりません。",
+            ),
+        ) as mock_open_fail, patch.object(app, "notify") as mock_notify_fail:
+            await pilot.click("#btn-attach-preview")
+            await pilot.pause()
+        mock_open_fail.assert_called_once()
+        mock_notify_fail.assert_called_with(
+            "開ける外部アプリまたはエディタが見つかりません。",
+            severity="warning",
+        )
+        assert "見つかりません" in str(
+            modal.query_one("#attach-status", Static).render()
+        )
+        assert isinstance(app.screen, AttachModal)
+
+        # Esc で閉じる（キャンセル時はステージングされない）
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, AttachModal)
+        assert ctrl.get_staged_attachments() == []
+        assert app.composer.attachment_bar.display is False
+
+        # [Home] ボタンでホームディレクトリへ移動
+        app.composer.editor.insert("/attach")
+        await pilot.press("ctrl+j")
+        await pilot.pause()
+        modal2 = app.screen
+        assert isinstance(modal2, AttachModal)
+
+        fake_home = tmp_path / "fake_home"
+        fake_home.mkdir()
+        (fake_home / "homepic.png").write_bytes(make_png_bytes(8, 8))
+        with patch.object(Path, "home", return_value=fake_home):
+            await pilot.click("#btn-attach-home")
+            await pilot.pause()
+        assert str(
+            modal2.query_one("#attach-current-dir", Static).render()
+        ) == str(fake_home.resolve())
+        opt_list = modal2.query_one("#attach-option-list", OptionList)
+        home_texts = [
+            str(opt_list.get_option_at_index(i).prompt)
+            for i in range(opt_list.option_count)
+        ]
+        assert any("homepic.png" in text for text in home_texts)
+        await pilot.press("escape")
+        await pilot.pause()

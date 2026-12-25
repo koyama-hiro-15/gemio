@@ -12,14 +12,22 @@
 """
 
 import re
+from typing import Sequence
+
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
+from textual.content import Content
 from textual.widget import Widget
 from textual.widgets import Button, Collapsible, Markdown, Static
 
+from gemio.app.state import StagedAttachment
 from gemio.core.models import AgentLogCategory, get_now_time_text
-from gemio.tui.messages import CopyTextRequested
+from gemio.tui.messages import AttachmentPreviewRequested, CopyTextRequested
+from gemio.tui.widgets.composer import (
+    format_attachment_chip_label,
+    truncate_attachment_label,
+)
 
 _LEADING_TIMESTAMP_RE = re.compile(r"^(\d{2}:\d{2}:\d{2})\r?\n(.*)$", re.DOTALL)
 _TOOL_CALL_RE = re.compile(r"^Tool call:\s*([a-zA-Z0-9_]+)(?:\s*\((.*)\))?$", re.DOTALL)
@@ -45,6 +53,9 @@ def extract_tool_name_from_log(body: str) -> str:
 class UserMessageCard(Widget):
     """
     ユーザーの入力プロンプトをプレーンテキストのまま正確に表示するカードウィジェット。
+
+    添付がある場合は添付バッジ群（`markup=False` 相当のプレーンテキスト）を表示し、
+    本文が空の添付のみターンでも不自然な空白が出ないよう本文要素を省略します。
     """
 
     def __init__(
@@ -52,11 +63,13 @@ class UserMessageCard(Widget):
         prompt_text: str,
         timestamp: str = "",
         *,
+        attachments: Sequence[StagedAttachment] = (),
         id: str | None = None,
     ) -> None:
         super().__init__(id=id)
         self.prompt_text: str = prompt_text
         self.timestamp: str = timestamp or get_now_time_text()
+        self.attachments: tuple[StagedAttachment, ...] = tuple(attachments)
 
     def compose(self) -> ComposeResult:
         with Horizontal(classes="card-header-row"):
@@ -69,14 +82,44 @@ class UserMessageCard(Widget):
                 )
             yield Button("Copy", classes="copy-btn", compact=True)
         # Markdown解釈・Richマークアップ解釈を完全に無効化し、生テキストをそのまま描画する
-        yield Static(
-            self.prompt_text,
-            markup=False,
-            classes="user-prompt-body",
-        )
+        if self.prompt_text:
+            yield Static(
+                self.prompt_text,
+                markup=False,
+                classes="user-prompt-body",
+            )
+        if self.attachments:
+            with Vertical(classes="user-attachments"):
+                for idx, staged in enumerate(self.attachments):
+                    media = staged.media
+                    label_text = truncate_attachment_label(
+                        format_attachment_chip_label(media)
+                    )
+                    yield Button(
+                        Content(label_text),
+                        id=f"turn-attachment-btn-{idx}",
+                        classes="attachment-badge-btn",
+                        compact=True,
+                        tooltip=f"クリックで外部プレビュー: {media.display_name}",
+                    )
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
+        btn_id = event.button.id or ""
+        if btn_id.startswith("turn-attachment-btn-"):
+            raw_idx = btn_id.removeprefix("turn-attachment-btn-")
+            if raw_idx.isdigit():
+                idx = int(raw_idx)
+                if 0 <= idx < len(self.attachments):
+                    staged = self.attachments[idx]
+                    self.post_message(
+                        AttachmentPreviewRequested(
+                            staged.local_path,
+                            staged.media.display_name,
+                            staged.attachment_id,
+                        )
+                    )
+            return
         self.post_message(
             CopyTextRequested(self.prompt_text, label="入力プロンプト")
         )
@@ -299,6 +342,7 @@ class TurnWidget(Widget):
         self,
         prompt_text: str,
         *,
+        attachments: Sequence[StagedAttachment] = (),
         turn_id: str | None = None,
         timestamp: str = "",
         id: str | None = None,
@@ -307,7 +351,11 @@ class TurnWidget(Widget):
         self.prompt_text: str = prompt_text
         self.turn_id: str | None = turn_id
         self.created_at: str = timestamp or get_now_time_text()
-        self._user_card = UserMessageCard(self.prompt_text, timestamp=self.created_at)
+        self._user_card = UserMessageCard(
+            self.prompt_text,
+            timestamp=self.created_at,
+            attachments=attachments,
+        )
         self._activity_group = ActivityGroup()
         self._assistant_card = AssistantMessageCard()
 

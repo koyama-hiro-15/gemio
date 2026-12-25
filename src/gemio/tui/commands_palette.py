@@ -38,6 +38,11 @@ class GemioCommandProvider(Provider):
                 app.action_select_thinking,
             ),
             (
+                "Attach: ファイル（画像・PDF）を添付 (/attach)",
+                "画像（PNG/JPEG/WEBP/GIF）や PDF をファイルピッカーから選択して添付します",
+                app.action_attach_file,
+            ),
+            (
                 "Sandbox: サンドボックス・マウント保護診断 (/sandbox)",
                 "コンテナ設定、ファイル権限、機密マスク状態を検査・表示します",
                 app.action_show_sandbox,
