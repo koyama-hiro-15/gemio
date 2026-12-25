@@ -543,6 +543,7 @@ class GemioApp(App[int]):
             ok, msg = open_local_file_externally(
                 local_path,
                 suspend_cm=self.suspend,
+                allow_cli_editor=False,
             )
         except Exception:
             ok, msg = False, "外部アプリ/エディタの起動に失敗しました。"

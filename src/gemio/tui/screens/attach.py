@@ -3,7 +3,7 @@
 （AttachModal）モジュール。
 
 - 初期ディレクトリはプロジェクトルート（`controller.project.project_path`）。
-- プロジェクト内外を移動可能（`[↑ 上へ]` / `[Project]` / `[Home]` / パス直接入力）。
+- プロジェクト内外を移動可能（`↑ 上へ` / `Project` / `Home` / パス直接入力）。
 - 機密ディレクトリ・機密ファイル・プロジェクト内除外ディレクトリは App 層で除外済み。
 - 最小 80×24 端末でフッターボタンを含め見切れず、キーボードのみで完結・Esc で閉じられます。
 """
@@ -92,19 +92,19 @@ class AttachModal(ModalScreen[Path | None]):
             )
             with Horizontal(id="attach-nav-row"):
                 yield Button(
-                    "[↑ 上へ]",
+                    "↑ 上へ",
                     id="btn-attach-up",
                     variant="default",
                     compact=True,
                 )
                 yield Button(
-                    "[Project]",
+                    "Project",
                     id="btn-attach-project",
                     variant="default",
                     compact=True,
                 )
                 yield Button(
-                    "[Home]",
+                    "Home",
                     id="btn-attach-home",
                     variant="default",
                     compact=True,
@@ -134,19 +134,19 @@ class AttachModal(ModalScreen[Path | None]):
             )
             with Horizontal(classes="modal-buttons"):
                 yield Button(
-                    "[添付]",
+                    "添付",
                     id="btn-attach-confirm",
                     variant="primary",
                     compact=True,
                 )
                 yield Button(
-                    "[外部プレビュー]",
+                    "外部プレビュー",
                     id="btn-attach-preview",
                     variant="default",
                     compact=True,
                 )
                 yield Button(
-                    "[閉じる (Esc)]",
+                    "閉じる (Esc)",
                     id="btn-attach-close",
                     variant="default",
                     compact=True,
@@ -406,6 +406,7 @@ class AttachModal(ModalScreen[Path | None]):
             ok, msg = open_local_file_externally(
                 target,
                 suspend_cm=self.app.suspend,
+                allow_cli_editor=False,
             )
         except Exception:
             ok, msg = False, "外部アプリ/エディタの起動に失敗しました。"

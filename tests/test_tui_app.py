@@ -1579,6 +1579,7 @@ async def test_past_turn_attachment_badge_click_previews_and_handles_missing(tmp
         mock_open.assert_called_once()
         assert mock_open.call_args.args[0] == png_path.resolve()
         assert "suspend_cm" in mock_open.call_args.kwargs
+        assert mock_open.call_args.kwargs.get("allow_cli_editor") is False
         mock_notify.assert_called_with(
             "外部アプリで開きました。",
             severity="information",

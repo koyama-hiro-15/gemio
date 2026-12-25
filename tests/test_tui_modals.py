@@ -1839,14 +1839,20 @@ async def test_attach_modal_navigation_metadata_filter_and_attach_80x24(tmp_path
         dlg = modal.query_one("#attach-dialog")
         btns = modal.query_one(".modal-buttons")
         assert dlg.region.contains_region(btns.region)
-        for btn_id in (
-            "#btn-attach-confirm",
-            "#btn-attach-preview",
-            "#btn-attach-close",
+        for btn_id, expected_label in (
+            ("#btn-attach-up", "↑ 上へ"),
+            ("#btn-attach-project", "Project"),
+            ("#btn-attach-home", "Home"),
+            ("#btn-attach-confirm", "添付"),
+            ("#btn-attach-preview", "外部プレビュー"),
+            ("#btn-attach-close", "閉じる (Esc)"),
         ):
             btn = modal.query_one(btn_id, Button)
             assert btn.region.width > 0
             assert dlg.region.contains_region(btn.region)
+            # Rich/Textual マークアップで [Project] / [Home] 等が消えないよう描画結果を確認
+            rendered_label = str(btn.render()).strip()
+            assert expected_label in rendered_label
 
         current_dir = modal.query_one("#attach-current-dir", Static)
         assert str(current_dir.render()) == str(proj.resolve())
@@ -1985,6 +1991,7 @@ async def test_attach_modal_external_preview_failure_home_esc_and_command_palett
         mock_open.assert_called_once()
         assert mock_open.call_args.args[0] == png_path.resolve()
         assert "suspend_cm" in mock_open.call_args.kwargs
+        assert mock_open.call_args.kwargs.get("allow_cli_editor") is False
         mock_notify.assert_called_with(
             "外部アプリで開きました。",
             severity="information",

@@ -214,24 +214,26 @@ def can_open_browser() -> bool:
     return False
 
 
-def _spawn_detached(cmd: list[str]) -> None:
+def _spawn_detached(cmd: list[str], *, cwd: Path | None = None) -> None:
     """標準入出力を完全に切り離してバックグラウンドプロセスを起動します（TUI崩れ防止）。"""
-    subprocess.Popen(
-        cmd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
+    kwargs: dict[str, object] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "start_new_session": True,
+    }
+    if cwd is not None:
+        kwargs["cwd"] = str(cwd)
+    subprocess.Popen(cmd, **kwargs)  # type: ignore[arg-type]
 
 
-def _build_wsl_powershell_url_command(url: str) -> list[str]:
+def _build_wsl_powershell_start_process_command(target: str) -> list[str]:
     """
-    WSL から powershell.exe 経由で URL を開くための安全なコマンド配列を構築します。
-    シングルクォートエスケープと UTF-16LE Base64 (-EncodedCommand) により、
-    クエリパラメータ (&, ?, =) の解釈崩れおよびコマンドインジェクションを防ぎます。
+    WSL から powershell.exe の Start-Process 経由で URL または Windows パスを開く
+    安全なコマンド配列を構築します。シングルクォートエスケープと UTF-16LE Base64
+    (-EncodedCommand) により、特殊文字の解釈崩れおよびコマンドインジェクションを防ぎます。
     """
-    escaped = url.replace("'", "''")
+    escaped = target.replace("'", "''")
     ps_script = f"Start-Process -FilePath '{escaped}'"
     encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
     return [
@@ -241,6 +243,72 @@ def _build_wsl_powershell_url_command(url: str) -> list[str]:
         "-EncodedCommand",
         encoded,
     ]
+
+
+def _build_wsl_powershell_url_command(url: str) -> list[str]:
+    """WSL から powershell.exe 経由で URL を開くための安全なコマンド配列を構築します。"""
+    return _build_wsl_powershell_start_process_command(url)
+
+
+def _convert_path_to_windows_wsl(path: Path) -> str | None:
+    """WSL 環境で Linux パスを `wslpath -w` により Windows パスへ変換します。"""
+    if shutil.which("wslpath") is None:
+        return None
+    try:
+        proc = subprocess.run(
+            ["wslpath", "-w", "--", str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    win_path = proc.stdout.strip()
+    if not win_path or any(ord(ch) < 32 or ord(ch) == 127 for ch in win_path):
+        return None
+    return win_path
+
+
+def _can_open_local_file_on_wsl() -> bool:
+    """WSL 環境で Windows 側ランチャー経由のファイル起動が利用可能かを判定します。"""
+    return (
+        shutil.which("wslview") is not None
+        or shutil.which("explorer.exe") is not None
+        or (
+            shutil.which("powershell.exe") is not None
+            and shutil.which("wslpath") is not None
+        )
+    )
+
+
+def _open_local_file_on_wsl(path: Path) -> tuple[bool, str] | None:
+    """
+    WSL 環境で Windows 側既定アプリを用いてローカルファイルを開きます。
+    利用可能なランチャーが無い場合は None を返します。
+    """
+    target_str = str(path)
+    if shutil.which("wslview") is not None:
+        _spawn_detached(["wslview", target_str])
+        return True, "外部アプリで開きました。"
+    if shutil.which("explorer.exe") is not None:
+        win_path = _convert_path_to_windows_wsl(path)
+        if win_path is not None:
+            _spawn_detached(["explorer.exe", win_path])
+        elif path.name:
+            # wslpath が利用できない環境では親ディレクトリを cwd にし、名前のみ渡す
+            _spawn_detached(["explorer.exe", path.name], cwd=path.parent)
+        else:
+            _spawn_detached(["explorer.exe", "."], cwd=path)
+        return True, "外部アプリで開きました。"
+    if shutil.which("powershell.exe") is not None:
+        win_path = _convert_path_to_windows_wsl(path)
+        if win_path is not None:
+            _spawn_detached(_build_wsl_powershell_start_process_command(win_path))
+            return True, "外部アプリで開きました。"
+    return None
 
 
 def open_url_in_browser(url: str) -> tuple[bool, str]:
@@ -314,20 +382,23 @@ def _find_cli_editor_command() -> list[str] | None:
     return None
 
 
-def can_open_local_file_externally(path: Path | None) -> bool:
+def can_open_local_file_externally(
+    path: Path | None,
+    *,
+    allow_cli_editor: bool = True,
+) -> bool:
     """ローカルパスに対して外部アプリまたは外部エディタを起動する手段があるか判定します。"""
     if path is None or not path.exists():
         return False
-    if has_gui_environment():
-        if os.name == "nt" or sys.platform in {"win32", "darwin"}:
-            return True
-        if shutil.which("xdg-open") is not None or shutil.which("gio") is not None:
-            return True
-    if _find_cli_editor_command() is not None:
+    if os.name == "nt" or sys.platform in {"win32", "darwin"}:
         return True
-    if is_wsl() and (
-        shutil.which("wslview") is not None or shutil.which("explorer.exe") is not None
+    if is_wsl() and _can_open_local_file_on_wsl():
+        return True
+    if has_gui_environment() and (
+        shutil.which("xdg-open") is not None or shutil.which("gio") is not None
     ):
+        return True
+    if allow_cli_editor and _find_cli_editor_command() is not None:
         return True
     return False
 
@@ -337,9 +408,12 @@ def open_local_file_externally(
     *,
     line_number: int | None = None,
     suspend_cm: Callable[[], AbstractContextManager[None]] | None = None,
+    allow_cli_editor: bool = True,
 ) -> tuple[bool, str]:
     """
-    ローカルファイルを外部アプリ（GUI環境）または外部エディタ（非GUI環境）で開きます。
+    ローカルファイルを外部アプリ（GUI環境・WSL）または外部エディタ（非GUI環境）で開きます。
+    画像・PDF 等のバイナリプレビューでは `allow_cli_editor=False` を指定することで、
+    CLI エディタへの誤フォールバックを防止し、WSL 環境では Windows 側既定アプリを優先します。
     CLI エディタを起動する場合は `suspend_cm`（app.suspend）経由で端末を安全に退避します。
     """
     if not path.exists():
@@ -348,7 +422,7 @@ def open_local_file_externally(
     target_str = str(path)
 
     try:
-        # 1. GUI 環境では既定アプリで開く
+        # 1. Windows / macOS ネイティブ GUI 環境では既定アプリで開く
         if os.name == "nt" or sys.platform == "win32":
             os.startfile(target_str)  # type: ignore[attr-defined]
             return True, "外部アプリで開きました。"
@@ -358,6 +432,15 @@ def open_local_file_externally(
                 _spawn_detached(["open", target_str])
                 return True, "外部アプリで開きました。"
 
+        # 2. WSL 環境では Windows 側既定アプリを優先
+        #    （WSLg 有効時の xdg-open 未対応・CLI エディタ誤起動を防ぐ）
+        #    allow_cli_editor=True かつ行番号指定があるテキストファイルは後段へ回す。
+        if is_wsl() and (not allow_cli_editor or line_number is None):
+            wsl_result = _open_local_file_on_wsl(path)
+            if wsl_result is not None:
+                return wsl_result
+
+        # 3. Linux GUI 環境（非 WSL、または WSL で上記未使用時）では既定アプリで開く
         if has_gui_environment():
             if shutil.which("xdg-open") is not None:
                 _spawn_detached(["xdg-open", target_str])
@@ -366,8 +449,12 @@ def open_local_file_externally(
                 _spawn_detached(["gio", "open", target_str])
                 return True, "外部アプリで開きました。"
 
-        # 2. 非 GUI 環境（WSL 非GUI / SSH / コンテナ等）では CLI エディタを優先
-        editor_cmd = _find_cli_editor_command() if path.is_file() else None
+        # 4. 非 GUI 環境（SSH / コンテナ等）では許可時に CLI エディタを優先
+        editor_cmd = (
+            _find_cli_editor_command()
+            if allow_cli_editor and path.is_file()
+            else None
+        )
         if editor_cmd is not None:
             cmd = list(editor_cmd)
             exe_name = Path(cmd[0]).name.lower()
@@ -380,14 +467,11 @@ def open_local_file_externally(
                 subprocess.run(cmd, check=False)
             return True, "外部エディタで開きました。"
 
-        # 3. WSL 非 GUI で CLI エディタが無い場合は Windows 側ランチャーへフォールバック
+        # 5. WSL で CLI エディタが無い場合（または行番号ありで未使用だった場合）のフォールバック
         if is_wsl():
-            if shutil.which("wslview") is not None:
-                _spawn_detached(["wslview", target_str])
-                return True, "外部アプリで開きました。"
-            if shutil.which("explorer.exe") is not None:
-                _spawn_detached(["explorer.exe", target_str])
-                return True, "外部アプリで開きました。"
+            wsl_result = _open_local_file_on_wsl(path)
+            if wsl_result is not None:
+                return wsl_result
 
         return False, "開ける外部アプリまたはエディタが見つかりません。"
     except Exception as err:

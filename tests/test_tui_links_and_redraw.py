@@ -15,6 +15,7 @@ from gemio.tui import (
     LinkActionModal,
 )
 from gemio.tui.links import (
+    can_open_local_file_externally,
     open_local_file_externally,
     open_url_in_browser,
     parse_markdown_link,
@@ -150,6 +151,7 @@ def test_open_local_file_externally_gui_and_non_gui_editor(tmp_path):
     # GUI Linux
     with patch("gemio.tui.links.sys.platform", "linux"), \
          patch("gemio.tui.links.os.name", "posix"), \
+         patch("gemio.tui.links.is_wsl", return_value=False), \
          patch("gemio.tui.links.has_gui_environment", return_value=True), \
          patch("gemio.tui.links.shutil.which", side_effect=lambda c: "/usr/bin/xdg-open" if c == "xdg-open" else None), \
          patch("gemio.tui.links.subprocess.Popen") as mock_popen:
@@ -171,6 +173,7 @@ def test_open_local_file_externally_gui_and_non_gui_editor(tmp_path):
 
     with patch("gemio.tui.links.sys.platform", "linux"), \
          patch("gemio.tui.links.os.name", "posix"), \
+         patch("gemio.tui.links.is_wsl", return_value=False), \
          patch("gemio.tui.links.has_gui_environment", return_value=False), \
          patch.dict("os.environ", {"EDITOR": "vim"}, clear=True), \
          patch("gemio.tui.links.shutil.which", side_effect=lambda c: "/usr/bin/vim" if c == "vim" else None), \
@@ -184,6 +187,133 @@ def test_open_local_file_externally_gui_and_non_gui_editor(tmp_path):
         assert msg_ed == "外部エディタで開きました。"
         assert suspend_events == ["enter", "exit"]
         mock_run.assert_called_once_with(["vim", "+12", str(sample)], check=False)
+
+
+def test_open_local_file_externally_wsl_and_no_cli_editor(tmp_path):
+    """
+    1. WSLg 有効（xdg-open / vim あり）でも allow_cli_editor=False の場合は
+       wslpath -w 変換後の Windows パスで explorer.exe を起動すること
+    2. wslview がある場合は wslview を優先すること
+    3. wslpath が無い環境では cwd=parent かつファイル名のみで explorer.exe を起動すること
+    4. 非 GUI・非 WSL で allow_cli_editor=False の場合は CLI エディタを起動せず失敗すること
+    5. can_open_local_file_externally も allow_cli_editor=False を考慮すること
+    """
+    import base64
+
+    image = tmp_path / "preview.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n")
+    fake_win_path = r"\\wsl.localhost\Ubuntu\tmp\preview.png"
+
+    # 1. WSLg 有効 + xdg-open + vim + explorer.exe + wslpath
+    def _which_explorer(cmd: str) -> str | None:
+        return {
+            "xdg-open": "/usr/bin/xdg-open",
+            "vim": "/usr/bin/vim",
+            "explorer.exe": "/mnt/c/Windows/explorer.exe",
+            "wslpath": "/usr/bin/wslpath",
+        }.get(cmd)
+
+    completed = MagicMock(returncode=0, stdout=f"{fake_win_path}\n")
+    with patch("gemio.tui.links.sys.platform", "linux"), \
+         patch("gemio.tui.links.os.name", "posix"), \
+         patch("gemio.tui.links.is_wsl", return_value=True), \
+         patch("gemio.tui.links.has_gui_environment", return_value=True), \
+         patch.dict("os.environ", {"EDITOR": "vim"}, clear=True), \
+         patch("gemio.tui.links.shutil.which", side_effect=_which_explorer), \
+         patch("gemio.tui.links.subprocess.run", return_value=completed) as mock_run, \
+         patch("gemio.tui.links.subprocess.Popen") as mock_popen:
+        ok, msg = open_local_file_externally(image, allow_cli_editor=False)
+        assert ok is True
+        assert msg == "外部アプリで開きました。"
+        mock_run.assert_called_once_with(
+            ["wslpath", "-w", "--", str(image)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        assert mock_popen.call_args.args[0] == ["explorer.exe", fake_win_path]
+        assert mock_popen.call_args.kwargs["start_new_session"] is True
+
+    # 2. WSL + wslview 優先
+    def _which_wslview(cmd: str) -> str | None:
+        return {
+            "wslview": "/usr/bin/wslview",
+            "explorer.exe": "/mnt/c/Windows/explorer.exe",
+            "xdg-open": "/usr/bin/xdg-open",
+        }.get(cmd)
+
+    with patch("gemio.tui.links.sys.platform", "linux"), \
+         patch("gemio.tui.links.os.name", "posix"), \
+         patch("gemio.tui.links.is_wsl", return_value=True), \
+         patch("gemio.tui.links.has_gui_environment", return_value=True), \
+         patch("gemio.tui.links.shutil.which", side_effect=_which_wslview), \
+         patch("gemio.tui.links.subprocess.Popen") as mock_popen:
+        ok, msg = open_local_file_externally(image, allow_cli_editor=False)
+        assert ok is True
+        assert msg == "外部アプリで開きました。"
+        assert mock_popen.call_args.args[0] == ["wslview", str(image)]
+
+    # 3. WSL + wslpath なし -> cwd=parent + ファイル名のみで explorer.exe 起動
+    with patch("gemio.tui.links.sys.platform", "linux"), \
+         patch("gemio.tui.links.os.name", "posix"), \
+         patch("gemio.tui.links.is_wsl", return_value=True), \
+         patch("gemio.tui.links.has_gui_environment", return_value=False), \
+         patch("gemio.tui.links.shutil.which", side_effect=lambda c: "/mnt/c/Windows/explorer.exe" if c == "explorer.exe" else None), \
+         patch("gemio.tui.links.subprocess.Popen") as mock_popen:
+        ok, msg = open_local_file_externally(image, allow_cli_editor=False)
+        assert ok is True
+        assert msg == "外部アプリで開きました。"
+        assert mock_popen.call_args.args[0] == ["explorer.exe", image.name]
+        assert mock_popen.call_args.kwargs["cwd"] == str(image.parent)
+
+    # 3b. WSL + explorer.exe なし + powershell.exe + wslpath
+    with patch("gemio.tui.links.sys.platform", "linux"), \
+         patch("gemio.tui.links.os.name", "posix"), \
+         patch("gemio.tui.links.is_wsl", return_value=True), \
+         patch("gemio.tui.links.has_gui_environment", return_value=False), \
+         patch("gemio.tui.links.shutil.which", side_effect=lambda c: f"/bin/{c}" if c in {"powershell.exe", "wslpath"} else None), \
+         patch("gemio.tui.links.subprocess.run", return_value=completed), \
+         patch("gemio.tui.links.subprocess.Popen") as mock_popen:
+        ok, msg = open_local_file_externally(image, allow_cli_editor=False)
+        assert ok is True
+        assert msg == "外部アプリで開きました。"
+        cmd = mock_popen.call_args.args[0]
+        assert cmd[:4] == [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-EncodedCommand",
+        ]
+        decoded = base64.b64decode(cmd[4]).decode("utf-16-le")
+        assert decoded == f"Start-Process -FilePath '{fake_win_path}'"
+
+    # 4 & 5. 非 GUI・非 WSL で vim のみある場合、allow_cli_editor=False は起動不可
+    with patch("gemio.tui.links.sys.platform", "linux"), \
+         patch("gemio.tui.links.os.name", "posix"), \
+         patch("gemio.tui.links.is_wsl", return_value=False), \
+         patch("gemio.tui.links.has_gui_environment", return_value=False), \
+         patch.dict("os.environ", {"EDITOR": "vim"}, clear=True), \
+         patch("gemio.tui.links.shutil.which", side_effect=lambda c: "/usr/bin/vim" if c == "vim" else None), \
+         patch("gemio.tui.links.subprocess.run") as mock_run:
+        assert can_open_local_file_externally(image, allow_cli_editor=False) is False
+        assert can_open_local_file_externally(image, allow_cli_editor=True) is True
+        ok, _ = open_local_file_externally(image, allow_cli_editor=False)
+        assert ok is False
+        mock_run.assert_not_called()
+
+    # 6. WSL で line_number=None かつ allow_cli_editor=True の場合も Windows 側ランチャー優先
+    with patch("gemio.tui.links.sys.platform", "linux"), \
+         patch("gemio.tui.links.os.name", "posix"), \
+         patch("gemio.tui.links.is_wsl", return_value=True), \
+         patch("gemio.tui.links.has_gui_environment", return_value=True), \
+         patch.dict("os.environ", {"EDITOR": "vim"}, clear=True), \
+         patch("gemio.tui.links.shutil.which", side_effect=_which_explorer), \
+         patch("gemio.tui.links.subprocess.run", return_value=completed), \
+         patch("gemio.tui.links.subprocess.Popen") as mock_popen:
+        ok, _ = open_local_file_externally(image)
+        assert ok is True
+        assert mock_popen.call_args.args[0] == ["explorer.exe", fake_win_path]
 
 
 async def test_tui_web_link_click_copy_and_browser_open(tmp_path):
