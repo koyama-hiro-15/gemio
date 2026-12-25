@@ -12,7 +12,14 @@ from gemio.core.utils import (
     sanitize_pasted_text,
 )
 from gemio.core.llm_client import TokenUsageTracker
-from gemio.core.llm_types import ChatMessage, LLMResponse, SamplingConfig, TokenUsage, ToolCall
+from gemio.core.llm_types import (
+    ChatMessage,
+    LLMResponse,
+    MediaAttachment,
+    SamplingConfig,
+    TokenUsage,
+    ToolCall,
+)
 from tests.helpers.fake_client import FakeLLMClient
 
 
@@ -212,6 +219,124 @@ def test_context_compactor_summarizes_old_turns_and_preserves_recent_turns():
     exported = session.export_context_markdown(last_n=1, include_summary=True)
     assert "## これまでの対話の要約" in exported
     assert "ドキュメント更新" in exported
+
+
+def test_chat_turn_and_history_attachment_totals_and_markdown_notes():
+    """
+    ChatTurn / ChatHistory の添付合計バイト数集計、rewind による解放、
+    および format_turns_markdown() への添付注記反映を検証する
+    """
+    att_image = MediaAttachment(
+        mime_type="image/png",
+        data=b"x" * 128,
+        display_name="/secret/screen.png",
+        width=1280,
+        height=720,
+    )
+    att_pdf = MediaAttachment(
+        mime_type="application/pdf",
+        data=b"y" * 64,
+        display_name="spec.pdf",
+    )
+
+    history = ChatHistory()
+    turn1 = ChatTurn(
+        turn_id=history.next_turn_id(),
+        user_prompt="スクリーンショットを確認して",
+        contents=[
+            ChatMessage.user("スクリーンショットを確認して", attachments=[att_image]),
+            ChatMessage.assistant("確認しました。"),
+        ],
+        assistant_response="確認しました。",
+        attachments=(att_image,),
+    )
+    turn2 = ChatTurn(
+        turn_id=history.next_turn_id(),
+        user_prompt="仕様書も確認して",
+        contents=[
+            ChatMessage.user("仕様書も確認して", attachments=[att_pdf]),
+            ChatMessage.assistant("了解しました。"),
+        ],
+        assistant_response="了解しました。",
+        attachments=(att_pdf,),
+    )
+    history.append_turn(turn1)
+    history.append_turn(turn2)
+
+    assert turn1.total_attachment_bytes == 128
+    assert turn2.total_attachment_bytes == 64
+    assert history.total_attachment_bytes == 192
+
+    markdown = history.format_turns_markdown()
+    assert "[添付: screen.png (image/png, 128B, 1280×720)]" in markdown
+    assert "[添付: spec.pdf (application/pdf, 64B)]" in markdown
+    assert "/secret/" not in markdown
+
+    # rewind で除去されたターンの添付も合計から解放されること
+    history.rewind(1)
+    assert history.total_attachment_bytes == 128
+
+
+def test_context_compactor_includes_attachment_notes_and_releases_old_attachments():
+    """
+    ContextCompactor が圧縮対象ターンの添付をテキスト注記として組み込み、
+    要約リクエストへバイナリを送信せず、圧縮後に古いターンの添付が解放されること
+    """
+    client = FakeLLMClient()
+    session = ChatSession()
+
+    att_old = MediaAttachment(
+        mime_type="image/png",
+        data=b"z" * 1024,
+        display_name="old_screen.png",
+        width=640,
+        height=480,
+    )
+    att_recent = MediaAttachment(
+        mime_type="application/pdf",
+        data=b"w" * 2048,
+        display_name="recent_spec.pdf",
+    )
+
+    def _make_turn(turn_id: str, prompt: str, att: MediaAttachment | None) -> ChatTurn:
+        attachments = (att,) if att is not None else ()
+        return ChatTurn(
+            turn_id=turn_id,
+            user_prompt=prompt,
+            contents=[
+                ChatMessage.user(prompt, attachments=attachments),
+                ChatMessage.assistant("了解しました。"),
+            ],
+            assistant_response="了解しました。",
+            attachments=attachments,
+        )
+
+    session.history.append_turn(_make_turn("t1", "古い画像を見て", att_old))
+    session.history.append_turn(_make_turn("t2", "古いテキストの質問", None))
+    session.history.append_turn(_make_turn("t3", "直近の仕様書", att_recent))
+
+    assert session.history.total_attachment_bytes == 1024 + 2048
+
+    prompt = ContextCompactor.build_compaction_prompt(
+        None,
+        session.history.turns[:2],
+    )
+    assert "[添付ファイル]" in prompt
+    assert att_old.to_compaction_note() in prompt
+    assert att_recent.to_compaction_note() not in prompt
+
+    client.queue_response(LLMResponse(text="要約サマリ"))
+    res = ContextCompactor(client).compact(session.history, keep_recent_turns=1)
+
+    assert res.compacted is True
+    sent_message = client.generate_calls[0].messages[0]
+    assert sent_message.attachments == ()
+    assert "[添付ファイル]" in sent_message.text
+    assert att_old.to_compaction_note() in sent_message.text
+
+    # 圧縮後は直近ターンの添付のみが履歴に残る
+    assert [t.turn_id for t in session.history.turns] == ["t3"]
+    assert session.history.total_attachment_bytes == 2048
 
 
 def test_chat_session_build_request_contents_and_reset():

@@ -517,12 +517,58 @@ class OpenAICompatClient(LLMClient):
 
         for msg in messages:
             if msg.role == "user":
-                payload.append(
-                    {
-                        "role": "user",
-                        "content": msg.text,
-                    }
-                )
+                if not msg.attachments:
+                    payload.append(
+                        {
+                            "role": "user",
+                            "content": msg.text,
+                        }
+                    )
+                else:
+                    content_parts: list[dict[str, Any]] = []
+                    if msg.text:
+                        content_parts.append(
+                            {
+                                "type": "text",
+                                "text": msg.text,
+                            }
+                        )
+                    for attachment in msg.attachments:
+                        encoded = base64.b64encode(attachment.data).decode("ascii")
+                        if attachment.is_image:
+                            content_parts.append(
+                                {
+                                    "type": "image_url",
+                                    "image_url": {
+                                        "url": (
+                                            f"data:{attachment.mime_type};base64,{encoded}"
+                                        ),
+                                    },
+                                }
+                            )
+                        elif attachment.is_pdf:
+                            content_parts.append(
+                                {
+                                    "type": "file",
+                                    "file": {
+                                        "filename": attachment.display_name,
+                                        "file_data": (
+                                            f"data:{attachment.mime_type};base64,{encoded}"
+                                        ),
+                                    },
+                                }
+                            )
+                        else:
+                            raise ValueError(
+                                "未対応の添付 MIME タイプです: "
+                                f"{attachment.mime_type}"
+                            )
+                    payload.append(
+                        {
+                            "role": "user",
+                            "content": content_parts,
+                        }
+                    )
             elif msg.role == "assistant":
                 openai_meta = (
                     msg.provider_payload

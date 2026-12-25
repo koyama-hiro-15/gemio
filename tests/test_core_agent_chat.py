@@ -1,6 +1,17 @@
+import threading
+
+import pytest
+
 from gemio.core.agent import ChatAgent
 from gemio.core.context import ChatSession
-from gemio.core.llm_types import LLMResponse, SamplingConfig, TokenUsage, ToolCall
+from gemio.core.exceptions import AttachmentSizeLimitError
+from gemio.core.llm_types import (
+    LLMResponse,
+    MediaAttachment,
+    SamplingConfig,
+    TokenUsage,
+    ToolCall,
+)
 from gemio.core.models import AgentLogCategory
 from gemio.core.prompts import SystemPromptComposer
 from gemio.core.tools import StaticToolProvider, ToolRegistry
@@ -71,6 +82,181 @@ def test_chat_agent_separation_and_prompt_snapshot_and_log_categories():
     assert list(sent_cfg.tools) == [dummy_tool] + core_tools
     assert session.history.turn_count == 1
     assert session.history.message_count == 2
+
+
+def test_agent_process_prompt_accepts_attachment_only_and_records_history():
+    """
+    本文空＋添付のみの送信が許可され、送信メッセージ・履歴ターン・履歴合計バイト数へ
+    添付が正しく保持されること
+    """
+    attachment = MediaAttachment(
+        mime_type="image/png",
+        data=b"img" * 10,
+        display_name="screen.png",
+        width=100,
+        height=50,
+    )
+    client = FakeLLMClient(responses=[LLMResponse(text="画像を確認しました。")])
+    agent = ChatAgent(client=client, tools=[])
+
+    res = agent.process_prompt("", attachments=[attachment], on_log_append=lambda _: None)
+
+    assert res.aborted is False
+    assert res.response_text == "画像を確認しました。"
+    assert res.turn.user_prompt == ""
+    assert res.turn.attachments == (attachment,)
+    assert res.turn.contents[0].role == "user"
+    assert res.turn.contents[0].text == ""
+    assert res.turn.contents[0].attachments == (attachment,)
+    assert res.turn.total_attachment_bytes == attachment.size_bytes
+    assert agent.session.history.total_attachment_bytes == attachment.size_bytes
+
+    sent_message = client.generate_calls[0].messages[0]
+    assert sent_message.role == "user"
+    assert sent_message.text == ""
+    assert sent_message.attachments == (attachment,)
+
+
+def test_agent_process_prompt_attachment_size_guard_blocks_before_api_call():
+    """
+    履歴内添付 + 今回添付の合計が 15MB を超える場合、API 呼び出しを行わず
+    AttachmentSizeLimitError を送出し、履歴を変更しないこと
+    """
+    old_attachment = MediaAttachment(
+        mime_type="image/png",
+        data=b"a" * (8 * 1024 * 1024),
+        display_name="old.png",
+    )
+    new_attachment = MediaAttachment(
+        mime_type="image/png",
+        data=b"b" * (8 * 1024 * 1024),
+        display_name="new.png",
+    )
+
+    client = FakeLLMClient(
+        responses=[
+            LLMResponse(text="1ターン目完了"),
+            LLMResponse(text="呼ばれないはず"),
+        ]
+    )
+    agent = ChatAgent(client=client, tools=[])
+    agent.process_prompt(
+        "1ターン目",
+        attachments=[old_attachment],
+        on_log_append=lambda _: None,
+    )
+    assert len(client.generate_calls) == 1
+    history_bytes_before = agent.session.history.total_attachment_bytes
+    turn_count_before = agent.session.history.turn_count
+
+    with pytest.raises(AttachmentSizeLimitError) as exc_info:
+        agent.process_prompt(
+            "2ターン目",
+            attachments=[new_attachment],
+            on_log_append=lambda _: None,
+        )
+
+    message = str(exc_info.value)
+    assert "/compact" in message
+    assert "添付を解除" in message
+    assert "15MB" in message
+
+    # API は追加呼び出しされず、履歴も汚染されないこと
+    assert len(client.generate_calls) == 1
+    assert agent.session.history.turn_count == turn_count_before
+    assert agent.session.history.total_attachment_bytes == history_bytes_before
+
+
+def test_agent_process_prompt_warns_animated_gif_and_continues():
+    """
+    アニメーション GIF が含まれる場合、AgentLogCategory.WARNING で警告ログを出力しつつ
+    送信を継続し、静的画像には警告を出さないこと
+    """
+    animated_gif = MediaAttachment(
+        mime_type="image/gif",
+        data=b"gifdata",
+        display_name="sample.gif",
+        is_animated=True,
+    )
+    static_png = MediaAttachment(
+        mime_type="image/png",
+        data=b"pngdata",
+        display_name="screen.png",
+        is_animated=False,
+    )
+    client = FakeLLMClient(responses=[LLMResponse(text="送信完了")])
+    logs: list[tuple[str, str | None]] = []
+    agent = ChatAgent(client=client, tools=[])
+
+    res = agent.process_prompt(
+        "アニメーションを確認して",
+        attachments=[animated_gif, static_png],
+        on_log_append=lambda msg, category=None: logs.append((msg, category)),
+    )
+
+    assert res.aborted is False
+    assert res.response_text == "送信完了"
+    assert len(client.generate_calls) == 1
+    warning_logs = [msg for msg, cat in logs if cat == AgentLogCategory.WARNING]
+    assert any("アニメーション GIF" in msg and "sample.gif" in msg for msg in warning_logs)
+    assert all("screen.png" not in msg for msg in warning_logs)
+
+
+def test_agent_process_prompt_api_error_with_attachment_aborts_without_fallback():
+    """
+    添付付き送信で API エラーが発生した場合、サイレントにテキストのみ再送せず中断し、
+    履歴のロール構造を壊さないこと
+    """
+    attachment = MediaAttachment(
+        mime_type="application/pdf",
+        data=b"pdfdata",
+        display_name="spec.pdf",
+    )
+    client = FakeLLMClient(
+        responses=[ValueError("400 INVALID_ARGUMENT: mime type is not supported")]
+    )
+    agent = ChatAgent(client=client, tools=[])
+
+    res = agent.process_prompt(
+        "仕様書を確認して",
+        attachments=[attachment],
+        on_log_append=lambda _: None,
+    )
+
+    assert res.aborted is True
+    assert res.turn.aborted is True
+    assert "APIリクエストエラー" in res.response_text
+    # 添付を落としたテキストのみの再送は行われないこと
+    assert len(client.generate_calls) == 1
+    assert client.generate_calls[0].messages[0].attachments == (attachment,)
+
+    flat = agent.session.history.to_contents()
+    assert [m.role for m in flat] == ["user", "assistant"]
+    assert flat[0].attachments == (attachment,)
+    assert "一時中断しました" in flat[1].text
+
+
+def test_agent_process_prompt_async_passes_attachments():
+    """process_prompt_async が添付を同期版へ引き継ぎ、履歴へ反映すること"""
+    attachment = MediaAttachment(
+        mime_type="image/png",
+        data=b"async-img",
+        display_name="async.png",
+    )
+    client = FakeLLMClient(responses=[LLMResponse(text="非同期完了")])
+    agent = ChatAgent(client=client, tools=[])
+    done = threading.Event()
+
+    agent.process_prompt_async(
+        "",
+        on_log_append=lambda _: None,
+        on_finished=done.set,
+        attachments=[attachment],
+    )
+
+    assert done.wait(timeout=5.0)
+    assert agent.session.history.total_attachment_bytes == attachment.size_bytes
+    assert agent.session.history.turns[0].attachments == (attachment,)
 
 
 def test_format_tool_call_log_and_unknown_tool_graceful_handling():

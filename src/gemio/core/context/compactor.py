@@ -8,7 +8,11 @@
 from dataclasses import dataclass
 from typing import Callable
 
-from gemio.core.context.history import ChatHistory, ChatTurn
+from gemio.core.context.history import (
+    ChatHistory,
+    ChatTurn,
+    collect_turn_attachments,
+)
 from gemio.core.llm_client import LLMClient
 from gemio.core.llm_types import ChatMessage, GenerationConfig
 from gemio.core.models import DEFAULT_THINKING_LEVEL
@@ -84,6 +88,12 @@ class ContextCompactor:
             status_note = " (※途中中断ターン)" if turn.aborted else ""
             turn_lines.append(f"--- ターン {idx} ({turn.turn_id}){status_note} ---")
             turn_lines.append(f"[ユーザーの指示]\n{_clip_turn_text(turn.user_prompt)}")
+
+            turn_attachments = collect_turn_attachments(turn)
+            if turn_attachments:
+                turn_lines.append("[添付ファイル]")
+                for attachment in turn_attachments:
+                    turn_lines.append(attachment.to_compaction_note())
 
             tool_names = turn.extract_tool_names()
             if tool_names:

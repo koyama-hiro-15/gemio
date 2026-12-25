@@ -20,6 +20,7 @@ from gemio.core.llm_types import (
     ChatMessage,
     GenerationConfig,
     LLMResponse,
+    MediaAttachment,
     MessageRole,
     SAMPLING_PARAM_FIELDS,
     SamplingConfig,
@@ -27,6 +28,16 @@ from gemio.core.llm_types import (
     ToolCall,
     ToolResult,
     validate_sampling_values,
+)
+from gemio.core.media import (
+    MAX_REQUEST_ATTACHMENTS_BYTES,
+    MAX_SINGLE_ATTACHMENT_BYTES,
+    SUPPORTED_MEDIA_EXTENSIONS,
+    SUPPORTED_MEDIA_MIME_TYPES,
+    build_media_attachment,
+    detect_media_mime_type,
+    extract_image_dimensions,
+    is_animated_gif,
 )
 from gemio.core.context import (
     ChatHistory,
@@ -45,7 +56,7 @@ from gemio.core.utils import (
     diagnose_user_pasted_text,
     sanitize_pasted_text,
 )
-from gemio.core.exceptions import AgentExecutionAborted
+from gemio.core.exceptions import AgentExecutionAborted, AttachmentSizeLimitError
 from gemio.core.models import (
     AgentLogCategory,
     CONTEXT_TOKEN_DANGER_THRESHOLD,
@@ -153,6 +164,15 @@ __all__ = [
     "validate_sampling_values",
     "TokenUsage",
     "LLMResponse",
+    "MediaAttachment",
+    "MAX_SINGLE_ATTACHMENT_BYTES",
+    "MAX_REQUEST_ATTACHMENTS_BYTES",
+    "SUPPORTED_MEDIA_EXTENSIONS",
+    "SUPPORTED_MEDIA_MIME_TYPES",
+    "detect_media_mime_type",
+    "extract_image_dimensions",
+    "is_animated_gif",
+    "build_media_attachment",
     "ChatTurn",
     "ChatHistory",
     "compute_sha256",
@@ -161,6 +181,7 @@ __all__ = [
     "ContextCompactor",
     "ChatSession",
     "AgentExecutionAborted",
+    "AttachmentSizeLimitError",
     "AgentLogCategory",
     "CONTEXT_TOKEN_WARNING_THRESHOLD",
     "CONTEXT_TOKEN_DANGER_THRESHOLD",

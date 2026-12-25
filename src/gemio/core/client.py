@@ -302,10 +302,22 @@ class GenAIClient(LLMClient):
                 continue
 
             if msg.role == "user":
+                user_parts: list[types.Part] = []
+                if msg.text:
+                    user_parts.append(types.Part.from_text(text=msg.text))
+                for attachment in msg.attachments:
+                    user_parts.append(
+                        types.Part.from_bytes(
+                            data=attachment.data,
+                            mime_type=attachment.mime_type,
+                        )
+                    )
+                if not user_parts:
+                    user_parts.append(types.Part.from_text(text=""))
                 contents.append(
                     types.Content(
                         role="user",
-                        parts=[types.Part.from_text(text=msg.text)],
+                        parts=user_parts,
                     )
                 )
             elif msg.role == "assistant":
@@ -332,6 +344,15 @@ class GenAIClient(LLMClient):
                 ]
                 contents.append(types.Content(role="user", parts=tool_parts))
         return contents
+
+    @staticmethod
+    def _messages_to_contents(messages: Sequence[ChatMessage]) -> list[types.Content]:
+        """
+        中立 ChatMessage シーケンスを types.Content リストへ変換します。
+
+        `_to_genai_contents()` の設計書上の別名エイリアスです。
+        """
+        return GenAIClient._to_genai_contents(messages)
 
     def _to_genai_config(
         self,

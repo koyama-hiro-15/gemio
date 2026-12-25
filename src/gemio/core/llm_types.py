@@ -204,6 +204,108 @@ class ToolResult:
     call_id: str = ""
 
 
+#: display_name が空だった場合に MIME タイプから補完する既定ファイル名。
+_DEFAULT_ATTACHMENT_DISPLAY_NAMES: dict[str, str] = {
+    "image/png": "attachment.png",
+    "image/jpeg": "attachment.jpg",
+    "image/webp": "attachment.webp",
+    "image/gif": "attachment.gif",
+    "application/pdf": "attachment.pdf",
+}
+
+
+def _normalize_display_name(raw_name: Any, mime_type: str) -> str:
+    """
+    表示用ファイル名からパス区切り（`/`・`\\`）やディレクトリ構造を除去し、
+    basename のみを返します。空になった場合は MIME タイプに応じた既定名を補完します。
+    """
+    candidate = raw_name if isinstance(raw_name, str) else ""
+    candidate = candidate.replace("\\", "/").replace("\x00", "")
+    candidate = candidate.rsplit("/", 1)[-1].strip()
+    if candidate in ("", ".", ".."):
+        return _DEFAULT_ATTACHMENT_DISPLAY_NAMES.get(mime_type, "attachment.bin")
+    return candidate
+
+
+def _format_byte_size(num_bytes: int) -> str:
+    """バイト数を人間可読なサイズ表記（例: '512B', '128KB', '2.4MB'）へ整形します。"""
+    size = max(0, int(num_bytes))
+    if size < 1024:
+        return f"{size}B"
+    value = float(size)
+    for unit in ("KB", "MB", "GB", "TB"):
+        value /= 1024.0
+        if value < 1024.0 or unit == "TB":
+            rounded = round(value, 1)
+            if rounded == int(rounded):
+                return f"{int(rounded)}{unit}"
+            return f"{rounded:.1f}{unit}"
+    return f"{size}B"
+
+
+@dataclass(frozen=True)
+class MediaAttachment:
+    """
+    プロバイダ中立のバイナリメディア添付を表す不変データクラス。
+
+    ローカル物理パスは一切保持せず、表示用のファイル名（basename）のみを保持します。
+    将来の Computer Use / CV ツール等からも再利用できる汎用型として定義しています。
+    """
+
+    mime_type: str
+    data: bytes
+    display_name: str
+    width: int | None = None
+    height: int | None = None
+    is_animated: bool = False
+
+    def __post_init__(self) -> None:
+        raw_mime = self.mime_type if isinstance(self.mime_type, str) else ""
+        normalized_mime = raw_mime.strip().lower()
+        if not normalized_mime:
+            raise ValueError("MediaAttachment の mime_type は空にできません。")
+        object.__setattr__(self, "mime_type", normalized_mime)
+
+        if not isinstance(self.data, bytes):
+            raise ValueError("MediaAttachment の data は bytes 型で指定してください。")
+        if len(self.data) == 0:
+            raise ValueError("MediaAttachment の data は空にできません。")
+
+        normalized_name = _normalize_display_name(self.display_name, normalized_mime)
+        object.__setattr__(self, "display_name", normalized_name)
+        object.__setattr__(self, "is_animated", bool(self.is_animated))
+
+    @property
+    def size_bytes(self) -> int:
+        """添付バイナリのサイズ（バイト数）を返します。"""
+        return len(self.data)
+
+    @property
+    def is_image(self) -> bool:
+        """画像添付（`image/*`）であれば True を返します。"""
+        return self.mime_type.startswith("image/")
+
+    @property
+    def is_pdf(self) -> bool:
+        """PDF 添付（`application/pdf`）であれば True を返します。"""
+        return self.mime_type == "application/pdf"
+
+    def format_size(self) -> str:
+        """人間可読なサイズ表記（例: '512B', '128KB', '2.4MB'）を返します。"""
+        return _format_byte_size(self.size_bytes)
+
+    def format_metadata(self) -> str:
+        """MIME・サイズ・解像度をまとめたメタデータ要約文字列を返します。"""
+        parts: list[str] = [self.mime_type, self.format_size()]
+        if self.width is not None and self.height is not None:
+            parts.append(f"{self.width}×{self.height}")
+        return ", ".join(parts)
+
+    def to_compaction_note(self) -> str:
+        """`/compact` 要約用のテキスト注記（例: '[添付: screen.png (image/png, 128KB, 1280×720)]'）を返します。"""
+        return f"[添付: {self.display_name} ({self.format_metadata()})]"
+
+
 @dataclass(frozen=True)
 class ChatMessage:
     """
@@ -220,16 +322,28 @@ class ChatMessage:
     thoughts: tuple[str, ...] = ()
     provider_name: str | None = None
     provider_payload: Any = None
+    attachments: tuple[MediaAttachment, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tool_calls", tuple(self.tool_calls))
         object.__setattr__(self, "tool_results", tuple(self.tool_results))
         object.__setattr__(self, "thoughts", tuple(self.thoughts))
+        object.__setattr__(self, "attachments", tuple(self.attachments))
+
+    @property
+    def total_attachment_bytes(self) -> int:
+        """このメッセージに含まれる添付バイナリの合計バイト数を返します。"""
+        return sum(att.size_bytes for att in self.attachments)
 
     @classmethod
-    def user(cls, text: str) -> "ChatMessage":
-        """ユーザー発話メッセージを構築します。"""
-        return cls(role="user", text=text)
+    def user(
+        cls,
+        text: str = "",
+        *,
+        attachments: Sequence[MediaAttachment] = (),
+    ) -> "ChatMessage":
+        """ユーザー発話メッセージ（テキストおよび/または添付）を構築します。"""
+        return cls(role="user", text=text, attachments=tuple(attachments))
 
     @classmethod
     def assistant(
@@ -372,6 +486,7 @@ __all__ = [
     "ChatMessage",
     "GenerationConfig",
     "LLMResponse",
+    "MediaAttachment",
     "MessageRole",
     "SAMPLING_PARAM_FIELDS",
     "SamplingConfig",

@@ -8,7 +8,23 @@
 
 from dataclasses import dataclass, field
 
-from gemio.core.llm_types import ChatMessage
+from gemio.core.llm_types import ChatMessage, MediaAttachment
+
+
+def collect_turn_attachments(turn: "ChatTurn") -> list[MediaAttachment]:
+    """
+    ターンが保持する添付の一覧を返します。
+
+    明示的な `ChatTurn.attachments` が設定されている場合はそれを優先し、
+    未設定の場合は `contents` 内のユーザーメッセージ添付を収集します。
+    """
+    if turn.attachments:
+        return list(turn.attachments)
+    collected: list[MediaAttachment] = []
+    for msg in turn.contents:
+        if msg.role == "user":
+            collected.extend(msg.attachments)
+    return collected
 
 
 @dataclass
@@ -25,6 +41,18 @@ class ChatTurn:
     tool_call_count: int = 0
     aborted: bool = False
     created_at: str = ""
+    attachments: tuple[MediaAttachment, ...] = ()
+
+    def __post_init__(self) -> None:
+        self.attachments = tuple(self.attachments)
+
+    @property
+    def total_attachment_bytes(self) -> int:
+        """このターン内の全 ChatMessage に含まれる添付合計バイト数を返します。"""
+        from_contents = sum(msg.total_attachment_bytes for msg in self.contents)
+        if from_contents:
+            return from_contents
+        return sum(att.size_bytes for att in self.attachments)
 
     def extract_tool_names(self) -> list[str]:
         """このターン内で呼び出されたツール関数名のリスト（呼び出し順）を返します。"""
@@ -64,6 +92,11 @@ class ChatHistory:
     def last_turn(self) -> ChatTurn | None:
         """直近の対話ターンを返します（履歴が空の場合は None）。"""
         return self.turns[-1] if self.turns else None
+
+    @property
+    def total_attachment_bytes(self) -> int:
+        """現在保持している全ターンの添付合計バイト数を返します。"""
+        return sum(turn.total_attachment_bytes for turn in self.turns)
 
     def get_last_prompt_text(self) -> str:
         """直近ターンのユーザー入力プロンプト文字列を返します（履歴が空の場合は空文字列）。"""
@@ -156,7 +189,14 @@ class ChatHistory:
             turn_lines.append(header)
 
             if include_user:
-                turn_lines.append(f"\n**User:**\n{turn.user_prompt}")
+                user_block = f"\n**User:**\n{turn.user_prompt}"
+                turn_attachments = collect_turn_attachments(turn)
+                if turn_attachments:
+                    attachment_notes = "\n".join(
+                        att.to_compaction_note() for att in turn_attachments
+                    )
+                    user_block = f"{user_block}\n{attachment_notes}"
+                turn_lines.append(user_block)
 
             if include_thoughts and turn.thoughts:
                 joined_thoughts = "\n\n".join(turn.thoughts)

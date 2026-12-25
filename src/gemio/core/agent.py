@@ -5,17 +5,22 @@
 from dataclasses import dataclass
 import inspect
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from gemio.core.context.history import ChatTurn
 from gemio.core.context.session import ChatSession
-from gemio.core.exceptions import AgentExecutionAborted
+from gemio.core.exceptions import AgentExecutionAborted, AttachmentSizeLimitError
 from gemio.core.llm_client import LLMClient
 from gemio.core.llm_types import (
     ChatMessage,
     GenerationConfig,
     LLMResponse,
+    MediaAttachment,
     SamplingConfig,
+)
+from gemio.core.media import (
+    MAX_REQUEST_ATTACHMENTS_BYTES,
+    format_byte_size,
 )
 from gemio.core.models import (
     DEFAULT_THINKING_LEVEL,
@@ -481,24 +486,62 @@ class ChatAgent:
         tool_executor: Callable | None = None,
         on_iteration_limit: Callable[[], tuple[bool, int]] | None = None,
         *,
+        attachments: Sequence[MediaAttachment] = (),
         cancel_event: threading.Event | None = None,
     ) -> ChatTurnResult:
         """
         ユーザーからのプロンプトを同期的に処理し、1つの ChatTurn として対話履歴に確定記録します。
+
+        添付ファイルが指定された場合は、送信前に履歴内添付との合計サイズを検査し、
+        上限超過時は API 呼び出しを行わず `AttachmentSizeLimitError` を送出します。
         """
+        attachment_tuple = tuple(attachments or ())
+        existing_bytes = self.session.history.total_attachment_bytes
+        incoming_bytes = sum(att.size_bytes for att in attachment_tuple)
+        if existing_bytes + incoming_bytes > MAX_REQUEST_ATTACHMENTS_BYTES:
+            limit_label = format_byte_size(MAX_REQUEST_ATTACHMENTS_BYTES)
+            raise AttachmentSizeLimitError(
+                "添付ファイルの合計サイズが送信上限を超えています。"
+                f"（履歴内の添付: {format_byte_size(existing_bytes)}, "
+                f"今回の添付: {format_byte_size(incoming_bytes)}, "
+                f"上限: {limit_label}）\n"
+                "「/compact」で過去の添付を要約整理するか、添付を解除してから送信してください。"
+            )
+
         self.tool_provider.on_prompt_start()
 
         if self.on_prompt_start is not None:
             self.on_prompt_start()
 
         created_at = get_now_time_text()
+        user_log_text = prompt
+        if attachment_tuple:
+            attachment_notes = "\n".join(
+                att.to_compaction_note() for att in attachment_tuple
+            )
+            user_log_text = (
+                f"{prompt}\n{attachment_notes}" if prompt else attachment_notes
+            )
         emit_agent_log(
             on_log_append,
-            f"{created_at}\n{prompt}",
+            f"{created_at}\n{user_log_text}",
             AgentLogCategory.USER,
         )
 
-        user_content = ChatMessage.user(prompt)
+        animated_names = [
+            att.display_name for att in attachment_tuple if att.is_animated
+        ]
+        if animated_names:
+            emit_agent_log(
+                on_log_append,
+                f"{created_at}\n"
+                f"アニメーション GIF ({', '.join(animated_names)}) を検出しました。"
+                "モデルやプロバイダによっては先頭フレームのみ処理されるか、"
+                "エラーになる場合があります。",
+                AgentLogCategory.WARNING,
+            )
+
+        user_content = ChatMessage.user(prompt, attachments=attachment_tuple)
         turn_contents: list[ChatMessage] = [user_content]
         turn_thoughts: list[str] = []
         total_tool_calls = 0
@@ -601,6 +644,7 @@ class ChatAgent:
                 tool_call_count=total_tool_calls,
                 aborted=aborted,
                 created_at=created_at,
+                attachments=attachment_tuple,
             )
             self.session.history.append_turn(turn)
             return ChatTurnResult(
@@ -621,6 +665,7 @@ class ChatAgent:
         tool_executor: Callable | None = None,
         on_iteration_limit: Callable[[], tuple[bool, int]] | None = None,
         *,
+        attachments: Sequence[MediaAttachment] = (),
         cancel_event: threading.Event | None = None,
     ) -> None:
         """非同期（別スレッド）でプロンプトを処理します。"""
@@ -632,6 +677,7 @@ class ChatAgent:
                     on_log_append=on_log_append,
                     tool_executor=tool_executor,
                     on_iteration_limit=on_iteration_limit,
+                    attachments=attachments,
                     cancel_event=cancel_event,
                 )
             finally:

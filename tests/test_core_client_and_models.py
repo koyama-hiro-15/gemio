@@ -7,6 +7,7 @@ from gemio.core.client import GenAIClient, LLMClient, TokenUsageTracker
 from gemio.core.llm_types import (
     ChatMessage,
     GenerationConfig,
+    MediaAttachment,
     TokenUsage,
     ToolResult,
 )
@@ -1090,6 +1091,53 @@ def test_genai_client_to_genai_config_maps_all_seven_sampling_params():
             "seed",
         ):
             assert key not in cfg_none
+
+
+def test_genai_client_to_genai_contents_converts_user_attachments_and_empty_text():
+    """
+    GenAIClient._to_genai_contents() が user メッセージの添付を types.Part.from_bytes へ
+    変換し、本文空＋添付のみにも対応すること（本文・添付とも空なら空テキスト Part を 1 件）
+    """
+    png_attachment = MediaAttachment(
+        mime_type="image/png",
+        data=b"PNGDATA",
+        display_name="screen.png",
+    )
+    pdf_attachment = MediaAttachment(
+        mime_type="application/pdf",
+        data=b"PDFDATA",
+        display_name="spec.pdf",
+    )
+
+    messages = [
+        ChatMessage.user("画像を確認して", attachments=[png_attachment]),
+        ChatMessage.user("", attachments=[pdf_attachment]),
+        ChatMessage.user(""),
+    ]
+    contents = GenAIClient._to_genai_contents(messages)
+
+    assert len(contents) == 3
+    assert contents[0].role == "user"
+    assert len(contents[0].parts) == 2
+    assert contents[0].parts[0].text == "画像を確認して"
+    assert contents[0].parts[1].inline_data.mime_type == "image/png"
+    assert contents[0].parts[1].inline_data.data == b"PNGDATA"
+
+    # 本文空＋添付のみでも有効な user Content として添付 Part のみ送信する
+    assert contents[1].role == "user"
+    assert len(contents[1].parts) == 1
+    assert contents[1].parts[0].inline_data.mime_type == "application/pdf"
+    assert contents[1].parts[0].inline_data.data == b"PDFDATA"
+
+    # 本文・添付とも空の場合は従来通り空テキスト Part を 1 件入れる
+    assert contents[2].role == "user"
+    assert len(contents[2].parts) == 1
+    assert contents[2].parts[0].text == ""
+
+    # 設計書上の別名エイリアスも同一変換結果を返す
+    alias_contents = GenAIClient._messages_to_contents(messages)
+    assert len(alias_contents) == 3
+    assert alias_contents[1].parts[0].inline_data.mime_type == "application/pdf"
 
 
 def test_genai_client_sampling_param_400_error_does_not_fallback():

@@ -7,6 +7,7 @@ from gemio.core.llm_types import (
     ChatMessage,
     GenerationConfig,
     LLMResponse,
+    MediaAttachment,
     SamplingConfig,
     TokenUsage,
     ToolCall,
@@ -94,6 +95,48 @@ def test_chat_message_factories_and_with_text_resets_provider_payload():
         ]
     )
     assert len(tool_multi.tool_results) == 2
+
+
+def test_chat_message_attachments_factories_totals_and_with_text_preservation():
+    """
+    ChatMessage の attachments 既定値・user() 拡張・total_attachment_bytes、
+    および with_text() が既存添付を保持しつつプロバイダ固有ペイロードをクリアすること
+    """
+    att_image = MediaAttachment(
+        mime_type="image/png",
+        data=b"a" * 10,
+        display_name="screen.png",
+        width=64,
+        height=32,
+    )
+    att_pdf = MediaAttachment(
+        mime_type="application/pdf",
+        data=b"b" * 20,
+        display_name="spec.pdf",
+    )
+
+    default_msg = ChatMessage.user("こんにちは")
+    assert default_msg.attachments == ()
+    assert default_msg.total_attachment_bytes == 0
+
+    attachment_msg = ChatMessage.user("", attachments=[att_image, att_pdf])
+    assert attachment_msg.role == "user"
+    assert attachment_msg.text == ""
+    assert attachment_msg.attachments == (att_image, att_pdf)
+    assert attachment_msg.total_attachment_bytes == 30
+
+    provider_msg = ChatMessage(
+        role="user",
+        text="元のテキスト",
+        attachments=[att_image],
+        provider_name="gemini",
+        provider_payload=object(),
+    )
+    edited = provider_msg.with_text("差し替えテキスト")
+    assert edited.text == "差し替えテキスト"
+    assert edited.attachments == (att_image,)
+    assert edited.provider_name is None
+    assert edited.provider_payload is None
 
 
 def test_generation_config_and_llm_response_normalization():

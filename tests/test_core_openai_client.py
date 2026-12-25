@@ -1,3 +1,4 @@
+import base64
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -20,6 +21,7 @@ from gemio.core.llm_client import (
 from gemio.core.llm_types import (
     ChatMessage,
     GenerationConfig,
+    MediaAttachment,
     TokenUsage,
     ToolCall,
     ToolResult,
@@ -272,6 +274,81 @@ def test_openai_client_message_tool_conversion_roundtrip_and_usage_normalization
             "content": "",
         }
         assert r2.text == '{"ok": true}'
+
+
+def test_openai_client_to_openai_messages_converts_attachments_and_keeps_string_content():
+    """
+    _to_openai_messages() が添付なし user メッセージでは従来通り文字列 content を維持し、
+    添付ありでは text / image_url / file のパート配列へ変換すること
+    （PDF の filename は basename のみで物理パスを含まない）
+    """
+    image = MediaAttachment(
+        mime_type="image/png",
+        data=b"IMG",
+        display_name="/home/user/secret/screen.png",
+    )
+    pdf = MediaAttachment(
+        mime_type="application/pdf",
+        data=b"PDF",
+        display_name=r"C:\Users\dev\docs\spec.pdf",
+    )
+
+    # 添付なしは従来通り文字列 content（既存互換）
+    plain = OpenAICompatClient._to_openai_messages([ChatMessage.user("hello")])
+    assert plain == [{"role": "user", "content": "hello"}]
+
+    converted = OpenAICompatClient._to_openai_messages(
+        [
+            ChatMessage.user("画像と仕様書を確認して", attachments=[image, pdf]),
+            ChatMessage.user("", attachments=[image]),
+        ]
+    )
+    assert len(converted) == 2
+
+    parts = converted[0]["content"]
+    assert isinstance(parts, list)
+    assert len(parts) == 3
+    assert parts[0] == {"type": "text", "text": "画像と仕様書を確認して"}
+
+    expected_image = base64.b64encode(b"IMG").decode("ascii")
+    assert parts[1] == {
+        "type": "image_url",
+        "image_url": {"url": f"data:image/png;base64,{expected_image}"},
+    }
+
+    expected_pdf = base64.b64encode(b"PDF").decode("ascii")
+    assert parts[2] == {
+        "type": "file",
+        "file": {
+            "filename": "spec.pdf",
+            "file_data": f"data:application/pdf;base64,{expected_pdf}",
+        },
+    }
+
+    # 本文空＋添付のみではテキストパートを付けない
+    only_media = converted[1]["content"]
+    assert isinstance(only_media, list)
+    assert len(only_media) == 1
+    assert only_media[0]["type"] == "image_url"
+
+    # ペイロード全体にローカル物理パスが含まれないこと
+    serialized = json.dumps(converted, ensure_ascii=False)
+    assert "/home/user" not in serialized
+    assert "C:\\\\Users" not in serialized
+    assert "spec.pdf" in serialized
+
+
+def test_openai_client_to_openai_messages_rejects_unsupported_attachment_mime():
+    """未対応 MIME の添付が混入した場合はサイレント無視せず ValueError を送出すること"""
+    unsupported = MediaAttachment(
+        mime_type="audio/mpeg",
+        data=b"abc",
+        display_name="voice.mp3",
+    )
+    with pytest.raises(ValueError, match="未対応"):
+        OpenAICompatClient._to_openai_messages(
+            [ChatMessage.user("音声を確認して", attachments=[unsupported])]
+        )
 
 
 def test_openai_client_malformed_tool_arguments_and_agent_recovery():
