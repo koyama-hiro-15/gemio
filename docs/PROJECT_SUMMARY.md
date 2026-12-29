@@ -706,3 +706,14 @@
     - `tests/test_core_media.py`（新設）および `tests/helpers/media_fixtures.py` を追加し、既存の Core / App / TUI 各テストへ `#028` の検証観点を追加。
     - 設計書 `#028` を `実装完了（現行）` へ更新し、`docs/README.md`・`manuals/{01,07,08}_*.md`・`CHANGELOG.md` を同期（バージョン `0.5.0` 据え置き）。
     - `tests/` 全 19 テストモジュール・**全 514 テスト PASS**（失敗 0・エラー 0）を確認（`PYTHONPATH=src pytest -n 4`、`test_architecture_boundaries.py` の AST 境界ガード含む）。
+- **2026年12月29日**: ファイル末尾読み込み専用ツール `Project.read_file_tail` の追加（`v0.5.0` 据え置き）
+  - **背景・目的**:
+    - 従来はファイル末尾を読むために `get_file_metadata` で総行数を調べてから `read_file(start_line=...)` を呼ぶ 2 ターンが必要だったため、1 ターンで末尾を確認できる専用ツール `read_file_tail` を追加した。
+  - **実装内容 (`src/gemio/project/base.py`)**:
+    - 末尾優先の切り詰めヘルパー `_take_tail_lines_within_chars()` を追加（単一長大行は末尾側 `MAX_READ_FILE_CHARS` 文字を保持）。
+    - `Project.read_file_tail(file_path, lines=100)` を新設し、`agent_tools()` および `project_read` ツールセット（4 ツール構成）へ登録。空ファイルは `""`、それ以外は常に `[<path>: lines <start>-<end> / total <N>]` ヘッダーを付与。`lines` が 1 以上の整数でない（`bool` / `0` 以下）場合は `[ERROR]` を返却し、セキュリティ境界チェック（`_verify_and_get_path`）を最優先で実行。
+    - `read_file` の表示上限超過 `[省略通知]` に `read_file_tail(file_path='...')` による末尾確認案内を併記。
+    - システムプロンプト（`src/gemio/project/prompts.py`）は変更せず、ツールの Docstring のみで説明。
+  - **テスト・ドキュメント同期**:
+    - `tests/test_project_base.py` に `read_file_tail` の単体テスト（基本動作・上限超過/逆順切り詰め/単一長大行・異常引数/セキュリティ拒否・ツールセット登録）と `read_file` 省略通知誘導の確認を追加。
+    - `manuals/06_SKILLS_AND_TOOLS_MANUAL.md`・`manuals/07_ARCHITECTURE_REFERENCE.md` を同期し、`PYTHONPATH=src pytest -n 4` で全 **518 テスト PASS**（失敗 0・エラー 0）を確認。

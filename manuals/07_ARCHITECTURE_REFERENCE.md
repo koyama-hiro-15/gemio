@@ -1,7 +1,7 @@
 # 🏗️ Gemio アーキテクチャ & 内部仕様リファレンスマニュアル
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年12月25日  
+**最終更新日:** 2026年12月29日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 全パッケージ (`src/gemio/core/`, `src/gemio/project/`, `src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/__init__.py`)  
 
@@ -457,7 +457,8 @@ gemio/
 * 上限（`get_structure`: 深さ3・200件、`find_files`: 200件、`search_text`: 100件）を超過した場合は、単に切り捨てるのではなく**「どのサブフォルダに未表示項目が何件残っているか」の内訳サマリ（`※配下に未表示 N 件` / `[省略通知]`）**を結果末尾に付与し、システムプロンプトの規約と連携してAIに `target_dir` 指定での段階的掘り下げを促します。
 
 #### ファイル読み込み・構文検証・検索・置換・メタデータツール仕様
-* **`read_file(file_path, start_line=None, end_line=None)`**: 1 始まり・両端包含（`start_line` / `end_line` で指定した行を含む）の行範囲読み込みに対応します。範囲指定ありまたは上限超過時はヘッダー行（`[<path>: lines <start>-<end> / total <N>]`）を付与し、**行数 1,000 行 / 文字数 50,000 文字**（`MAX_READ_FILE_LINES` / `MAX_READ_FILE_CHARS`）の上限に達した場合は `[省略通知]` と `read_file(file_path=..., start_line=...)` による続き取得案内を末尾に付与します。範囲指定なしかつ上限内の場合は従来どおり本文のみを返します。旧 `preview_file` ツールは廃止され、`project_read` ツールセットは `read_file`・`read_files_batch`・`syntax_check` の 3 ツール構成です。
+* **`read_file(file_path, start_line=None, end_line=None)`**: 1 始まり・両端包含（`start_line` / `end_line` で指定した行を含む）の行範囲読み込みに対応します。範囲指定ありまたは上限超過時はヘッダー行（`[<path>: lines <start>-<end> / total <N>]`）を付与し、**行数 1,000 行 / 文字数 50,000 文字**（`MAX_READ_FILE_LINES` / `MAX_READ_FILE_CHARS`）の上限に達した場合は `[省略通知]` と `read_file(file_path=..., start_line=...)` による続き取得案内、および `read_file_tail(file_path=...)` による末尾確認案内を末尾に付与します。範囲指定なしかつ上限内の場合は従来どおり本文のみを返します。旧 `preview_file` ツールは廃止され、`project_read` ツールセットは `read_file`・`read_file_tail`・`read_files_batch`・`syntax_check` の 4 ツール構成です。
+* **`read_file_tail(file_path, lines=100)`**: 総行数を事前に調べずにファイル末尾から指定行数（既定 100 行）を読み込む専用ツールです。空ファイル時は空文字列を返し、それ以外は常にヘッダー行（`[<path>: lines <start>-<end> / total <N>]`）を付与します。`lines` が 1 以上の整数でない（`bool` / `0` 以下）場合は `[ERROR]` を返します。上限（`MAX_READ_FILE_LINES` / `MAX_READ_FILE_CHARS`）超過時は `_take_tail_lines_within_chars()` により**末尾側から逆順に優先採用**し（単一長大行も末尾側を残す）、`[省略通知]`（手前行が残る場合は `read_file(file_path=..., end_line=...)` の案内）を付与します。
 * **`read_files_batch(file_paths)`**: 複数ファイルを一括して読み込み、`{file_path: content}` の辞書を返します。**1 ファイル 25,000 文字 / バッチ合計 80,000 文字**（`MAX_BATCH_FILE_CHARS` / `MAX_BATCH_TOTAL_CHARS`）の上限を超える場合は行単位で切り詰め、バッチ全体の残枠が尽きたファイルは読み込みをスキップして、それぞれ `[省略通知]` と `read_file(file_path=...)` による続き取得案内を格納します。
 * **`syntax_check(file_path)`**: 引数名を `file_path` に統一し、`ast.parse` による外部プロセス非起動の静的構文検証を行います。正常時は `{"result": True, "details": None}`、構文エラー時は `error_type` / `message` / `lineno` / `offset` / `text` を含む辞書を返します。
 * **`search_text(pattern, target_dir=".", file_pattern=None, case_sensitive=True)`**: マッチした箇所を 1 始まりの `line_number` 付きで返します。`file_pattern`（`find_files` と同様の規則で対象ファイルを絞り込み）および `case_sensitive`（`False` で大文字小文字を区別せず検索）に対応し、上限 100 件を超過した場合は未表示フォルダ内訳の `notice` 辞書を末尾に付与します。
@@ -729,3 +730,4 @@ finally:
 | 2026-12-21 | AI Agent | 運用中 | 作業前提資料機能（`MaterialStore` / `/materials` / `MaterialsModal` / `/clear --all`）の廃止に伴い、`compute_sha256`・`diagnose_user_pasted_text`・`sanitize_pasted_text` 等を `core/utils.py` へ移設し、全16種 `ModalScreen` 構成・`ClearCommand` 引数エラー仕様・公開API一覧を同期。 |
 | 2026-12-23 | AI Agent | 運用中 | ツール仕様改修に伴い、`core/tools/builtin.py` の `get_current_datetime` 統合をツリー・責務一覧表・公開APIへ反映し、`Project` の `read_file` 範囲読み込み・上限保護（1,000 行 / 50,000 文字）、`preview_file` 廃止、`read_files_batch` 上限保護（1 ファイル 25,000 文字 / 合計 80,000 文字）、`syntax_check(file_path)` 引数名統一、`search_text` の `file_pattern` / `case_sensitive` 対応、`search_and_replace_file` の空 `find_text` ガード・複数一致行番号通知、`get_file_metadata` の `line_count` 追加を §4.1 に追記。 |
 | 2026-12-25 | AI Agent | 運用中 | `#028`（マルチモーダル入力機能（画像・PDF 添付））完了に伴い、ディレクトリツリー・責務一覧表へ `core/media.py`・`tui/screens/attach.py`・`tests/test_core_media.py`・`tests/helpers/media_fixtures.py` を追加。Core 層節へ `MediaAttachment`・`AttachmentSizeLimitError`・`core/media.py`（マジックバイト/解像度/アニメーション GIF 判定/`format_byte_size`）・両クライアントの添付変換・`ChatHistory`/`ContextCompactor` の添付保持・注記化・解放・`ChatAgent` の 15MB 送信前ガード・アニメーション GIF 警告・初回 API エラー時のバイナリ除去を反映。App 層節へ `StagedAttachment`・`AttachmentDirectoryEntry`/`AttachmentDirectoryListing`/`AttachmentFileMetadata`・`AttachCommand`・`GemioController` の添付管理（機密ブロック・`local_path` 隔離・ライフサイクル同期・ピッカー補助 API）を反映。TUI 層節へ `AttachmentBar`・`AttachModal`・`UserMessageCard` 添付バッジ・コマンドパレット/ヘルプ連携・全17種 `ModalScreen` を反映。公開 API リファレンス（§7.1）を `src/gemio/__init__.py` と同期。 |
+| 2026-12-29 | AI Agent | 運用中 | 末尾読み込み専用ツール `Project.read_file_tail(file_path, lines=100)` および `_take_tail_lines_within_chars()` の追加、`read_file` 省略通知への誘導追記、`project_read` 4 ツール構成化を §4.1 に反映。 |

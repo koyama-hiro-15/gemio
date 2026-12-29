@@ -184,6 +184,48 @@ def _take_lines_within_chars(
 
     return selected, truncated
 
+
+def _take_tail_lines_within_chars(
+    lines: list[str],
+    max_lines: int,
+    max_chars: int,
+) -> tuple[list[str], bool]:
+    """
+    行リストの末尾から、行数上限と文字数上限の両方に収まる範囲を逆順に切り出します。
+
+    Args:
+        lines: 対象の行リスト（元の順序）。
+        max_lines: 取得する最大行数。
+        max_chars: 取得する最大文字数（改行文字を含む）。
+
+    Returns:
+        (切り出した行リスト（元の順序）, 上限超過により切り詰めたかどうか)
+        1 行だけで文字数上限を超える場合は、その行の末尾側を文字数上限で切り詰めます。
+    """
+    selected_rev: list[str] = []
+    used_chars = 0
+    truncated = False
+
+    for line in reversed(lines):
+        if len(selected_rev) >= max_lines:
+            truncated = True
+            break
+
+        cost = len(line) + (1 if selected_rev else 0)
+        if used_chars + cost > max_chars:
+            truncated = True
+            if not selected_rev:
+                # 1 行だけで文字数上限を超える場合は末尾側を文字数上限で切り詰める
+                selected_rev.append(line[-max_chars:])
+            break
+
+        selected_rev.append(line)
+        used_chars += cost
+
+    selected_rev.reverse()
+    return selected_rev, truncated
+
+
 APPROVAL_MODE_NORMAL = "normal"
 APPROVAL_MODE_EDIT = "edit"
 APPROVAL_MODE_TRUST = "trust"
@@ -699,12 +741,88 @@ class Project:
                 result += (
                     f"\n[省略通知] 表示上限（{MAX_READ_FILE_LINES} 行 / {MAX_READ_FILE_CHARS} 文字）に達したため、"
                     f"{file_path} の {next_line} 行目以降を省略しました。"
-                    f"続きを取得するには read_file(file_path='{file_path}', start_line={next_line}) を指定してください。"
+                    f"続きを取得するには read_file(file_path='{file_path}', start_line={next_line}) を、"
+                    f"末尾を確認したい場合は read_file_tail(file_path='{file_path}') を指定してください。"
                 )
 
             return result
         except Exception as e:
             return f"[ERROR] ファイルの読み込み中にエラーが発生しました: {str(e)}"
+
+    def read_file_tail(
+        self,
+        file_path: str,
+        lines: int = 100,
+    ) -> str:
+        """
+        ファイルの末尾から指定した行数を読み込みます。
+        総行数を事前に調べずにファイル末尾（ログや追記型ドキュメントなど）を確認したい場合に使用します。
+        Args:
+            file_path: ファイルのパス。
+            lines: 末尾から取得する行数（1 以上の整数、デフォルトは 100）。
+        Returns:
+            ヘッダー行（[<path>: lines <start>-<end> / total <N>]）付きの末尾コンテンツ、
+            空ファイルの場合は空文字列、またはエラーメッセージ。
+            表示上限（行数・文字数）を超過した場合は末尾側を優先して切り詰め、省略通知を付与します。
+        """
+        try:
+            resolved_path = self._verify_and_get_path(file_path, is_write=False)
+            if isinstance(lines, bool) or not isinstance(lines, int) or lines <= 0:
+                return f"[ERROR] lines には 1 以上の整数を指定してください: {lines}"
+            if not resolved_path.exists():
+                return f"[ERROR] ファイルが存在しません: {file_path}"
+            if not resolved_path.is_file():
+                return f"[ERROR] 指定されたパスはファイルではありません: {file_path}"
+
+            text = resolved_path.read_text(encoding="utf-8")
+            all_lines = text.splitlines()
+            total_lines = len(all_lines)
+
+            # 空ファイルは read_file と揃えて空文字列を返す
+            if total_lines == 0:
+                return ""
+
+            target_lines = all_lines[-lines:]
+            selected, truncated = _take_tail_lines_within_chars(
+                target_lines,
+                MAX_READ_FILE_LINES,
+                MAX_READ_FILE_CHARS,
+            )
+
+            actual_end = total_lines
+            actual_start = total_lines - len(selected) + 1
+            header = f"[{file_path}: lines {actual_start}-{actual_end} / total {total_lines}]"
+            body = "\n".join(selected)
+            result = f"{header}\n{body}"
+
+            if truncated:
+                single_line_truncated = (
+                    len(selected) == 1 and len(target_lines[-1]) > MAX_READ_FILE_CHARS
+                )
+                if actual_start > 1:
+                    if single_line_truncated:
+                        result += (
+                            f"\n[省略通知] 末尾行が文字数上限（{MAX_READ_FILE_CHARS} 文字）を超えているため、"
+                            f"末尾 {MAX_READ_FILE_CHARS} 文字のみ表示しました。"
+                            f"より手前を取得するには read_file(file_path='{file_path}', end_line={actual_start - 1}) "
+                            f"等を指定してください。"
+                        )
+                    else:
+                        result += (
+                            f"\n[省略通知] 表示上限（{MAX_READ_FILE_LINES} 行 / {MAX_READ_FILE_CHARS} 文字）に達したため、"
+                            f"末尾側から lines {actual_start}-{actual_end} のみ表示しました。"
+                            f"より手前を取得するには read_file(file_path='{file_path}', end_line={actual_start - 1}) "
+                            f"等を指定してください。"
+                        )
+                else:
+                    result += (
+                        f"\n[省略通知] {actual_start} 行目が文字数上限（{MAX_READ_FILE_CHARS} 文字）を超えているため、"
+                        f"末尾 {MAX_READ_FILE_CHARS} 文字のみ表示しました。"
+                    )
+
+            return result
+        except Exception as e:
+            return f"[ERROR] ファイルの末尾読み込み中にエラーが発生しました: {str(e)}"
 
     def create_directory(self, dir_path: str) -> str:
         """
@@ -1484,6 +1602,7 @@ class Project:
         return [
             self.write_file,
             self.read_file,
+            self.read_file_tail,
             self.create_directory,
             self.delete_path,
             self.rename_path,
@@ -1531,9 +1650,10 @@ class Project:
             ),
             Toolset.from_callables(
                 name="project_read",
-                description="プロジェクト内ファイルの範囲読み込み・一括読み込み・Python構文検証を行うツールセット",
+                description="プロジェクト内ファイルの範囲読み込み・末尾読み込み・一括読み込み・Python構文検証を行うツールセット",
                 funcs=[
                     self.read_file,
+                    self.read_file_tail,
                     self.read_files_batch,
                     self.syntax_check,
                 ],

@@ -1,7 +1,7 @@
 # 🧩 Gemio Skills & カスタムツール拡張マニュアル
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年12月23日  
+**最終更新日:** 2026年12月29日  
 **ステータス:** 運用中  
 **対象システム:** Skills管理・拡張ツール・ガバナンス基盤・`/tools` 管理UI (`src/gemio/core/skills/`, `src/gemio/core/tools/`, `src/gemio/app/`, `src/gemio/tui/screens/tools.py`, `src/gemio/project/base.py`)  
 
@@ -333,7 +333,7 @@ python -m gemio . --dev --dynamic-tools
 | **`datetime`** | 常時有効 (`always_active`) | `get_current_datetime` |
 | **`project_interaction`** | 常時有効 (`always_active`) | `ask_user` |
 | **`project_explore`** | 要リクエスト | `get_structure`, `find_files`, `search_text`, `get_file_metadata` |
-| **`project_read`** | 要リクエスト | `read_file`, `read_files_batch`, `syntax_check` |
+| **`project_read`** | 要リクエスト | `read_file`, `read_file_tail`, `read_files_batch`, `syntax_check` |
 | **`project_write`** | 要リクエスト | `write_file`, `search_and_replace_file`, `create_directory`, `rename_path`, `copy_file`, `delete_path` |
 | **`sandbox`** *(※`--dev` 時のみ)* | 要リクエスト | `run_sandbox_command` |
 | **`ext_<ファイル名>`** *(※カスタム)* | デフォルトは要リクエスト | `~/.gemio/tools/` または `.gemio/tools/` で `agent_tools` 公開した関数群 |
@@ -405,3 +405,4 @@ Skills やカスタムツールのローダーは、ホストOSの絶対パス�
 | 2026-11-28 | AI Agent | 運用中 | `#020` 実装に伴い、外部API連携の公式リファレンス実装（`examples/tools/tavily_search.py` / `README.md`）の案内を追記。 |
 | 2026-12-07 | AI Agent | 運用中 | `#022`（`in_container` モード廃止）に伴い、開発者モードにおけるホスト側実行前提の説明を同期。 |
 | 2026-12-23 | AI Agent | 運用中 | ツール仕様改修（`get_current_datetime` 統合、`preview_file` 廃止）に伴い、動的ツールセット初期構成および標準ツールセット一覧（`datetime`, `project_read`）を最新構成へ更新。 |
+| 2026-12-29 | AI Agent | 運用中 | `project_read` ツールセットに末尾読み込み専用ツール `read_file_tail` を追加し、一覧表を同期。 |

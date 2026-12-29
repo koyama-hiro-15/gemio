@@ -121,6 +121,7 @@ def test_read_file_limits_header_and_omission_notice(temp_project):
     assert lines[MAX_READ_FILE_LINES] == f"row {MAX_READ_FILE_LINES}"
     assert "[省略通知]" in lines[-1]
     assert f"read_file(file_path='many.txt', start_line={MAX_READ_FILE_LINES + 1})" in lines[-1]
+    assert "read_file_tail(file_path='many.txt')" in lines[-1]
 
     # 続きの取得では省略通知が付かない
     res_next = temp_project.read_file("many.txt", start_line=MAX_READ_FILE_LINES + 1)
@@ -147,6 +148,107 @@ def test_read_file_limits_header_and_omission_notice(temp_project):
     assert single_lines[0] == "[single.txt: lines 1-1 / total 1]"
     assert single_lines[1] == "b" * MAX_READ_FILE_CHARS
     assert "[省略通知]" in single_lines[-1]
+
+
+def test_read_file_tail_basic_and_default_lines(temp_project):
+    """read_file_tail の基本動作（既定100行・明示行数・全体返却・ヘッダー常時付与・空ファイル）を確認"""
+    # デフォルト 100 行
+    lines_150 = "\n".join(f"row {i}" for i in range(1, 151))
+    temp_project.write_file("log150.txt", lines_150)
+
+    res_default = temp_project.read_file_tail("log150.txt")
+    out_default = res_default.splitlines()
+    assert out_default[0] == "[log150.txt: lines 51-150 / total 150]"
+    assert out_default[1] == "row 51"
+    assert out_default[-1] == "row 150"
+    assert len(out_default) == 101
+    assert "[省略通知]" not in res_default
+
+    # 明示行数指定
+    temp_project.write_file("five.txt", "l1\nl2\nl3\nl4\nl5")
+    assert temp_project.read_file_tail("five.txt", lines=2) == (
+        "[five.txt: lines 4-5 / total 5]\nl4\nl5"
+    )
+
+    # lines >= total_lines はファイル全体をヘッダー付きで返し、省略通知なし
+    assert temp_project.read_file_tail("five.txt", lines=5) == (
+        "[five.txt: lines 1-5 / total 5]\nl1\nl2\nl3\nl4\nl5"
+    )
+    assert temp_project.read_file_tail("five.txt", lines=MAX_READ_FILE_LINES + 100) == (
+        "[five.txt: lines 1-5 / total 5]\nl1\nl2\nl3\nl4\nl5"
+    )
+
+    # 空ファイルは空文字列
+    temp_project.write_file("empty.txt", "")
+    assert temp_project.read_file_tail("empty.txt") == ""
+
+
+def test_read_file_tail_limits_and_omission_notice(temp_project):
+    """read_file_tail の行数・文字数上限超過時に末尾優先で切り詰められ省略通知が付与されること"""
+    # 行数上限超過（lines > MAX_READ_FILE_LINES かつ total > MAX_READ_FILE_LINES）
+    total = MAX_READ_FILE_LINES + 50
+    many_lines = "\n".join(f"row {i}" for i in range(1, total + 1))
+    temp_project.write_file("many.txt", many_lines)
+
+    res_lines = temp_project.read_file_tail("many.txt", lines=total)
+    out_lines = res_lines.splitlines()
+    assert out_lines[0] == f"[many.txt: lines 51-{total} / total {total}]"
+    assert out_lines[1] == "row 51"
+    assert out_lines[MAX_READ_FILE_LINES] == f"row {total}"
+    assert "[省略通知]" in out_lines[-1]
+    assert "read_file(file_path='many.txt', end_line=50)" in out_lines[-1]
+
+    # 文字数上限超過（行数上限内・最終行が必ず含まれること）
+    long_line = "a" * 1000
+    rows = [f"{i:02d}:{long_line}" for i in range(1, 61)]
+    temp_project.write_file("chars.txt", "\n".join(rows))
+    res_chars = temp_project.read_file_tail("chars.txt", lines=60)
+    out_chars = res_chars.splitlines()
+    assert out_chars[0] == "[chars.txt: lines 12-60 / total 60]"
+    assert out_chars[1].startswith("12:")
+    assert out_chars[-2].startswith("60:")
+    assert "[省略通知]" in out_chars[-1]
+    assert "read_file(file_path='chars.txt', end_line=11)" in out_chars[-1]
+
+    # 単一行（1行のみ）で文字数上限超過 -> 末尾側 MAX_READ_FILE_CHARS 文字を残し end_line=0 を出さない
+    tail_marker = "Z" * 100
+    single_text = ("A" * MAX_READ_FILE_CHARS) + tail_marker
+    temp_project.write_file("single.txt", single_text)
+    res_single = temp_project.read_file_tail("single.txt", lines=10)
+    out_single = res_single.splitlines()
+    assert out_single[0] == "[single.txt: lines 1-1 / total 1]"
+    assert len(out_single[1]) == MAX_READ_FILE_CHARS
+    assert out_single[1].endswith(tail_marker)
+    assert out_single[1] == single_text[-MAX_READ_FILE_CHARS:]
+    assert "[省略通知]" in out_single[-1]
+    assert "end_line=0" not in out_single[-1]
+
+    # 複数行ファイルの最終行のみで文字数上限超過 -> 末尾側残し + 手前行への案内
+    long_last = ("B" * MAX_READ_FILE_CHARS) + "TAIL_END"
+    temp_project.write_file("long_last.txt", f"first line\n{long_last}")
+    res_last = temp_project.read_file_tail("long_last.txt", lines=5)
+    out_last = res_last.splitlines()
+    assert out_last[0] == "[long_last.txt: lines 2-2 / total 2]"
+    assert len(out_last[1]) == MAX_READ_FILE_CHARS
+    assert out_last[1] == long_last[-MAX_READ_FILE_CHARS:]
+    assert "[省略通知]" in out_last[-1]
+    assert "read_file(file_path='long_last.txt', end_line=1)" in out_last[-1]
+
+
+def test_read_file_tail_errors_and_security(temp_project):
+    """read_file_tail の異常引数・存在しないパス・ディレクトリ・機密ファイル拒否を確認"""
+    temp_project.write_file("ok.txt", "hello\nworld")
+    temp_project.create_directory("subdir")
+    (temp_project.project_path / ".env").write_text("SECRET=DUMMY_VAL", encoding="utf-8")
+
+    for bad_lines in (0, -5, False, True):
+        res_bad = temp_project.read_file_tail("ok.txt", lines=bad_lines)
+        assert "[ERROR]" in res_bad
+
+    assert "[ERROR]" in temp_project.read_file_tail("missing.txt")
+    assert "[ERROR]" in temp_project.read_file_tail("subdir")
+    assert "SECURITY_ALERT" in temp_project.read_file_tail(".env")
+    assert "SECURITY_ALERT" in temp_project.read_file_tail(".env", lines=0)
 
 
 def test_read_files_batch_limits_and_skip_notice(temp_project):
@@ -193,8 +295,11 @@ def test_preview_file_is_removed(temp_project):
     ts_funcs = [spec.func for ts in temp_project.agent_toolsets() for spec in ts.tools]
     assert "preview_file" not in [fn.__name__ for fn in ts_funcs]
     assert temp_project.read_file in ts_funcs
+    assert temp_project.read_file_tail in ts_funcs
+    assert "read_file_tail" in tool_names
     project_read = next(ts for ts in temp_project.agent_toolsets() if ts.name == "project_read")
     assert "範囲" in project_read.description
+    assert "末尾" in project_read.description
 
 
 def test_syntax_check_valid_and_invalid_python(temp_project):
