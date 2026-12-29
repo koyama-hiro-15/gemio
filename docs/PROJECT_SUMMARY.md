@@ -717,3 +717,12 @@
   - **テスト・ドキュメント同期**:
     - `tests/test_project_base.py` に `read_file_tail` の単体テスト（基本動作・上限超過/逆順切り詰め/単一長大行・異常引数/セキュリティ拒否・ツールセット登録）と `read_file` 省略通知誘導の確認を追加。
     - `manuals/06_SKILLS_AND_TOOLS_MANUAL.md`・`manuals/07_ARCHITECTURE_REFERENCE.md` を同期し、`PYTHONPATH=src pytest -n 4` で全 **518 テスト PASS**（失敗 0・エラー 0）を確認。
+- **2026年12月30日**: `Project.get_file_metadata` の廃止および行数カウントツール `Project.count_lines` の追加（`v0.5.0` 据え置き）
+  - **背景・目的**:
+    - 未使用の `get_file_metadata` を廃止し、AI が `wc -l` でソースコードの規模・ボリュームを把握する挙動を承認不要の `READ_ONLY` ツールで代替するため `count_lines` を新設した。
+  - **実装内容**:
+    - `src/gemio/project/base.py`: 未使用となった `import hashlib` と `MAX_METADATA_LINE_COUNT_BYTES`・`get_file_metadata` を削除し、`MAX_COUNT_LINES_FILES = 200` / `MAX_LINE_COUNT_FILE_BYTES = 10MB`・`_matches_file_pattern()`・`_count_single_file_lines()`・`Project.count_lines(file_paths=None, target_dir=".", file_pattern=None)` を追加。`file_paths` 明示指定（重複排除・`errors`/`skipped_files` 記録）とディレクトリ BFS 走査（ファイル名昇順・`file_pattern` 絞り込み・除外領域/機密/バイナリ/サイズ超過スキップ・上限超過 `[省略通知]`）の両対応とし、行数基準を `read_file` と同一の `splitlines()` で統一。`agent_tools()` および `project_explore` ツールセットを差し替え。
+    - `src/gemio/project/prompts.py`: 旧 `get_file_metadata` の名残である「更新日時を確認し」の文言を整理し、探索ツールの使い分け対象に `count_lines` を追記。
+  - **テスト・ドキュメント同期**:
+    - `tests/test_project_base.py`: `get_file_metadata` テストを更新・削除し、廃止検証と `count_lines` の単体・ディレクトリ走査・上限超過・セキュリティテストを追加。
+    - `manuals/06_SKILLS_AND_TOOLS_MANUAL.md`・`manuals/07_ARCHITECTURE_REFERENCE.md` を同期し、`PYTHONPATH=src pytest -n 4` で全 **521 テスト PASS**（失敗 0・エラー 0）を確認。

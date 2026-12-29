@@ -8,6 +8,7 @@ from gemio.project.base import (
     APPROVAL_MODE_TRUST,
     MAX_BATCH_FILE_CHARS,
     MAX_BATCH_TOTAL_CHARS,
+    MAX_COUNT_LINES_FILES,
     MAX_FIND_RESULTS,
     MAX_READ_FILE_CHARS,
     MAX_READ_FILE_LINES,
@@ -28,8 +29,8 @@ def temp_project(tmp_path):
 # 1. 基本ファイル・ディレクトリ操作および構文検証
 # =====================================================================
 
-def test_file_read_write_batch_and_metadata(temp_project):
-    """write_file, read_file, read_files_batch, get_file_metadata が正常に動作すること"""
+def test_file_read_write_and_batch(temp_project):
+    """write_file, read_file, read_files_batch が正常に動作すること"""
     content = "Hello, Gemio Project!"
     assert "成功" in temp_project.write_file("test.txt", content)
     assert temp_project.read_file("test.txt") == content
@@ -39,11 +40,6 @@ def test_file_read_write_batch_and_metadata(temp_project):
     assert batch["test.txt"] == content
     assert batch["second.txt"] == "Second content"
     assert "[ERROR]" in batch["missing.txt"]
-
-    meta = temp_project.get_file_metadata("test.txt")
-    assert isinstance(meta, dict)
-    assert meta["size_bytes"] == len(content.encode("utf-8"))
-    assert "md5" in meta and "mtime" in meta and "line_count" in meta
 
 
 def test_search_and_replace_and_read_file_range(temp_project):
@@ -377,19 +373,172 @@ def test_search_and_replace_empty_find_text_and_multiple_matches(temp_project):
     assert "DUP" in temp_project.read_file("dup12.txt")
 
 
-def test_get_file_metadata_line_count_text_and_binary(temp_project):
-    """get_file_metadata がテキストファイルの行数を返し、バイナリファイルでは None を返すこと"""
-    temp_project.write_file("text.txt", "line1\nline2\nline3\n")
-    meta = temp_project.get_file_metadata("text.txt")
-    assert meta["line_count"] == 3
+def test_get_file_metadata_is_removed(temp_project):
+    """get_file_metadata が Project から削除され、代わりに count_lines が project_explore へ登録されていること"""
+    assert not hasattr(Project, "get_file_metadata")
+    assert not hasattr(temp_project, "get_file_metadata")
 
+    tool_names = [fn.__name__ for fn in temp_project.agent_tools()]
+    assert "get_file_metadata" not in tool_names
+    assert "count_lines" in tool_names
+
+    ts_funcs = [spec.func for ts in temp_project.agent_toolsets() for spec in ts.tools]
+    assert "get_file_metadata" not in [fn.__name__ for fn in ts_funcs]
+    assert temp_project.count_lines in ts_funcs
+
+    project_explore = next(ts for ts in temp_project.agent_toolsets() if ts.name == "project_explore")
+    assert temp_project.count_lines in [spec.func for spec in project_explore.tools]
+    assert "行数" in project_explore.description
+
+
+def test_count_lines_with_file_paths(temp_project, monkeypatch):
+    """count_lines(file_paths=...) が行数集計・重複排除・スキップ/エラー・上限通知を正しく処理すること"""
+    temp_project.write_file("with_nl.txt", "line1\nline2\nline3\n")
+    temp_project.write_file("no_nl.txt", "single line")
     temp_project.write_file("empty.txt", "")
-    assert temp_project.get_file_metadata("empty.txt")["line_count"] == 0
-
+    temp_project.create_directory("subdir")
     binary_path = Path(temp_project.path) / "binary.bin"
     binary_path.write_bytes(b"\x80\x81\x82\xff\xfe")
-    bin_meta = temp_project.get_file_metadata("binary.bin")
-    assert bin_meta["line_count"] is None
+
+    # read_file の total 行数と一致すること
+    read_res = temp_project.read_file("with_nl.txt", start_line=1, end_line=1)
+    assert "total 3]" in read_res.splitlines()[0]
+
+    res = temp_project.count_lines(
+        file_paths=[
+            "with_nl.txt",
+            "with_nl.txt",  # 重複は二重計上しない
+            "no_nl.txt",
+            "empty.txt",
+            "missing.txt",
+            "subdir",
+            "binary.bin",
+        ]
+    )
+    assert res["files"] == {"with_nl.txt": 3, "no_nl.txt": 1, "empty.txt": 0}
+    assert res["total_files"] == 3
+    assert res["total_lines"] == 4
+    assert res["skipped_files"] == 1
+    assert "[ERROR]" in res["errors"]["missing.txt"]
+    assert "target_dir='subdir'" in res["errors"]["subdir"]
+    assert "[SKIP]" in res["errors"]["binary.bin"]
+    assert "notice" not in res
+
+    # 空リスト指定
+    assert temp_project.count_lines(file_paths=[]) == {
+        "files": {},
+        "total_files": 0,
+        "total_lines": 0,
+    }
+
+    # 非リスト指定
+    assert "[ERROR]" in temp_project.count_lines(file_paths="with_nl.txt")  # type: ignore[arg-type]
+
+    # サイズ上限超過の検証（monkeypatch で上限縮小）
+    monkeypatch.setattr("gemio.project.base.MAX_LINE_COUNT_FILE_BYTES", 5)
+    too_large = temp_project.count_lines(file_paths=["with_nl.txt", "empty.txt"])
+    assert too_large["files"] == {"empty.txt": 0}
+    assert too_large["skipped_files"] == 1
+    assert "[SKIP]" in too_large["errors"]["with_nl.txt"]
+
+    # 指定ファイル数上限超過時の notice 検証
+    monkeypatch.setattr("gemio.project.base.MAX_LINE_COUNT_FILE_BYTES", 10 * 1024 * 1024)
+    many_paths = [f"f_{i:03d}.txt" for i in range(MAX_COUNT_LINES_FILES + 5)]
+    for p in many_paths[:2]:
+        temp_project.write_file(p, "a\nb\n")
+    res_many = temp_project.count_lines(file_paths=many_paths)
+    assert "[省略通知]" in res_many["notice"]
+    assert "5 件を省略" in res_many["notice"]
+    assert res_many["total_files"] == 2
+    assert res_many["total_lines"] == 4
+
+
+def test_count_lines_directory_and_pattern(temp_project, monkeypatch):
+    """count_lines がディレクトリ配下を BFS＋ファイル名昇順で走査し、絞り込み・除外・上限通知を正しく行うこと"""
+    temp_project.write_file("root_b.py", "1\n2\n")
+    temp_project.write_file("root_a.py", "1\n")
+    temp_project.write_file("notes.md", "a\nb\nc\n")
+    temp_project.write_file("src/mod.py", "x\ny\nz\n")
+    temp_project.write_file("src/sub/deep.py", "d1\nd2\n")
+    temp_project.write_file(".env.example", "K=V\n")
+
+    root = Path(temp_project.path)
+    (root / "src" / "bin.dat").write_bytes(b"\x80\xff\xfe")
+    (root / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    (root / "src" / "secret.key").write_text("KEY\n", encoding="utf-8")
+    for ignored in (".git", "node_modules", ".venv", "src/gemio.egg-info"):
+        ig_dir = root / ignored
+        ig_dir.mkdir(parents=True, exist_ok=True)
+        (ig_dir / "ignored.py").write_text("a\nb\nc\n", encoding="utf-8")
+
+    # 全体走査（BFS・浅い階層優先かつファイル名昇順、除外領域と機密除外、バイナリ自動スキップ）
+    res_all = temp_project.count_lines()
+    norm_keys = [k.replace("\\", "/") for k in res_all["files"].keys()]
+    assert norm_keys == [
+        ".env.example",
+        "notes.md",
+        "root_a.py",
+        "root_b.py",
+        "src/mod.py",
+        "src/sub/deep.py",
+    ]
+    assert res_all["total_files"] == 6
+    assert res_all["total_lines"] == 12
+    assert res_all["skipped_files"] == 1
+    assert "errors" not in res_all
+    assert "notice" not in res_all
+
+    # target_dir + file_pattern 絞り込み
+    res_py = temp_project.count_lines(target_dir="src", file_pattern="*.py")
+    assert {k.replace("\\", "/"): v for k, v in res_py["files"].items()} == {
+        "src/mod.py": 3,
+        "src/sub/deep.py": 2,
+    }
+    assert res_py["total_files"] == 2
+    assert res_py["total_lines"] == 5
+    assert "skipped_files" not in res_py
+
+    # 上限超過時の BFS 優先・省略通知検証
+    bulk = root / "bulk"
+    bulk.mkdir()
+    for i in range(MAX_COUNT_LINES_FILES + 5):
+        (bulk / f"item_{i:03d}.txt").write_text("line\n", encoding="utf-8")
+
+    res_limit = temp_project.count_lines(target_dir="bulk", file_pattern="*.txt")
+    assert res_limit["total_files"] == MAX_COUNT_LINES_FILES
+    assert res_limit["total_lines"] == MAX_COUNT_LINES_FILES
+    assert "[省略通知]" in res_limit["notice"]
+    assert "bulk" in res_limit["notice"]
+    assert "5 件を省略" in res_limit["notice"]
+
+    # ディレクトリ指定時のエラー確認
+    assert "[ERROR]" in temp_project.count_lines(target_dir="nonexistent")
+    assert "[ERROR]" in temp_project.count_lines(target_dir="root_a.py")
+    assert "[ERROR]" in temp_project.count_lines(target_dir=".git")
+
+    # サイズ上限超過のバイナリ以外ファイルもスキップされること
+    monkeypatch.setattr("gemio.project.base.MAX_LINE_COUNT_FILE_BYTES", 2)
+    res_skip_big = temp_project.count_lines(target_dir="src", file_pattern="*.py")
+    assert res_skip_big["total_files"] == 0
+    assert res_skip_big["skipped_files"] == 2
+
+
+def test_count_lines_security(temp_project):
+    """count_lines が機密ファイル・.git・パストラバーサルを遮断すること"""
+    root = Path(temp_project.path)
+    (root / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    git_dir = root / ".git"
+    git_dir.mkdir(exist_ok=True)
+    (git_dir / "config").write_text("[core]\n", encoding="utf-8")
+
+    res = temp_project.count_lines(file_paths=["../outside.txt", ".env", ".git/config"])
+    assert res["total_files"] == 0
+    assert res["total_lines"] == 0
+    for key in ("../outside.txt", ".env", ".git/config"):
+        assert "SECURITY_ALERT" in res["errors"][key]
+
+    assert "[ERROR]" in temp_project.count_lines(target_dir="../")
+    assert "SECURITY_ALERT" in temp_project.count_lines(target_dir="../")
 
 
 # =====================================================================

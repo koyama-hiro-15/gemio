@@ -1,6 +1,5 @@
 import ast
 import fnmatch
-import hashlib
 import re
 import shutil
 import sys
@@ -141,8 +140,9 @@ MAX_READ_FILE_CHARS = 50_000
 MAX_BATCH_FILE_CHARS = 25_000
 MAX_BATCH_TOTAL_CHARS = 80_000
 
-# get_file_metadata で行数をカウントする対象とするファイルサイズ上限（10MB）
-MAX_METADATA_LINE_COUNT_BYTES = 10 * 1024 * 1024
+# count_lines の対象ファイル上限件数および 1 ファイルあたりのサイズ上限（10MB）
+MAX_COUNT_LINES_FILES = 200
+MAX_LINE_COUNT_FILE_BYTES = 10 * 1024 * 1024
 
 
 def _take_lines_within_chars(
@@ -1277,49 +1277,220 @@ class Project:
         except Exception as e:
             return f"[ERROR] ファイルの検索中にエラーが発生しました: {str(e)}"
 
-    def get_file_metadata(self, file_path: str) -> dict | str:
+    @staticmethod
+    def _matches_file_pattern(
+        file_name: str,
+        rel_proj_posix: str,
+        rel_base_posix: str,
+        pattern: str,
+    ) -> bool:
+        """find_files / search_text と同一規則でファイル名・相対パスのフィルタ判定を行います。"""
+        clean_pat = pattern.strip().replace("\\", "/")
+        if not clean_pat:
+            return True
+        pat_lower = clean_pat.lower()
+        if "/" in clean_pat:
+            return (
+                fnmatch.fnmatchcase(rel_proj_posix.lower(), pat_lower)
+                or fnmatch.fnmatchcase(rel_base_posix.lower(), pat_lower)
+            )
+        if any(ch in pat_lower for ch in ("*", "?", "[")):
+            return fnmatch.fnmatchcase(file_name.lower(), pat_lower)
+        return pat_lower in file_name.lower()
+
+    @staticmethod
+    def _count_single_file_lines(resolved_path: Path) -> tuple[int | None, str | None]:
         """
-        ファイルの更新確認や状態管理用のメタデータ（最終更新日時、サイズ、ハッシュ値など）を取得します。
-        AIエージェントがファイル内容を再読み込みする必要があるか判断するのに役立ちます。
+        単一の解決済みテキストファイルの行数を read_file と同一基準（splitlines）でカウントします。
+        サイズ上限超過やバイナリ（UTF-8 デコード不可）の場合は (None, 理由コード) を返します。
+        """
+        stat = resolved_path.stat()
+        if stat.st_size > MAX_LINE_COUNT_FILE_BYTES:
+            return None, "too_large"
+        try:
+            text = resolved_path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            return None, "binary"
+        return len(text.splitlines()), None
+
+    def count_lines(
+        self,
+        file_paths: list[str] | None = None,
+        target_dir: str = ".",
+        file_pattern: str | None = None,
+    ) -> dict | str:
+        """
+        指定したファイル群、またはディレクトリ配下のテキストファイルの行数と合計行数をカウントします。
+        ソースコードの規模・ボリューム把握（wc -l 相当）に使用します。
+        （.git や node_modules, .venv 等の除外領域や機密ファイル、バイナリファイルは自動スキップされます）
         Args:
-            file_path: 対象ファイルのパス。
+            file_paths: 行数を取得したいファイルパスのリスト（単一ファイルでもリストで指定可。例: ["src/main.py"]）。
+                指定した場合はこのリストのファイルのみを対象とし、target_dir や file_pattern は無視されます。
+                省略時（None）は target_dir 配下を再帰走査します。
+            target_dir: file_paths 省略時の探索開始ディレクトリ（プロジェクトルートからの相対パス、デフォルトは "."）。
+            file_pattern: file_paths 省略時のファイル絞り込みパターン（find_files / search_text と同様の規則。
+                "/" を含む場合は相対パス、ワイルドカードを含む場合はファイル名、それ以外はファイル名部分一致）。
         Returns:
-            メタデータの辞書（file_path, size_bytes, mtime, md5, line_count）、またはエラーメッセージの文字列。
-            line_count はテキストファイルとして読み込める場合の行数（サイズ上限超過やバイナリ時は None）。
+            行数集計結果の辞書（files: {ファイルパス: 行数}, total_files, total_lines。
+            該当がある場合のみ skipped_files, errors, notice を含む）、またはエラーメッセージ文字列。
         """
         try:
-            resolved_path = self._verify_and_get_path(file_path, is_write=False)
-            if not resolved_path.exists():
-                return f"[ERROR] ファイルが存在しません: {file_path}"
+            files: dict[str, int] = {}
+            errors: dict[str, str] = {}
+            skipped_files = 0
+            total_lines = 0
 
-            if not resolved_path.is_file():
-                return f"[ERROR] 指定されたパスはファイルではありません: {file_path}"
+            # パターン A: file_paths が明示指定された場合
+            if file_paths is not None:
+                if not isinstance(file_paths, list):
+                    return "[ERROR] file_paths はファイルパス文字列のリストで指定してください。"
 
-            stat = resolved_path.stat()
+                unique_paths = list(dict.fromkeys(file_paths))
+                truncated_count = max(0, len(unique_paths) - MAX_COUNT_LINES_FILES)
+                targets = unique_paths[:MAX_COUNT_LINES_FILES]
 
-            hasher = hashlib.md5()
-            with open(resolved_path, "rb") as f:
-                for chunk in iter(lambda: f.read(4096), b""):
-                    hasher.update(chunk)
-            file_hash = hasher.hexdigest()
+                for fp in targets:
+                    if not isinstance(fp, str):
+                        errors[str(fp)] = f"[ERROR] ファイルパスは文字列で指定してください: {fp}"
+                        continue
+                    try:
+                        resolved_path = self._verify_and_get_path(fp, is_write=False)
+                        if not resolved_path.exists():
+                            errors[fp] = f"[ERROR] ファイルが存在しません: {fp}"
+                            continue
+                        if not resolved_path.is_file():
+                            errors[fp] = (
+                                f"[ERROR] 指定されたパスはファイルではありません: {fp} "
+                                f"（ディレクトリ配下を集計するには target_dir='{fp}' を指定してください）"
+                            )
+                            continue
 
-            line_count: int | None = None
-            if stat.st_size <= MAX_METADATA_LINE_COUNT_BYTES:
+                        line_count, skip_reason = self._count_single_file_lines(resolved_path)
+                        if skip_reason == "too_large":
+                            skipped_files += 1
+                            errors[fp] = (
+                                f"[SKIP] ファイルサイズが上限（{MAX_LINE_COUNT_FILE_BYTES // (1024 * 1024)}MB）"
+                                f"を超過しているため行数をカウントできません: {fp}"
+                            )
+                            continue
+                        if skip_reason == "binary":
+                            skipped_files += 1
+                            errors[fp] = f"[SKIP] バイナリまたは UTF-8 以外のファイルのため行数をカウントできません: {fp}"
+                            continue
+
+                        assert line_count is not None
+                        files[fp] = line_count
+                        total_lines += line_count
+                    except Exception as e:
+                        errors[fp] = f"[ERROR] 行数の取得中にエラーが発生しました: {str(e)}"
+
+                result: dict = {
+                    "files": files,
+                    "total_files": len(files),
+                    "total_lines": total_lines,
+                }
+                if skipped_files > 0:
+                    result["skipped_files"] = skipped_files
+                if errors:
+                    result["errors"] = errors
+                if truncated_count > 0:
+                    result["notice"] = (
+                        f"[省略通知] 指定ファイル数が上限（{MAX_COUNT_LINES_FILES}件）を超過したため、"
+                        f"先頭 {MAX_COUNT_LINES_FILES} 件のみ処理し、残り {truncated_count} 件を省略しました。"
+                        "（total_files / total_lines は処理済みのファイルのみの合計です）"
+                    )
+                return result
+
+            # パターン B: ディレクトリ配下を再帰走査（BFS・浅い階層優先）
+            base_dir = self._verify_and_get_path(target_dir, is_write=False)
+            if not base_dir.exists():
+                return f"[ERROR] ディレクトリが存在しません: {target_dir}"
+            if not base_dir.is_dir():
+                return f"[ERROR] 指定されたパスはディレクトリではありません: {target_dir}"
+
+            rel_base = base_dir.relative_to(self.project_path)
+            if rel_base.parts and self._is_ignored_dir(rel_base.parts):
+                return f"[ERROR] 除外対象ディレクトリは探索できません: {target_dir}"
+
+            clean_fp = (file_pattern or "").strip()
+            omitted_counts: dict[str, int] = {}
+            total_omitted = 0
+
+            queue: list[Path] = [base_dir]
+            while queue:
+                curr_dir = queue.pop(0)
                 try:
-                    text = resolved_path.read_text(encoding="utf-8")
-                    line_count = len(text.splitlines())
-                except UnicodeDecodeError:
-                    line_count = None
+                    children = sorted(curr_dir.iterdir(), key=lambda p: p.name)
+                except Exception:
+                    continue
 
-            return {
-                "file_path": str(resolved_path.relative_to(self.project_path)),
-                "size_bytes": stat.st_size,
-                "mtime": stat.st_mtime,
-                "md5": file_hash,
-                "line_count": line_count,
+                for child in children:
+                    is_vis, is_trav_dir = self._is_safe_visible_entry(child)
+                    if not is_vis:
+                        continue
+                    if is_trav_dir:
+                        queue.append(child)
+                        continue
+                    if not child.is_file():
+                        continue
+
+                    rel_proj = child.relative_to(self.project_path)
+                    rel_base_child = child.relative_to(base_dir)
+                    if clean_fp and not self._matches_file_pattern(
+                        child.name,
+                        rel_proj.as_posix(),
+                        rel_base_child.as_posix(),
+                        clean_fp,
+                    ):
+                        continue
+
+                    rel_parts = rel_base_child.parts
+                    group_dir = (
+                        (base_dir / rel_parts[0]).relative_to(self.project_path).as_posix()
+                        if len(rel_parts) > 1
+                        else (rel_base.as_posix() if rel_base.parts else ".")
+                    )
+
+                    if len(files) >= MAX_COUNT_LINES_FILES:
+                        omitted_counts[group_dir] = omitted_counts.get(group_dir, 0) + 1
+                        total_omitted += 1
+                        continue
+
+                    try:
+                        resolved = child.resolve()
+                        line_count, skip_reason = self._count_single_file_lines(resolved)
+                    except Exception:
+                        skipped_files += 1
+                        continue
+
+                    if skip_reason is not None or line_count is None:
+                        skipped_files += 1
+                        continue
+
+                    files[str(rel_proj)] = line_count
+                    total_lines += line_count
+
+            result = {
+                "files": files,
+                "total_files": len(files),
+                "total_lines": total_lines,
             }
+            if skipped_files > 0:
+                result["skipped_files"] = skipped_files
+            if total_omitted > 0:
+                folder_summary = self._format_omitted_folder_summary(omitted_counts)
+                fp_hint = clean_fp if clean_fp else "*.py"
+                result["notice"] = (
+                    f"[省略通知] 対象ファイル数が上限（{MAX_COUNT_LINES_FILES}件）に達したため、"
+                    f"先頭 {MAX_COUNT_LINES_FILES} 件のみ集計し、残り {total_omitted} 件を省略しました"
+                    f"（total_files / total_lines は表示済みの {MAX_COUNT_LINES_FILES} 件のみの合計です）。"
+                    f"未表示ファイルが残っているフォルダ: {folder_summary} "
+                    f"-> 漏れなく確認するには count_lines(target_dir='フォルダパス', file_pattern='{fp_hint}') "
+                    "のように target_dir や file_pattern で絞り込んでください。"
+                )
+            return result
         except Exception as e:
-            return f"[ERROR] ファイルメタデータの取得中にエラーが発生しました: {str(e)}"
+            return f"[ERROR] ファイル行数のカウント中にエラーが発生しました: {str(e)}"
 
     def search_text(
         self,
@@ -1610,7 +1781,7 @@ class Project:
             self.search_and_replace_file,
             self.get_structure,
             self.find_files,
-            self.get_file_metadata,
+            self.count_lines,
             self.search_text,
             self.read_files_batch,
             self.syntax_check,
@@ -1636,12 +1807,12 @@ class Project:
             ),
             Toolset.from_callables(
                 name="project_explore",
-                description="プロジェクト内のフォルダ構成・ファイル名・テキスト・メタデータを探索するツールセット",
+                description="プロジェクト内のフォルダ構成・ファイル名・テキスト・ファイル行数を探索するツールセット",
                 funcs=[
                     self.get_structure,
                     self.find_files,
                     self.search_text,
-                    self.get_file_metadata,
+                    self.count_lines,
                 ],
                 always_active=False,
                 default_policy=read_only_policy,
