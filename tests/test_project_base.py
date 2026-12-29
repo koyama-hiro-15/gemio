@@ -316,11 +316,15 @@ def test_syntax_check_valid_and_invalid_python(temp_project):
         temp_project.syntax_check(module_file_path="valid.py")
 
 
-def test_search_text_line_number_file_pattern_and_case_sensitivity(temp_project):
-    """search_text が 1 始まり行番号・file_pattern 絞り込み・case_sensitive=False を扱えること"""
+def test_search_text_line_number_target_paths_and_case_sensitivity(temp_project):
+    """search_text が 1 始まり行番号・target_paths（単体/複数/混在/重複排除）・case_sensitive=False を扱えること"""
+    temp_project.write_file("README.md", "needle root\n")
+    temp_project.write_file("docs/README.md", "needle docs\n")
     temp_project.write_file("pkg/a.py", "alpha\nNeedle = 1\nbeta\n")
     temp_project.write_file("pkg/b.txt", "needle in text\n")
     temp_project.write_file("pkg/sub/c.py", "NEEDLE = 2\n")
+    temp_project.write_file("other/d.py", "needle other\n")
+    (Path(temp_project.path) / "binary.bin").write_bytes(b"\x80\x81\x82\xff\xfe")
 
     res = temp_project.search_text("Needle")
     assert len(res) == 1
@@ -328,19 +332,76 @@ def test_search_text_line_number_file_pattern_and_case_sensitivity(temp_project)
     assert res[0]["line_number"] == 2
 
     res_ci = temp_project.search_text("needle", case_sensitive=False)
-    assert len(res_ci) == 3
+    assert len(res_ci) == 6
     line_map = {r["file_path"].replace("\\", "/"): r["line_number"] for r in res_ci}
-    assert line_map == {"pkg/a.py": 2, "pkg/b.txt": 1, "pkg/sub/c.py": 1}
+    assert line_map == {
+        "README.md": 1,
+        "docs/README.md": 1,
+        "pkg/a.py": 2,
+        "pkg/b.txt": 1,
+        "pkg/sub/c.py": 1,
+        "other/d.py": 1,
+    }
 
-    # file_pattern による絞り込み（ワイルドカード・部分一致・パス指定）
-    res_py = temp_project.search_text("needle", file_pattern="*.py", case_sensitive=False)
-    assert {r["file_path"].replace("\\", "/") for r in res_py} == {"pkg/a.py", "pkg/sub/c.py"}
+    # ルート直下ファイル単体指定（他階層の同名ファイルを巻き込まない）
+    res_root_readme = temp_project.search_text("needle", target_paths=["README.md"])
+    assert [r["file_path"].replace("\\", "/") for r in res_root_readme] == ["README.md"]
 
-    res_partial = temp_project.search_text("needle", file_pattern="b", case_sensitive=False)
-    assert {r["file_path"].replace("\\", "/") for r in res_partial} == {"pkg/b.txt"}
+    # 複数ファイル指定（指定順）
+    res_multi_files = temp_project.search_text(
+        "needle",
+        target_paths=["pkg/b.txt", "pkg/a.py"],
+        case_sensitive=False,
+    )
+    assert [r["file_path"].replace("\\", "/") for r in res_multi_files] == ["pkg/b.txt", "pkg/a.py"]
 
-    res_path = temp_project.search_text("needle", file_pattern="pkg/sub/*.py", case_sensitive=False)
-    assert {r["file_path"].replace("\\", "/") for r in res_path} == {"pkg/sub/c.py"}
+    # 複数ディレクトリ指定
+    res_multi_dirs = temp_project.search_text(
+        "needle",
+        target_paths=["docs", "other"],
+        case_sensitive=False,
+    )
+    assert [r["file_path"].replace("\\", "/") for r in res_multi_dirs] == ["docs/README.md", "other/d.py"]
+
+    # ファイル＋ディレクトリ混在＋重複排除（ディレクトリと配下ファイル・相対表記揺れ）
+    res_mixed = temp_project.search_text(
+        "needle",
+        target_paths=["pkg", "pkg/a.py", "./pkg/a.py", "README.md", "pkg"],
+        case_sensitive=False,
+    )
+    assert [r["file_path"].replace("\\", "/") for r in res_mixed] == [
+        "pkg/a.py",
+        "pkg/b.txt",
+        "pkg/sub/c.py",
+        "README.md",
+    ]
+
+    # バイナリファイル直接指定は無言スキップ
+    assert temp_project.search_text("needle", target_paths=["binary.bin"]) == []
+    res_with_bin = temp_project.search_text("needle", target_paths=["binary.bin", "README.md"])
+    assert [r["file_path"].replace("\\", "/") for r in res_with_bin] == ["README.md"]
+
+    # バリデーションエラー（Fail-Fast）
+    assert "[ERROR]" in temp_project.search_text("needle", target_paths=[])
+    assert "[ERROR]" in temp_project.search_text("needle", target_paths="README.md")  # type: ignore[arg-type]
+    assert "[ERROR]" in temp_project.search_text("needle", target_paths=[123])  # type: ignore[list-item]
+    assert "[ERROR]" in temp_project.search_text("needle", target_paths=["README.md", "missing.py"])
+
+    # 旧引数は廃止済み
+    with pytest.raises(TypeError):
+        temp_project.search_text("needle", target_dir="pkg")  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        temp_project.search_text("needle", file_pattern="*.py")  # type: ignore[call-arg]
+
+    # 単体ファイル指定での上限超過通知（ファイルパス単位）
+    many_lines = "\n".join([f"BURST_{i}" for i in range(MAX_SEARCH_RESULTS + 7)])
+    temp_project.write_file("burst.txt", many_lines)
+    res_burst = temp_project.search_text("BURST_", target_paths=["burst.txt"])
+    assert len(res_burst) == MAX_SEARCH_RESULTS + 1
+    assert "[省略通知]" in res_burst[-1]["notice"]
+    assert "burst.txt" in res_burst[-1]["notice"]
+    assert "target_paths" in res_burst[-1]["notice"]
+    assert "file_pattern" not in res_burst[-1]["notice"]
 
 
 def test_search_and_replace_empty_find_text_and_multiple_matches(temp_project):
@@ -391,12 +452,12 @@ def test_get_file_metadata_is_removed(temp_project):
     assert "行数" in project_explore.description
 
 
-def test_count_lines_with_file_paths(temp_project, monkeypatch):
-    """count_lines(file_paths=...) が行数集計・重複排除・スキップ/エラー・上限通知を正しく処理すること"""
+def test_count_lines_with_target_paths(temp_project, monkeypatch):
+    """count_lines(target_paths=...) が行数集計・混在指定・重複排除・スキップ・エラー・上限通知を正しく処理すること"""
     temp_project.write_file("with_nl.txt", "line1\nline2\nline3\n")
     temp_project.write_file("no_nl.txt", "single line")
     temp_project.write_file("empty.txt", "")
-    temp_project.create_directory("subdir")
+    temp_project.write_file("subdir/inner.py", "a = 1\nb = 2\n")
     binary_path = Path(temp_project.path) / "binary.bin"
     binary_path.write_bytes(b"\x80\x81\x82\xff\xfe")
 
@@ -405,56 +466,65 @@ def test_count_lines_with_file_paths(temp_project, monkeypatch):
     assert "total 3]" in read_res.splitlines()[0]
 
     res = temp_project.count_lines(
-        file_paths=[
+        target_paths=[
             "with_nl.txt",
-            "with_nl.txt",  # 重複は二重計上しない
+            "./with_nl.txt",  # 重複は二重計上しない
             "no_nl.txt",
             "empty.txt",
-            "missing.txt",
             "subdir",
+            "subdir/inner.py",  # ディレクトリと配下ファイルの重複も排除
             "binary.bin",
         ]
     )
-    assert res["files"] == {"with_nl.txt": 3, "no_nl.txt": 1, "empty.txt": 0}
-    assert res["total_files"] == 3
-    assert res["total_lines"] == 4
+    assert {k.replace("\\", "/"): v for k, v in res["files"].items()} == {
+        "with_nl.txt": 3,
+        "no_nl.txt": 1,
+        "empty.txt": 0,
+        "subdir/inner.py": 2,
+    }
+    assert res["total_files"] == 4
+    assert res["total_lines"] == 6
     assert res["skipped_files"] == 1
-    assert "[ERROR]" in res["errors"]["missing.txt"]
-    assert "target_dir='subdir'" in res["errors"]["subdir"]
-    assert "[SKIP]" in res["errors"]["binary.bin"]
+    assert "errors" not in res
     assert "notice" not in res
 
-    # 空リスト指定
-    assert temp_project.count_lines(file_paths=[]) == {
-        "files": {},
-        "total_files": 0,
-        "total_lines": 0,
-    }
+    # バリデーションエラー（Fail-Fast）
+    assert "[ERROR]" in temp_project.count_lines(target_paths=[])
+    assert "[ERROR]" in temp_project.count_lines(target_paths="with_nl.txt")  # type: ignore[arg-type]
+    assert "[ERROR]" in temp_project.count_lines(target_paths=[123])  # type: ignore[list-item]
+    assert "[ERROR]" in temp_project.count_lines(target_paths=["with_nl.txt", "missing.txt"])
 
-    # 非リスト指定
-    assert "[ERROR]" in temp_project.count_lines(file_paths="with_nl.txt")  # type: ignore[arg-type]
+    # 旧引数は廃止済み
+    with pytest.raises(TypeError):
+        temp_project.count_lines(file_paths=["with_nl.txt"])  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        temp_project.count_lines(target_dir="subdir")  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        temp_project.count_lines(file_pattern="*.py")  # type: ignore[call-arg]
 
     # サイズ上限超過の検証（monkeypatch で上限縮小）
     monkeypatch.setattr("gemio.project.base.MAX_LINE_COUNT_FILE_BYTES", 5)
-    too_large = temp_project.count_lines(file_paths=["with_nl.txt", "empty.txt"])
+    too_large = temp_project.count_lines(target_paths=["with_nl.txt", "empty.txt"])
     assert too_large["files"] == {"empty.txt": 0}
     assert too_large["skipped_files"] == 1
-    assert "[SKIP]" in too_large["errors"]["with_nl.txt"]
+    assert "errors" not in too_large
 
-    # 指定ファイル数上限超過時の notice 検証
+    # 指定ファイル数上限超過時の notice 検証（ファイル単位）
     monkeypatch.setattr("gemio.project.base.MAX_LINE_COUNT_FILE_BYTES", 10 * 1024 * 1024)
     many_paths = [f"f_{i:03d}.txt" for i in range(MAX_COUNT_LINES_FILES + 5)]
-    for p in many_paths[:2]:
+    for p in many_paths:
         temp_project.write_file(p, "a\nb\n")
-    res_many = temp_project.count_lines(file_paths=many_paths)
+    res_many = temp_project.count_lines(target_paths=many_paths)
     assert "[省略通知]" in res_many["notice"]
     assert "5 件を省略" in res_many["notice"]
-    assert res_many["total_files"] == 2
-    assert res_many["total_lines"] == 4
+    assert "target_paths" in res_many["notice"]
+    assert f"f_{MAX_COUNT_LINES_FILES:03d}.txt" in res_many["notice"]
+    assert res_many["total_files"] == MAX_COUNT_LINES_FILES
+    assert res_many["total_lines"] == MAX_COUNT_LINES_FILES * 2
 
 
-def test_count_lines_directory_and_pattern(temp_project, monkeypatch):
-    """count_lines がディレクトリ配下を BFS＋ファイル名昇順で走査し、絞り込み・除外・上限通知を正しく行うこと"""
+def test_count_lines_directory_and_limits(temp_project, monkeypatch):
+    """count_lines がディレクトリ配下を BFS＋ファイル名昇順で走査し、除外・上限通知を正しく行うこと"""
     temp_project.write_file("root_b.py", "1\n2\n")
     temp_project.write_file("root_a.py", "1\n")
     temp_project.write_file("notes.md", "a\nb\nc\n")
@@ -488,15 +558,16 @@ def test_count_lines_directory_and_pattern(temp_project, monkeypatch):
     assert "errors" not in res_all
     assert "notice" not in res_all
 
-    # target_dir + file_pattern 絞り込み
-    res_py = temp_project.count_lines(target_dir="src", file_pattern="*.py")
-    assert {k.replace("\\", "/"): v for k, v in res_py["files"].items()} == {
+    # 複数ターゲット指定（ディレクトリ＋単体ファイル）
+    res_multi = temp_project.count_lines(target_paths=["src", "root_a.py"])
+    assert {k.replace("\\", "/"): v for k, v in res_multi["files"].items()} == {
         "src/mod.py": 3,
         "src/sub/deep.py": 2,
+        "root_a.py": 1,
     }
-    assert res_py["total_files"] == 2
-    assert res_py["total_lines"] == 5
-    assert "skipped_files" not in res_py
+    assert res_multi["total_files"] == 3
+    assert res_multi["total_lines"] == 6
+    assert res_multi["skipped_files"] == 1
 
     # 上限超過時の BFS 優先・省略通知検証
     bulk = root / "bulk"
@@ -504,41 +575,40 @@ def test_count_lines_directory_and_pattern(temp_project, monkeypatch):
     for i in range(MAX_COUNT_LINES_FILES + 5):
         (bulk / f"item_{i:03d}.txt").write_text("line\n", encoding="utf-8")
 
-    res_limit = temp_project.count_lines(target_dir="bulk", file_pattern="*.txt")
+    res_limit = temp_project.count_lines(target_paths=["bulk"])
     assert res_limit["total_files"] == MAX_COUNT_LINES_FILES
     assert res_limit["total_lines"] == MAX_COUNT_LINES_FILES
     assert "[省略通知]" in res_limit["notice"]
     assert "bulk" in res_limit["notice"]
     assert "5 件を省略" in res_limit["notice"]
+    assert "target_paths" in res_limit["notice"]
 
-    # ディレクトリ指定時のエラー確認
-    assert "[ERROR]" in temp_project.count_lines(target_dir="nonexistent")
-    assert "[ERROR]" in temp_project.count_lines(target_dir="root_a.py")
-    assert "[ERROR]" in temp_project.count_lines(target_dir=".git")
+    # 存在しないパス・除外ディレクトリのエラー確認
+    assert "[ERROR]" in temp_project.count_lines(target_paths=["nonexistent"])
+    assert "[ERROR]" in temp_project.count_lines(target_paths=["node_modules"])
+    assert "[ERROR]" in temp_project.count_lines(target_paths=[".git"])
 
     # サイズ上限超過のバイナリ以外ファイルもスキップされること
     monkeypatch.setattr("gemio.project.base.MAX_LINE_COUNT_FILE_BYTES", 2)
-    res_skip_big = temp_project.count_lines(target_dir="src", file_pattern="*.py")
+    res_skip_big = temp_project.count_lines(target_paths=["src/mod.py", "src/sub/deep.py"])
     assert res_skip_big["total_files"] == 0
     assert res_skip_big["skipped_files"] == 2
 
 
 def test_count_lines_security(temp_project):
-    """count_lines が機密ファイル・.git・パストラバーサルを遮断すること"""
+    """count_lines が機密ファイル・.git・パストラバーサルを Fail-Fast で遮断すること"""
+    temp_project.write_file("safe.py", "x = 1\n")
     root = Path(temp_project.path)
     (root / ".env").write_text("SECRET=1\n", encoding="utf-8")
     git_dir = root / ".git"
     git_dir.mkdir(exist_ok=True)
     (git_dir / "config").write_text("[core]\n", encoding="utf-8")
 
-    res = temp_project.count_lines(file_paths=["../outside.txt", ".env", ".git/config"])
-    assert res["total_files"] == 0
-    assert res["total_lines"] == 0
-    for key in ("../outside.txt", ".env", ".git/config"):
-        assert "SECURITY_ALERT" in res["errors"][key]
-
-    assert "[ERROR]" in temp_project.count_lines(target_dir="../")
-    assert "SECURITY_ALERT" in temp_project.count_lines(target_dir="../")
+    for bad_path in ("../outside.txt", ".env", ".git/config", "../"):
+        res = temp_project.count_lines(target_paths=["safe.py", bad_path])
+        assert isinstance(res, str)
+        assert "[ERROR]" in res
+        assert "SECURITY_ALERT" in res
 
 
 # =====================================================================
@@ -707,25 +777,27 @@ def test_find_files_and_search_text_filtering_and_limits(temp_project):
     assert len(log_res) == MAX_FIND_RESULTS + 1
     assert "[省略通知]" in log_res[-1] and "bulk_logs" in log_res[-1]
 
-    # search_text の target_dir 絞り込みと上限超過
+    # search_text の target_paths 絞り込みと上限超過
     many_lines = "\n".join([f"TARGET_TOKEN = {i}" for i in range(MAX_SEARCH_RESULTS + 15)])
     temp_project.write_file("pkg_b/large.py", many_lines)
 
-    res_src = temp_project.search_text("TARGET_TOKEN", target_dir="src")
+    res_src = temp_project.search_text("TARGET_TOKEN", target_paths=["src"])
     assert len(res_src) == 1
     assert res_src[0]["file_path"].replace("\\", "/") == "src/agent_core.py"
 
     res_all = temp_project.search_text("TARGET_TOKEN")
     assert len(res_all) == MAX_SEARCH_RESULTS + 1
     assert "[省略通知]" in res_all[-1]["notice"] and "pkg_b" in res_all[-1]["notice"]
-    assert "file_pattern" in res_all[-1]["notice"]
+    assert "target_paths" in res_all[-1]["notice"]
+    assert "file_pattern" not in res_all[-1]["notice"]
 
-    # 不正な target_dir 指定のブロック
+    # 不正な target_dir / target_paths 指定のブロック（正常パス混在時も Fail-Fast で拒否）
     (root / ".ssh").mkdir(exist_ok=True)
     for bad_target in ("../", ".git", ".ssh", ".env"):
         assert "SECURITY_ALERT" in temp_project.get_structure(target_dir=bad_target)
         assert "SECURITY_ALERT" in temp_project.find_files("*", target_dir=bad_target)
-        assert "SECURITY_ALERT" in temp_project.search_text("test", target_dir=bad_target)
+        assert "SECURITY_ALERT" in temp_project.search_text("test", target_paths=[bad_target])
+        assert "SECURITY_ALERT" in temp_project.search_text("test", target_paths=["src", bad_target])
 
 
 # =====================================================================

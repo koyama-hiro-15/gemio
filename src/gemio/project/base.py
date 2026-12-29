@@ -1277,26 +1277,100 @@ class Project:
         except Exception as e:
             return f"[ERROR] ファイルの検索中にエラーが発生しました: {str(e)}"
 
-    @staticmethod
-    def _matches_file_pattern(
-        file_name: str,
-        rel_proj_posix: str,
-        rel_base_posix: str,
-        pattern: str,
-    ) -> bool:
-        """find_files / search_text と同一規則でファイル名・相対パスのフィルタ判定を行います。"""
-        clean_pat = pattern.strip().replace("\\", "/")
-        if not clean_pat:
-            return True
-        pat_lower = clean_pat.lower()
-        if "/" in clean_pat:
+    def _validate_and_resolve_target_paths(
+        self,
+        target_paths: list[str] | None,
+    ) -> list[Path] | str:
+        """
+        search_text / count_lines 共通の target_paths 事前検証・解決ヘルパーです。
+        セキュリティ違反・存在しないパス・除外対象ディレクトリが1件でも含まれる場合は [ERROR] 文字列を返します。
+        """
+        if target_paths is None:
+            raw_targets = ["."]
+        elif not isinstance(target_paths, list):
+            return "[ERROR] target_paths はパス文字列のリストで指定してください。"
+        elif len(target_paths) == 0:
             return (
-                fnmatch.fnmatchcase(rel_proj_posix.lower(), pat_lower)
-                or fnmatch.fnmatchcase(rel_base_posix.lower(), pat_lower)
+                "[ERROR] target_paths には 1 件以上のパスを指定してください"
+                "（プロジェクト全体を対象にする場合は省略してください）。"
             )
-        if any(ch in pat_lower for ch in ("*", "?", "[")):
-            return fnmatch.fnmatchcase(file_name.lower(), pat_lower)
-        return pat_lower in file_name.lower()
+        else:
+            raw_targets = target_paths
+
+        resolved_targets: list[Path] = []
+        seen_targets: set[Path] = set()
+        for tp in raw_targets:
+            if not isinstance(tp, str):
+                return f"[ERROR] target_paths の要素は文字列で指定してください: {tp}"
+
+            resolved = self._verify_and_get_path(tp, is_write=False)
+            if not resolved.exists():
+                return f"[ERROR] 指定されたパスが存在しません: {tp}"
+
+            if resolved.is_dir():
+                rel = resolved.relative_to(self.project_path)
+                if rel.parts and self._is_ignored_dir(rel.parts):
+                    return f"[ERROR] 除外対象ディレクトリは探索できません: {tp}"
+            elif not resolved.is_file():
+                return f"[ERROR] 指定されたパスはファイルまたはディレクトリではありません: {tp}"
+
+            if resolved not in seen_targets:
+                seen_targets.add(resolved)
+                resolved_targets.append(resolved)
+
+        return resolved_targets
+
+    def _iter_target_files(self, resolved_targets: list[Path]):
+        """
+        検証済み target_paths（ファイル・ディレクトリ混在可）から、解決済みパス基準で重複排除した
+        (resolved_file_path, rel_proj, group_dir) を指定順（ディレクトリ内は BFS・ファイル名昇順）に返します。
+        """
+        seen_files: set[Path] = set()
+        for target in resolved_targets:
+            if target.is_file():
+                if target in seen_files:
+                    continue
+                seen_files.add(target)
+                rel_proj = target.relative_to(self.project_path)
+                yield target, rel_proj, rel_proj.as_posix()
+                continue
+
+            base_dir = target
+            rel_base = base_dir.relative_to(self.project_path)
+            queue: list[Path] = [base_dir]
+            while queue:
+                curr_dir = queue.pop(0)
+                try:
+                    children = sorted(curr_dir.iterdir(), key=lambda p: p.name)
+                except Exception:
+                    continue
+
+                for child in children:
+                    is_vis, is_trav_dir = self._is_safe_visible_entry(child)
+                    if not is_vis:
+                        continue
+                    if is_trav_dir:
+                        queue.append(child)
+                        continue
+                    if not child.is_file():
+                        continue
+
+                    try:
+                        resolved_file = child.resolve()
+                    except Exception:
+                        continue
+                    if resolved_file in seen_files:
+                        continue
+                    seen_files.add(resolved_file)
+
+                    rel_proj = child.relative_to(self.project_path)
+                    rel_parts = child.relative_to(base_dir).parts
+                    group_dir = (
+                        (base_dir / rel_parts[0]).relative_to(self.project_path).as_posix()
+                        if len(rel_parts) > 1
+                        else (rel_base.as_posix() if rel_base.parts else ".")
+                    )
+                    yield resolved_file, rel_proj, group_dir
 
     @staticmethod
     def _count_single_file_lines(resolved_path: Path) -> tuple[int | None, str | None]:
@@ -1315,162 +1389,52 @@ class Project:
 
     def count_lines(
         self,
-        file_paths: list[str] | None = None,
-        target_dir: str = ".",
-        file_pattern: str | None = None,
+        target_paths: list[str] | None = None,
     ) -> dict | str:
         """
-        指定したファイル群、またはディレクトリ配下のテキストファイルの行数と合計行数をカウントします。
+        指定したファイル・ディレクトリ群、またはプロジェクト全体のテキストファイルの行数と合計行数をカウントします。
         ソースコードの規模・ボリューム把握（wc -l 相当）に使用します。
-        （.git や node_modules, .venv 等の除外領域や機密ファイル、バイナリファイルは自動スキップされます）
+        （.git や node_modules, .venv 等の除外領域や機密ファイル、バイナリ・サイズ上限超過ファイルは自動スキップされます）
         Args:
-            file_paths: 行数を取得したいファイルパスのリスト（単一ファイルでもリストで指定可。例: ["src/main.py"]）。
-                指定した場合はこのリストのファイルのみを対象とし、target_dir や file_pattern は無視されます。
-                省略時（None）は target_dir 配下を再帰走査します。
-            target_dir: file_paths 省略時の探索開始ディレクトリ（プロジェクトルートからの相対パス、デフォルトは "."）。
-            file_pattern: file_paths 省略時のファイル絞り込みパターン（find_files / search_text と同様の規則。
-                "/" を含む場合は相対パス、ワイルドカードを含む場合はファイル名、それ以外はファイル名部分一致）。
+            target_paths: 集計対象のファイルまたはディレクトリパスのリスト（単体・複数・混在可。
+                例: ["src/main.py"] や ["src", "tests/test_main.py"]）。
+                省略時（None）はプロジェクト全体（"."）を再帰走査します。
+                ※ディレクトリ配下の特定ファイルだけを対象にしたい場合は、先に find_files で一覧を取得して渡してください。
         Returns:
             行数集計結果の辞書（files: {ファイルパス: 行数}, total_files, total_lines。
-            該当がある場合のみ skipped_files, errors, notice を含む）、またはエラーメッセージ文字列。
+            該当がある場合のみ skipped_files, notice を含む）、またはエラーメッセージ文字列。
         """
         try:
+            resolved_targets = self._validate_and_resolve_target_paths(target_paths)
+            if isinstance(resolved_targets, str):
+                return resolved_targets
+
             files: dict[str, int] = {}
-            errors: dict[str, str] = {}
             skipped_files = 0
             total_lines = 0
-
-            # パターン A: file_paths が明示指定された場合
-            if file_paths is not None:
-                if not isinstance(file_paths, list):
-                    return "[ERROR] file_paths はファイルパス文字列のリストで指定してください。"
-
-                unique_paths = list(dict.fromkeys(file_paths))
-                truncated_count = max(0, len(unique_paths) - MAX_COUNT_LINES_FILES)
-                targets = unique_paths[:MAX_COUNT_LINES_FILES]
-
-                for fp in targets:
-                    if not isinstance(fp, str):
-                        errors[str(fp)] = f"[ERROR] ファイルパスは文字列で指定してください: {fp}"
-                        continue
-                    try:
-                        resolved_path = self._verify_and_get_path(fp, is_write=False)
-                        if not resolved_path.exists():
-                            errors[fp] = f"[ERROR] ファイルが存在しません: {fp}"
-                            continue
-                        if not resolved_path.is_file():
-                            errors[fp] = (
-                                f"[ERROR] 指定されたパスはファイルではありません: {fp} "
-                                f"（ディレクトリ配下を集計するには target_dir='{fp}' を指定してください）"
-                            )
-                            continue
-
-                        line_count, skip_reason = self._count_single_file_lines(resolved_path)
-                        if skip_reason == "too_large":
-                            skipped_files += 1
-                            errors[fp] = (
-                                f"[SKIP] ファイルサイズが上限（{MAX_LINE_COUNT_FILE_BYTES // (1024 * 1024)}MB）"
-                                f"を超過しているため行数をカウントできません: {fp}"
-                            )
-                            continue
-                        if skip_reason == "binary":
-                            skipped_files += 1
-                            errors[fp] = f"[SKIP] バイナリまたは UTF-8 以外のファイルのため行数をカウントできません: {fp}"
-                            continue
-
-                        assert line_count is not None
-                        files[fp] = line_count
-                        total_lines += line_count
-                    except Exception as e:
-                        errors[fp] = f"[ERROR] 行数の取得中にエラーが発生しました: {str(e)}"
-
-                result: dict = {
-                    "files": files,
-                    "total_files": len(files),
-                    "total_lines": total_lines,
-                }
-                if skipped_files > 0:
-                    result["skipped_files"] = skipped_files
-                if errors:
-                    result["errors"] = errors
-                if truncated_count > 0:
-                    result["notice"] = (
-                        f"[省略通知] 指定ファイル数が上限（{MAX_COUNT_LINES_FILES}件）を超過したため、"
-                        f"先頭 {MAX_COUNT_LINES_FILES} 件のみ処理し、残り {truncated_count} 件を省略しました。"
-                        "（total_files / total_lines は処理済みのファイルのみの合計です）"
-                    )
-                return result
-
-            # パターン B: ディレクトリ配下を再帰走査（BFS・浅い階層優先）
-            base_dir = self._verify_and_get_path(target_dir, is_write=False)
-            if not base_dir.exists():
-                return f"[ERROR] ディレクトリが存在しません: {target_dir}"
-            if not base_dir.is_dir():
-                return f"[ERROR] 指定されたパスはディレクトリではありません: {target_dir}"
-
-            rel_base = base_dir.relative_to(self.project_path)
-            if rel_base.parts and self._is_ignored_dir(rel_base.parts):
-                return f"[ERROR] 除外対象ディレクトリは探索できません: {target_dir}"
-
-            clean_fp = (file_pattern or "").strip()
             omitted_counts: dict[str, int] = {}
             total_omitted = 0
 
-            queue: list[Path] = [base_dir]
-            while queue:
-                curr_dir = queue.pop(0)
-                try:
-                    children = sorted(curr_dir.iterdir(), key=lambda p: p.name)
-                except Exception:
+            for resolved_file, rel_proj, group_dir in self._iter_target_files(resolved_targets):
+                if len(files) >= MAX_COUNT_LINES_FILES:
+                    omitted_counts[group_dir] = omitted_counts.get(group_dir, 0) + 1
+                    total_omitted += 1
                     continue
 
-                for child in children:
-                    is_vis, is_trav_dir = self._is_safe_visible_entry(child)
-                    if not is_vis:
-                        continue
-                    if is_trav_dir:
-                        queue.append(child)
-                        continue
-                    if not child.is_file():
-                        continue
+                try:
+                    line_count, skip_reason = self._count_single_file_lines(resolved_file)
+                except Exception:
+                    skipped_files += 1
+                    continue
 
-                    rel_proj = child.relative_to(self.project_path)
-                    rel_base_child = child.relative_to(base_dir)
-                    if clean_fp and not self._matches_file_pattern(
-                        child.name,
-                        rel_proj.as_posix(),
-                        rel_base_child.as_posix(),
-                        clean_fp,
-                    ):
-                        continue
+                if skip_reason is not None or line_count is None:
+                    skipped_files += 1
+                    continue
 
-                    rel_parts = rel_base_child.parts
-                    group_dir = (
-                        (base_dir / rel_parts[0]).relative_to(self.project_path).as_posix()
-                        if len(rel_parts) > 1
-                        else (rel_base.as_posix() if rel_base.parts else ".")
-                    )
+                files[str(rel_proj)] = line_count
+                total_lines += line_count
 
-                    if len(files) >= MAX_COUNT_LINES_FILES:
-                        omitted_counts[group_dir] = omitted_counts.get(group_dir, 0) + 1
-                        total_omitted += 1
-                        continue
-
-                    try:
-                        resolved = child.resolve()
-                        line_count, skip_reason = self._count_single_file_lines(resolved)
-                    except Exception:
-                        skipped_files += 1
-                        continue
-
-                    if skip_reason is not None or line_count is None:
-                        skipped_files += 1
-                        continue
-
-                    files[str(rel_proj)] = line_count
-                    total_lines += line_count
-
-            result = {
+            result: dict = {
                 "files": files,
                 "total_files": len(files),
                 "total_lines": total_lines,
@@ -1479,14 +1443,13 @@ class Project:
                 result["skipped_files"] = skipped_files
             if total_omitted > 0:
                 folder_summary = self._format_omitted_folder_summary(omitted_counts)
-                fp_hint = clean_fp if clean_fp else "*.py"
                 result["notice"] = (
                     f"[省略通知] 対象ファイル数が上限（{MAX_COUNT_LINES_FILES}件）に達したため、"
                     f"先頭 {MAX_COUNT_LINES_FILES} 件のみ集計し、残り {total_omitted} 件を省略しました"
                     f"（total_files / total_lines は表示済みの {MAX_COUNT_LINES_FILES} 件のみの合計です）。"
-                    f"未表示ファイルが残っているフォルダ: {folder_summary} "
-                    f"-> 漏れなく確認するには count_lines(target_dir='フォルダパス', file_pattern='{fp_hint}') "
-                    "のように target_dir や file_pattern で絞り込んでください。"
+                    f"未表示ファイルが残っているフォルダ・ファイル: {folder_summary} "
+                    "-> 漏れなく確認するには count_lines(target_paths=['フォルダパスまたはファイルパス']) "
+                    "のように target_paths で絞り込んでください。"
                 )
             return result
         except Exception as e:
@@ -1495,120 +1458,64 @@ class Project:
     def search_text(
         self,
         pattern: str,
-        target_dir: str = ".",
-        file_pattern: str | None = None,
+        target_paths: list[str] | None = None,
         case_sensitive: bool = True,
     ) -> list[dict] | str:
         """
-        プロジェクト内のファイルを対象に、指定された正規表現パターンに一致する箇所を検索します。
-        （機密ファイルや .git, node_modules 等の除外ディレクトリはスキップされます）
+        指定したファイル・ディレクトリ群、またはプロジェクト全体のテキストファイルを対象に、
+        正規表現パターンに一致する箇所を検索します。
+        （機密ファイルや .git, node_modules 等の除外ディレクトリ、バイナリファイルはスキップされます）
         Args:
             pattern: 検索する正規表現パターン（Pythonのreモジュール準拠）。
-            target_dir: 検索対象ディレクトリ（プロジェクトルートからの相対パス、デフォルトは "."）。
-            file_pattern: 検索対象ファイルを絞り込むパターン（find_files と同様の規則。
-                "/" を含む場合は相対パス、ワイルドカードを含む場合はファイル名、それ以外はファイル名部分一致）。
+            target_paths: 検索対象のファイルまたはディレクトリパスのリスト（単体・複数・混在可。
+                例: ["src/main.py"] や ["src", "pyproject.toml"]）。
+                省略時（None）はプロジェクト全体（"."）を再帰検索します。
+                ※特定拡張子やファイル名パターンで絞りたい場合は、先に find_files で一覧を取得して渡してください。
             case_sensitive: False の場合は大文字小文字を区別せずに検索します。
         Returns:
             マッチした箇所の情報（ファイルパス、1 始まりの行番号、一致した行の文字列など）のリスト
-            （上限超過時は末尾に未表示フォルダ内訳の notice 辞書を含む）、またはエラーメッセージ。
+            （上限超過時は末尾に未表示内訳の notice 辞書を含む）、またはエラーメッセージ。
         """
         try:
-            base_dir = self._verify_and_get_path(target_dir, is_write=False)
-            if not base_dir.exists():
-                return f"[ERROR] ディレクトリが存在しません: {target_dir}"
-            if not base_dir.is_dir():
-                return f"[ERROR] 指定されたパスはディレクトリではありません: {target_dir}"
-
-            rel_base = base_dir.relative_to(self.project_path)
-            if rel_base.parts and self._is_ignored_dir(rel_base.parts):
-                return f"[ERROR] 除外対象ディレクトリは探索できません: {target_dir}"
+            resolved_targets = self._validate_and_resolve_target_paths(target_paths)
+            if isinstance(resolved_targets, str):
+                return resolved_targets
 
             flags = 0 if case_sensitive else re.IGNORECASE
             compiled_pattern = re.compile(pattern, flags)
-
-            clean_fp = (file_pattern or "").strip().replace("\\", "/")
-            fp_lower = clean_fp.lower()
-            fp_has_slash = "/" in clean_fp
-            fp_has_wildcard = any(ch in fp_lower for ch in ("*", "?", "["))
 
             results: list[dict] = []
             omitted_counts: dict[str, int] = {}
             total_omitted = 0
 
-            queue: list[Path] = [base_dir]
-            while queue:
-                curr_dir = queue.pop(0)
+            for resolved_file, rel_proj, group_dir in self._iter_target_files(resolved_targets):
                 try:
-                    children = sorted(curr_dir.iterdir(), key=lambda p: p.name)
+                    content = resolved_file.read_text(encoding="utf-8")
                 except Exception:
                     continue
 
-                for child in children:
-                    is_vis, is_trav_dir = self._is_safe_visible_entry(child)
-                    if not is_vis:
-                        continue
-                    if is_trav_dir:
-                        queue.append(child)
-                        continue
-                    if not child.is_file():
-                        continue
-
-                    rel_proj = child.relative_to(self.project_path)
-                    rel_proj_posix = rel_proj.as_posix()
-                    rel_base_child = child.relative_to(base_dir)
-                    rel_base_posix = rel_base_child.as_posix()
-                    fname_lower = child.name.lower()
-
-                    if clean_fp:
-                        if fp_has_slash:
-                            fp_matched = (
-                                fnmatch.fnmatchcase(rel_proj_posix.lower(), fp_lower)
-                                or fnmatch.fnmatchcase(rel_base_posix.lower(), fp_lower)
-                            )
-                        elif fp_has_wildcard:
-                            fp_matched = fnmatch.fnmatchcase(fname_lower, fp_lower)
+                rel_path_str = str(rel_proj)
+                for line_num, line_str in enumerate(content.splitlines(), start=1):
+                    if compiled_pattern.search(line_str):
+                        if len(results) < MAX_SEARCH_RESULTS:
+                            results.append({
+                                "file_path": rel_path_str,
+                                "line_number": line_num,
+                                "line_str": line_str,
+                            })
                         else:
-                            fp_matched = fp_lower in fname_lower
-                        if not fp_matched:
-                            continue
-
-                    try:
-                        resolved = child.resolve()
-                        content = resolved.read_text(encoding="utf-8")
-                    except Exception:
-                        continue
-
-                    rel_path_str = str(rel_proj)
-                    rel_parts = rel_base_child.parts
-                    group_dir = (
-                        (base_dir / rel_parts[0]).relative_to(self.project_path).as_posix()
-                        if len(rel_parts) > 1
-                        else (rel_base.as_posix() if rel_base.parts else ".")
-                    )
-
-                    lines = content.splitlines()
-                    for line_num, line_str in enumerate(lines, start=1):
-                        if compiled_pattern.search(line_str):
-                            if len(results) < MAX_SEARCH_RESULTS:
-                                results.append({
-                                    "file_path": rel_path_str,
-                                    "line_number": line_num,
-                                    "line_str": line_str,
-                                })
-                            else:
-                                omitted_counts[group_dir] = omitted_counts.get(group_dir, 0) + 1
-                                total_omitted += 1
+                            omitted_counts[group_dir] = omitted_counts.get(group_dir, 0) + 1
+                            total_omitted += 1
 
             if total_omitted > 0:
                 total_matches = MAX_SEARCH_RESULTS + total_omitted
                 folder_summary = self._format_omitted_folder_summary(omitted_counts)
-                fp_hint = clean_fp if clean_fp else "*.py"
                 results.append({
                     "notice": (
                         f"[省略通知] 全 {total_matches} 件中、先頭 {MAX_SEARCH_RESULTS} 件を表示しました。"
-                        f"未表示の {total_omitted} 件が残っているフォルダ: {folder_summary} "
-                        f"-> 漏れなく確認するには search_text(pattern='{pattern}', target_dir='フォルダパス', "
-                        f"file_pattern='{fp_hint}') のように target_dir や file_pattern で絞り込んでください。"
+                        f"未表示の {total_omitted} 件が残っているフォルダ・ファイル: {folder_summary} "
+                        f"-> 漏れなく確認するには search_text(pattern='{pattern}', "
+                        "target_paths=['フォルダパスまたはファイルパス']) のように target_paths で絞り込んでください。"
                     )
                 })
 

@@ -726,3 +726,14 @@
   - **テスト・ドキュメント同期**:
     - `tests/test_project_base.py`: `get_file_metadata` テストを更新・削除し、廃止検証と `count_lines` の単体・ディレクトリ走査・上限超過・セキュリティテストを追加。
     - `manuals/06_SKILLS_AND_TOOLS_MANUAL.md`・`manuals/07_ARCHITECTURE_REFERENCE.md` を同期し、`PYTHONPATH=src pytest -n 4` で全 **521 テスト PASS**（失敗 0・エラー 0）を確認。
+- **2026年12月30日**: `Project.search_text` および `Project.count_lines` の対象指定を統合パスリスト `target_paths` 方式へ統一（`v0.5.0` 据え置き）
+  - **背景・目的**:
+    - 特定ファイル（単体／複数）を直接指定できなかった `search_text` の使い勝手を改善し、パターン検索は `find_files` へ責務分離する方針とした。あわせて `count_lines` の対象指定も同一仕様に統一した。
+  - **実装内容**:
+    - `src/gemio/project/base.py`: 未使用となった `_matches_file_pattern()` を削除し、共通ヘルパー `_validate_and_resolve_target_paths()` / `_iter_target_files()` を追加。
+    - `Project.search_text(pattern, target_paths=None, case_sensitive=True)` および `Project.count_lines(target_paths=None)` へシグネチャを統一。
+    - `target_paths=None` で `["."]` 相当、空リスト・非リスト・非文字列要素・存在しないパス・除外ディレクトリ・セキュリティ違反が 1 件でも含まれれば Fail-Fast で `[ERROR]` 返却、解決済みパス基準で重複排除、指定順（ディレクトリ内は BFS・ファイル名昇順）、`target_paths` 要素数上限なし、バイナリ直接指定時は `search_text` で無言スキップ／`count_lines` で `skipped_files` 計上、上限超過時の `notice` をフォルダ・ファイル単位集計＋`target_paths` 案内に更新。
+    - `src/gemio/project/prompts.py`: 省略通知時の掘り下げ案内へ `target_paths` を追記。
+  - **テスト・ドキュメント同期**:
+    - `tests/test_project_base.py`: `search_text` / `count_lines` の単体・複数・混在・重複排除・バイナリ直接指定・Fail-Fast・旧引数廃止・上限超過通知のテストを更新・拡充。
+    - `manuals/07_ARCHITECTURE_REFERENCE.md`・`docs/design/008_project_exploration_tools.md`・`docs/PROJECT_SUMMARY.md` を同期。
