@@ -674,6 +674,84 @@ class Project:
         except Exception as e:
             return f"[ERROR] ファイルの書き込み中にエラーが発生しました: {str(e)}"
 
+    def append_file(
+        self,
+        file_path: str,
+        content: str,
+        ensure_newline: bool = True,
+    ) -> str:
+        """
+        既存ファイルの末尾にテキストを追記します。
+        ファイルが存在しない場合はエラーになります（新規作成は write_file を使用してください）。
+        Args:
+            file_path: 追記対象の既存ファイルパス。
+            content: ファイル末尾に追記するテキスト。
+            ensure_newline: True の場合、既存ファイルが空でなく末尾が改行で終わっておらず、
+                かつ content の先頭も改行でない場合に改行を自動補完します（デフォルトは True）。
+        Returns:
+            成功または失敗のメッセージ。
+        """
+        try:
+            self._check_circuit_breaker()
+            resolved_path = self._verify_and_get_path(file_path, is_write=True)
+
+            if not isinstance(content, str) or content == "":
+                return "[ERROR] 追記する content が空のため処理できません。"
+
+            if not isinstance(ensure_newline, bool):
+                return "[ERROR] ensure_newline は bool 値（True/False）で指定してください。"
+
+            if not resolved_path.exists():
+                return (
+                    f"[ERROR] ファイルが存在しません: {file_path}。"
+                    "新規ファイルを作成する場合は write_file を使用してください。"
+                )
+
+            if not resolved_path.is_file():
+                return f"[ERROR] 指定されたパスはファイルではありません: {file_path}"
+
+            raw_bytes = resolved_path.read_bytes()
+            if b"\x00" in raw_bytes:
+                return f"[ERROR] バイナリファイルには追記できません: {file_path}"
+            try:
+                existing_text = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                return f"[ERROR] 非UTF-8ファイルには追記できません: {file_path}"
+
+            separator = ""
+            if (
+                ensure_newline
+                and existing_text
+                and not existing_text.endswith("\n")
+                and not content.startswith(("\n", "\r"))
+            ):
+                crlf_count = existing_text.count("\r\n")
+                lf_only_count = existing_text.count("\n") - crlf_count
+                separator = "\r\n" if crlf_count > lf_only_count else "\n"
+
+            summary = summarize_text_for_display(content, max_lines=10, max_chars=500)
+            action_desc = (
+                f"ファイルへの追記: {file_path}\n"
+                f"  {summary}"
+            )
+
+            if not self._confirm(action_desc):
+                return (
+                    "[ERROR] ユーザーによってファイルへの追記操作が拒否されました。"
+                    "勝手な判断で変更を行わず、一度作業を止めてユーザーに変更内容や意図を説明し、承認を求めてください。"
+                )
+
+            with resolved_path.open("a", encoding="utf-8", newline="") as f:
+                f.write(separator + content)
+
+            if separator:
+                return f"成功: '{file_path}' の末尾に改行を補完して追記しました。"
+            return f"成功: '{file_path}' の末尾に追記しました。"
+        except AgentExecutionAborted:
+            raise
+        except Exception as e:
+            return f"[ERROR] ファイルへの追記中にエラーが発生しました: {str(e)}"
+
     def read_file(
         self,
         file_path: str,
@@ -1679,6 +1757,7 @@ class Project:
         """AIエージェントに提供する基本ツール関数のリストを返します。"""
         return [
             self.write_file,
+            self.append_file,
             self.read_file,
             self.read_file_tail,
             self.create_directory,
@@ -1742,9 +1821,10 @@ class Project:
             ),
             Toolset.from_callables(
                 name="project_write",
-                description="ファイルやディレクトリの作成・編集・置換・移動・コピー・削除を行う変更ツールセット",
+                description="ファイルやディレクトリの作成・追記・編集・置換・移動・コピー・削除を行う変更ツールセット",
                 funcs=[
                     self.write_file,
+                    self.append_file,
                     self.search_and_replace_file,
                     self.create_directory,
                     self.rename_path,

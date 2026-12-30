@@ -596,6 +596,8 @@ def test_developer_project_get_system_instruction_includes_sandbox_addon(tmp_pat
     assert PROJECT_SYSTEM_INSTRUCTION.strip() in inst
     assert DEVELOPER_PROJECT_INSTRUCTION.strip() in inst
     assert "run_sandbox_command" in inst
+    assert "append_file" in inst
+    assert "project_write" in inst
     assert ".gemio/" in inst
     assert "/search" not in inst
 

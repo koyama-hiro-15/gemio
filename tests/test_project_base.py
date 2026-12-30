@@ -1022,3 +1022,170 @@ def test_shared_circuit_breaker_between_project_and_tool_guard(tmp_path):
     assert cb.pending is False
     assert "成功" in provider.execute("write_file", {"file_path": "c.txt", "content": "ok"})
     assert provider.execute("ext_action", {"msg": "ok"}) == "ext:ok"
+
+
+def test_append_file_basic_and_newline_handling(temp_project):
+    """append_file の基本追記、改行自動補完、ensure_newline=False、CRLF保持、空ファイル追記を確認"""
+    # 末尾改行あり -> 余計な改行を入れずにそのまま追記
+    temp_project.write_file("with_nl.txt", "line1\n")
+    res = temp_project.append_file("with_nl.txt", "line2\n")
+    assert "成功" in res
+    assert "改行を補完" not in res
+    assert (temp_project.project_path / "with_nl.txt").read_bytes() == b"line1\nline2\n"
+
+    # 末尾改行なし + ensure_newline=True（既定） -> \n を自動補完
+    temp_project.write_file("no_nl.txt", "line1")
+    res_auto = temp_project.append_file("no_nl.txt", "line2")
+    assert "改行を補完" in res_auto
+    assert (temp_project.project_path / "no_nl.txt").read_bytes() == b"line1\nline2"
+
+    # 末尾改行なしでも content 先頭が \n / \r の場合は二重改行にしない
+    temp_project.write_file("leading_nl.txt", "line1")
+    res_lead = temp_project.append_file("leading_nl.txt", "\nline2")
+    assert "成功" in res_lead
+    assert "改行を補完" not in res_lead
+    assert (temp_project.project_path / "leading_nl.txt").read_bytes() == b"line1\nline2"
+
+    temp_project.write_file("leading_crlf.txt", "line1")
+    res_lead_crlf = temp_project.append_file("leading_crlf.txt", "\r\nline2")
+    assert "成功" in res_lead_crlf
+    assert "改行を補完" not in res_lead_crlf
+    assert (temp_project.project_path / "leading_crlf.txt").read_bytes() == b"line1\r\nline2"
+
+    # 末尾改行なし + ensure_newline=False -> そのまま連結
+    temp_project.write_file("raw.txt", "hello")
+    res_raw = temp_project.append_file("raw.txt", " world", ensure_newline=False)
+    assert "成功" in res_raw
+    assert "改行を補完" not in res_raw
+    assert (temp_project.project_path / "raw.txt").read_bytes() == b"hello world"
+
+    # CRLF 主体の既存ファイル -> \r\n を自動補完（既存部分は維持）
+    crlf_path = temp_project.project_path / "crlf.txt"
+    crlf_path.write_bytes(b"row1\r\nrow2\r\nrow3")
+    res_crlf = temp_project.append_file("crlf.txt", "row4\r\n")
+    assert "改行を補完" in res_crlf
+    assert crlf_path.read_bytes() == b"row1\r\nrow2\r\nrow3\r\nrow4\r\n"
+
+    # 空ファイル -> 先頭に改行を入れずそのまま追記
+    temp_project.write_file("empty.txt", "")
+    res_empty = temp_project.append_file("empty.txt", "first line\n")
+    assert "成功" in res_empty
+    assert "改行を補完" not in res_empty
+    assert (temp_project.project_path / "empty.txt").read_bytes() == b"first line\n"
+
+
+def test_append_file_errors_and_security(temp_project):
+    """append_file の未存在・ディレクトリ・空 content・不正引数・バイナリ/非UTF-8・機密/保護領域拒否を確認"""
+    temp_project.write_file("ok.txt", "hello")
+    temp_project.create_directory("subdir")
+    (temp_project.project_path / "bin.dat").write_bytes(b"abc\x00def")
+    (temp_project.project_path / "cp932.txt").write_bytes("日本語".encode("cp932"))
+    (temp_project.project_path / ".env").write_text("SECRET=DUMMY_VAL\n", encoding="utf-8")
+    gemio_dir = temp_project.project_path / ".gemio"
+    gemio_dir.mkdir(parents=True, exist_ok=True)
+    (gemio_dir / "config.txt").write_text("x", encoding="utf-8")
+
+    # 未存在ファイル -> [ERROR] かつ write_file 案内、ファイルは作成されない
+    res_missing = temp_project.append_file("missing.txt", "hello")
+    assert "[ERROR]" in res_missing
+    assert "write_file" in res_missing
+    assert not (temp_project.project_path / "missing.txt").exists()
+
+    # ディレクトリ
+    assert "[ERROR]" in temp_project.append_file("subdir", "hello")
+
+    # 空 content / 非文字列 content / 非 bool ensure_newline
+    assert "[ERROR]" in temp_project.append_file("ok.txt", "")
+    assert "[ERROR]" in temp_project.append_file("ok.txt", None)  # type: ignore[arg-type]
+    assert "[ERROR]" in temp_project.append_file("ok.txt", "x", ensure_newline="yes")  # type: ignore[arg-type]
+
+    # バイナリ / 非 UTF-8
+    res_bin = temp_project.append_file("bin.dat", "text")
+    assert "[ERROR]" in res_bin
+    assert "バイナリ" in res_bin
+    res_non_utf8 = temp_project.append_file("cp932.txt", "text")
+    assert "[ERROR]" in res_non_utf8
+    assert "UTF-8" in res_non_utf8
+
+    # セキュリティ境界（.env / .gemio / パストラバーサル）
+    assert "SECURITY_ALERT" in temp_project.append_file(".env", "EXTRA=1")
+    assert "SECURITY_ALERT" in temp_project.append_file(".env", "")
+    assert "SECURITY_ALERT" in temp_project.append_file(".gemio/config.txt", "y")
+    assert "SECURITY_ALERT" in temp_project.append_file("../outside.txt", "z")
+
+
+def test_append_file_approval_modes_and_circuit_breaker(tmp_path):
+    """append_file の NORMAL/EDIT/TRUST 承認制御、拒否、サーキットブレーカー、Abort再送出を確認"""
+    # NORMAL: 確認あり（承認 -> 成功、拒否 -> 保留 -> 次回変更で遮断）
+    prompts: list[str] = []
+    decisions = iter(["y", "n"])
+
+    def cb_normal(desc: str) -> str:
+        prompts.append(desc)
+        return next(decisions)
+
+    proj_normal = Project(
+        str(tmp_path),
+        approval_mode=APPROVAL_MODE_NORMAL,
+        approval_callback=cb_normal,
+    )
+    (tmp_path / "target.txt").write_text("base\n", encoding="utf-8")
+
+    assert "成功" in proj_normal.append_file("target.txt", "added\n")
+    assert len(prompts) == 1
+    assert "ファイルへの追記: target.txt" in prompts[0]
+
+    res_rej = proj_normal.append_file("target.txt", "blocked\n")
+    assert "[ERROR]" in res_rej and "拒否" in res_rej
+    assert (tmp_path / "target.txt").read_text(encoding="utf-8") == "base\nadded\n"
+    assert proj_normal._rejection_pending is True
+
+    with pytest.raises(AgentExecutionAborted):
+        proj_normal.append_file("target.txt", "force\n")
+    assert proj_normal._rejection_pending is False
+
+    # Abort 選択時は例外を再送出すること
+    proj_abort = Project(
+        str(tmp_path),
+        approval_mode=APPROVAL_MODE_NORMAL,
+        approval_callback=lambda desc: "a",
+    )
+    with pytest.raises(AgentExecutionAborted):
+        proj_abort.append_file("target.txt", "abort\n")
+
+    # EDIT: 自動承認（WRITE_LOCAL のため確認コールバック未呼び出し）
+    edit_calls: list[str] = []
+    proj_edit = Project(
+        str(tmp_path),
+        approval_mode=APPROVAL_MODE_EDIT,
+        approval_callback=lambda desc: edit_calls.append(desc) or "n",
+    )
+    assert "成功" in proj_edit.append_file("target.txt", "from_edit\n")
+    assert edit_calls == []
+    assert (tmp_path / "target.txt").read_text(encoding="utf-8") == "base\nadded\nfrom_edit\n"
+
+    # TRUST: 自動承認
+    trust_calls: list[str] = []
+    proj_trust = Project(
+        str(tmp_path),
+        approval_mode=APPROVAL_MODE_TRUST,
+        approval_callback=lambda desc: trust_calls.append(desc) or "n",
+    )
+    assert "成功" in proj_trust.append_file("target.txt", "from_trust\n")
+    assert trust_calls == []
+    assert (tmp_path / "target.txt").read_text(encoding="utf-8") == (
+        "base\nadded\nfrom_edit\nfrom_trust\n"
+    )
+
+
+def test_append_file_registered_in_project_write_toolset(temp_project):
+    """append_file が agent_tools() と project_write ツールセットに WRITE_LOCAL で登録されていること"""
+    from gemio.core.tools import ApprovalRequirement
+
+    tool_names = [fn.__name__ for fn in temp_project.agent_tools()]
+    assert "append_file" in tool_names
+
+    write_ts = next(ts for ts in temp_project.agent_toolsets() if ts.name == "project_write")
+    append_spec = next(spec for spec in write_ts.tools if spec.name == "append_file")
+    assert write_ts.get_effective_policy(append_spec).approval == ApprovalRequirement.WRITE_LOCAL
+    assert "追記" in write_ts.description

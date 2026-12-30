@@ -737,3 +737,13 @@
   - **テスト・ドキュメント同期**:
     - `tests/test_project_base.py`: `search_text` / `count_lines` の単体・複数・混在・重複排除・バイナリ直接指定・Fail-Fast・旧引数廃止・上限超過通知のテストを更新・拡充。
     - `manuals/07_ARCHITECTURE_REFERENCE.md`・`docs/design/008_project_exploration_tools.md`・`docs/PROJECT_SUMMARY.md` を同期。
+- **2026年12月30日**: ファイル追記専用ツール `Project.append_file` の追加（`v0.5.0` 据え置き）
+  - **背景・目的**:
+    - 明確な追記用ツールがなかったため、開発者モード時に AI が `run_sandbox_command`（`cat >>`）を使って追記し、EDIT モードでの都度承認やリダイレクト誤記リスクが生じていた。また、`read_file_tail` + `search_and_replace_file` での代替は2ターン消費・重複出力・末尾一致失敗・空ファイル非対応の課題があったため、独立した追記専用ツールを追加した。
+  - **実装内容**:
+    - `src/gemio/project/base.py`: `Project.append_file(file_path, content, ensure_newline=True)` を新設し、`agent_tools()` および `project_write` ツールセット（説明文に「追記」を追加、`WRITE_LOCAL`）へ登録。サーキットブレーカー・パス/保護領域検証・空 `content` / 非 `bool` 引数 / 未存在ファイル（`write_file` 案内）/ ディレクトリ / バイナリ（NULバイト）・非UTF-8 のエラー拒否を実装。`ensure_newline=True` 時は末尾改行なし かつ 追記先頭も改行でない場合のみ自動補完（CRLF 主体なら `\r\n`、それ以外は `\n`）。追記は `open("a", encoding="utf-8", newline="")` で実行。
+    - `src/gemio/project/prompts.py`: `DEVELOPER_PROJECT_INSTRUCTION` に「ファイルの作成・編集・追記・削除は `run_sandbox_command`（`cat` やリダイレクト等）ではなく `project_write` の専用ツールを使用する」旨の1行を追記。
+  - **テスト・ドキュメント同期**:
+    - `tests/test_project_base.py`: `append_file` の基本動作・改行補完（LF/CRLF/先頭改行/空ファイル/`ensure_newline=False`）・エラー・セキュリティ境界・NORMAL/EDIT/TRUST 承認・サーキットブレーカー・Abort 再送出・ツールセット登録の単体テスト4件を追加。
+    - `tests/test_project_developer.py`: `DEVELOPER_PROJECT_INSTRUCTION` への `append_file` / `project_write` 記載検証を追加。
+    - `manuals/06_SKILLS_AND_TOOLS_MANUAL.md`・`manuals/07_ARCHITECTURE_REFERENCE.md`・`docs/PROJECT_SUMMARY.md` を同期し、全 525 テスト PASS（初回 `pytest -n 4` で既存 523 件 PASS、テスト修正後に対象 5 モジュール 67 件 PASS）を確認。

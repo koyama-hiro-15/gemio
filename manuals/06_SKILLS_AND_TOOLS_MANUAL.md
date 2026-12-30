@@ -334,7 +334,7 @@ python -m gemio . --dev --dynamic-tools
 | **`project_interaction`** | 常時有効 (`always_active`) | `ask_user` |
 | **`project_explore`** | 要リクエスト | `get_structure`, `find_files`, `search_text`, `count_lines` |
 | **`project_read`** | 要リクエスト | `read_file`, `read_file_tail`, `read_files_batch`, `syntax_check` |
-| **`project_write`** | 要リクエスト | `write_file`, `search_and_replace_file`, `create_directory`, `rename_path`, `copy_file`, `delete_path` |
+| **`project_write`** | 要リクエスト | `write_file`, `append_file`, `search_and_replace_file`, `create_directory`, `rename_path`, `copy_file`, `delete_path` |
 | **`sandbox`** *(※`--dev` 時のみ)* | 要リクエスト | `run_sandbox_command` |
 | **`ext_<ファイル名>`** *(※カスタム)* | デフォルトは要リクエスト | `~/.gemio/tools/` または `.gemio/tools/` で `agent_tools` 公開した関数群 |
 
@@ -407,3 +407,4 @@ Skills やカスタムツールのローダーは、ホストOSの絶対パス�
 | 2026-12-23 | AI Agent | 運用中 | ツール仕様改修（`get_current_datetime` 統合、`preview_file` 廃止）に伴い、動的ツールセット初期構成および標準ツールセット一覧（`datetime`, `project_read`）を最新構成へ更新。 |
 | 2026-12-29 | AI Agent | 運用中 | `project_read` ツールセットに末尾読み込み専用ツール `read_file_tail` を追加し、一覧表を同期。 |
 | 2026-12-30 | AI Agent | 運用中 | 未使用の `get_file_metadata` を廃止し、代替の行数集計ツール `count_lines` を `project_explore` ツールセットへ反映。 |
+| 2026-12-30 | AI Agent | 運用中 | `project_write` ツールセットに既存ファイル末尾への追記専用ツール `append_file` を追加し、一覧表を同期。 |
