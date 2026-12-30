@@ -144,6 +144,11 @@ MAX_BATCH_TOTAL_CHARS = 80_000
 MAX_COUNT_LINES_FILES = 200
 MAX_LINE_COUNT_FILE_BYTES = 10 * 1024 * 1024
 
+# syntax_check の対象ファイル上限件数および 1 ファイルあたりのサイズ上限（10MB）
+MAX_SYNTAX_CHECK_FILES = 200
+MAX_SYNTAX_CHECK_FILE_BYTES = 10 * 1024 * 1024
+SYNTAX_CHECK_EXTENSIONS = (".py", ".pyi")
+
 
 def _take_lines_within_chars(
     lines: list[str],
@@ -1655,38 +1660,128 @@ class Project:
                 results[file_path] = f"[ERROR] 読み込み中にエラーが発生しました: {str(e)}"
         return results
 
-    def syntax_check(self, file_path: str) -> dict | str:
+    @staticmethod
+    def _check_single_python_syntax(
+        resolved_path: Path,
+        rel_path_str: str,
+    ) -> dict | None:
         """
-        指定されたPythonファイルの構文チェック（ast.parseによる静的検証）を行います。
-        外部プロセスを起動せず安全に文法エラーを検査します。
-        Args:
-            file_path: 対象のPythonファイルパス。
-        Returns:
-            構文が正常な場合は {'result': True, 'details': None}、
-            構文エラーの場合はエラー詳細情報の辞書、またはエラーメッセージ文字列。
+        単一の解決済みファイルを UTF-8 Python ソースとして ast.parse で静的検証します。
+        正常な場合は None、エラーがある場合は error_type / message 等を含む詳細辞書を返します。
         """
         try:
-            resolved_path = self._verify_and_get_path(file_path, is_write=False)
-            if not resolved_path.exists():
-                return f"[ERROR] ファイルが存在しません: {file_path}"
-            if not resolved_path.is_file():
-                return f"[ERROR] 指定されたパスはファイルではありません: {file_path}"
-
-            code = resolved_path.read_text(encoding="utf-8")
-            try:
-                ast.parse(code, filename=file_path)
-                return {"result": True, "details": None}
-            except SyntaxError as e:
+            stat = resolved_path.stat()
+            if stat.st_size > MAX_SYNTAX_CHECK_FILE_BYTES:
                 return {
-                    "result": False,
-                    "details": {
-                        "error_type": type(e).__name__,
-                        "message": e.msg,
-                        "lineno": e.lineno,
-                        "offset": e.offset,
-                        "text": e.text,
-                    },
+                    "error_type": "FileTooLarge",
+                    "message": (
+                        f"ファイルサイズが上限（{MAX_SYNTAX_CHECK_FILE_BYTES} バイト）を"
+                        f"超えています（{stat.st_size} バイト）。"
+                    ),
                 }
+
+            raw_bytes = resolved_path.read_bytes()
+            if b"\x00" in raw_bytes:
+                return {
+                    "error_type": "ValueError",
+                    "message": "ソースコードにNULバイトが含まれています。",
+                }
+
+            code = raw_bytes.decode("utf-8")
+            ast.parse(code, filename=rel_path_str)
+            return None
+        except SyntaxError as e:
+            return {
+                "error_type": type(e).__name__,
+                "message": e.msg,
+                "lineno": e.lineno,
+                "offset": e.offset,
+                "text": e.text,
+            }
+        except UnicodeDecodeError as e:
+            return {
+                "error_type": type(e).__name__,
+                "message": f"UTF-8としてデコードできません: {e}",
+            }
+        except Exception as e:
+            return {
+                "error_type": type(e).__name__,
+                "message": str(e),
+            }
+
+    def syntax_check(
+        self,
+        target_paths: list[str] | None = None,
+    ) -> dict | str:
+        """
+        指定したPythonファイル・ディレクトリ群、またはプロジェクト全体のPythonファイル（.py / .pyi）の
+        構文チェック（ast.parseによる静的検証）を行います。
+        外部プロセスを起動せず安全に文法エラーを検査します。
+        （.git や node_modules, .venv 等の除外領域や機密ファイルは自動スキップされます）
+        Args:
+            target_paths: 検証対象のファイルまたはディレクトリパスのリスト（単体・複数・混在可。
+                例: ["src/main.py"] や ["src", "tests/test_main.py"]）。
+                ファイル単体を明示指定した場合は拡張子を問わず検査し、ディレクトリ走査時は .py / .pyi を対象にします。
+                省略時（None）はプロジェクト全体（"."）を再帰走査します。
+        Returns:
+            構文チェック結果の辞書（result, checked_files, passed_files, failed_files, errors。
+            対象0件または上限超過時のみ notice を含む）、またはエラーメッセージ文字列。
+        """
+        try:
+            resolved_targets = self._validate_and_resolve_target_paths(target_paths)
+            if isinstance(resolved_targets, str):
+                return resolved_targets
+
+            explicit_files = {p for p in resolved_targets if p.is_file()}
+            checked_files = 0
+            passed_files = 0
+            failed_files = 0
+            errors: dict[str, dict] = {}
+            omitted_counts: dict[str, int] = {}
+            total_omitted = 0
+
+            for resolved_file, rel_proj, group_dir in self._iter_target_files(resolved_targets):
+                if (
+                    resolved_file not in explicit_files
+                    and resolved_file.suffix.lower() not in SYNTAX_CHECK_EXTENSIONS
+                ):
+                    continue
+
+                if checked_files >= MAX_SYNTAX_CHECK_FILES:
+                    omitted_counts[group_dir] = omitted_counts.get(group_dir, 0) + 1
+                    total_omitted += 1
+                    continue
+
+                rel_path_str = str(rel_proj)
+                checked_files += 1
+                err_detail = self._check_single_python_syntax(resolved_file, rel_path_str)
+                if err_detail is None:
+                    passed_files += 1
+                else:
+                    failed_files += 1
+                    errors[rel_path_str] = err_detail
+
+            result: dict = {
+                "result": failed_files == 0,
+                "checked_files": checked_files,
+                "passed_files": passed_files,
+                "failed_files": failed_files,
+                "errors": errors,
+            }
+            if checked_files == 0:
+                result["notice"] = "指定されたパスに検査対象のPythonファイルが見つかりませんでした。"
+            elif total_omitted > 0:
+                folder_summary = self._format_omitted_folder_summary(omitted_counts)
+                result["notice"] = (
+                    f"[省略通知] 対象ファイル数が上限（{MAX_SYNTAX_CHECK_FILES}件）に達したため、"
+                    f"先頭 {MAX_SYNTAX_CHECK_FILES} 件のみ検査し、残り {total_omitted} 件を省略しました"
+                    f"（result / checked_files / passed_files / failed_files は検査済みの "
+                    f"{MAX_SYNTAX_CHECK_FILES} 件のみの結果です）。"
+                    f"未検査ファイルが残っているフォルダ・ファイル: {folder_summary} "
+                    "-> 漏れなく確認するには syntax_check(target_paths=['フォルダパスまたはファイルパス']) "
+                    "のように target_paths で絞り込んでください。"
+                )
+            return result
         except Exception as e:
             return f"[ERROR] 構文チェックの実行に失敗しました: {str(e)}"
 

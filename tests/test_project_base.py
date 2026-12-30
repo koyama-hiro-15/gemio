@@ -299,21 +299,120 @@ def test_preview_file_is_removed(temp_project):
 
 
 def test_syntax_check_valid_and_invalid_python(temp_project):
-    """syntax_check が外部プロセスを起動せずPythonファイルの構文エラー有無を正確に判定すること"""
+    """syntax_check が単体・複数のPythonファイルの構文エラー有無を正確に判定し、エラー詳細のみ返すこと"""
     temp_project.write_file("valid.py", "def foo():\n    return 42\n")
-    valid_res = temp_project.syntax_check(file_path="valid.py")
-    assert valid_res == {"result": True, "details": None}
+    valid_res = temp_project.syntax_check(target_paths=["valid.py"])
+    assert valid_res == {
+        "result": True,
+        "checked_files": 1,
+        "passed_files": 1,
+        "failed_files": 0,
+        "errors": {},
+    }
 
     temp_project.write_file("invalid.py", "def foo(\n")
-    invalid_res = temp_project.syntax_check(file_path="invalid.py")
-    assert invalid_res["result"] is False
-    assert "lineno" in invalid_res["details"]
+    mixed_res = temp_project.syntax_check(target_paths=["valid.py", "invalid.py"])
+    assert mixed_res["result"] is False
+    assert mixed_res["checked_files"] == 2
+    assert mixed_res["passed_files"] == 1
+    assert mixed_res["failed_files"] == 1
+    assert list(mixed_res["errors"].keys()) == ["invalid.py"]
+    assert mixed_res["errors"]["invalid.py"]["error_type"] == "SyntaxError"
+    assert "lineno" in mixed_res["errors"]["invalid.py"]
+    assert "notice" not in mixed_res
 
-    missing_res = temp_project.syntax_check(file_path="missing.py")
-    assert "[ERROR]" in missing_res and "missing.py" in missing_res
-
+    # 旧引数名は受け付けない
+    with pytest.raises(TypeError):
+        temp_project.syntax_check(file_path="valid.py")
     with pytest.raises(TypeError):
         temp_project.syntax_check(module_file_path="valid.py")
+
+
+def test_syntax_check_directories_extensions_and_dedup(temp_project):
+    """ディレクトリ走査時は .py/.pyi のみ、明示指定時は拡張子不問で検査し、重複排除・0件通知が動作すること"""
+    temp_project.write_file("pkg/a.py", "x = 1\n")
+    temp_project.write_file("pkg/b.pyi", "def bar(x: int) -> str: ...\n")
+    temp_project.write_file("pkg/readme.md", "not python syntax !!!\n")
+    temp_project.write_file("scripts/run_tool", "print('ok')\n")
+    temp_project.write_file("docs/guide.md", "# guide\n")
+
+    # 省略時はプロジェクト全体の .py / .pyi（scripts/run_tool は非対象）
+    all_res = temp_project.syntax_check()
+    assert all_res == {
+        "result": True,
+        "checked_files": 2,
+        "passed_files": 2,
+        "failed_files": 0,
+        "errors": {},
+    }
+
+    # ファイルと親ディレクトリ混在 + 重複指定 + 拡張子なしスクリプトの明示指定
+    mixed_res = temp_project.syntax_check(
+        target_paths=["pkg/a.py", "pkg", "scripts/run_tool"]
+    )
+    assert mixed_res == {
+        "result": True,
+        "checked_files": 3,
+        "passed_files": 3,
+        "failed_files": 0,
+        "errors": {},
+    }
+
+    # 対象 Python ファイルが 0 件の場合
+    zero_res = temp_project.syntax_check(target_paths=["docs"])
+    assert zero_res["result"] is True
+    assert zero_res["checked_files"] == 0
+    assert zero_res["passed_files"] == 0
+    assert zero_res["failed_files"] == 0
+    assert zero_res["errors"] == {}
+    assert "見つかりませんでした" in zero_res["notice"]
+
+
+def test_syntax_check_file_errors_limits_and_security(temp_project, monkeypatch):
+    """非UTF-8/NULバイト/サイズ超過のfailed計上、上限省略通知、Fail-Fast・セキュリティ境界を確認"""
+    import gemio.project.base as base_mod
+
+    temp_project.write_file("ok.py", "x = 1\n")
+    (temp_project.project_path / "cp932.py").write_bytes("# 日本語\n".encode("cp932"))
+    (temp_project.project_path / "nul.py").write_bytes(b"x = 1\x00\n")
+    (temp_project.project_path / "big.py").write_text("y = 2\n" * 10, encoding="utf-8")
+
+    monkeypatch.setattr(base_mod, "MAX_SYNTAX_CHECK_FILE_BYTES", 20)
+    err_res = temp_project.syntax_check(
+        target_paths=["ok.py", "cp932.py", "nul.py", "big.py"]
+    )
+    assert err_res["result"] is False
+    assert err_res["checked_files"] == 4
+    assert err_res["passed_files"] == 1
+    assert err_res["failed_files"] == 3
+    assert err_res["errors"]["cp932.py"]["error_type"] == "UnicodeDecodeError"
+    assert err_res["errors"]["nul.py"]["error_type"] == "ValueError"
+    assert err_res["errors"]["big.py"]["error_type"] == "FileTooLarge"
+
+    # 上限件数超過 -> 検査済み件数のみ集計し [省略通知] に未検査フォルダ内訳を付与
+    monkeypatch.setattr(base_mod, "MAX_SYNTAX_CHECK_FILE_BYTES", 10 * 1024 * 1024)
+    monkeypatch.setattr(base_mod, "MAX_SYNTAX_CHECK_FILES", 2)
+    temp_project.write_file("more/m1.py", "a = 1\n")
+    temp_project.write_file("more/m2.py", "b = 2\n")
+    limit_res = temp_project.syntax_check(target_paths=["ok.py", "more"])
+    assert limit_res["result"] is True
+    assert limit_res["checked_files"] == 2
+    assert limit_res["passed_files"] == 2
+    assert limit_res["failed_files"] == 0
+    assert "[省略通知]" in limit_res["notice"]
+    assert "more" in limit_res["notice"]
+    assert "syntax_check(target_paths=" in limit_res["notice"]
+
+    # Fail-Fast: 未存在 / 空リスト / 非リスト / 非文字列 / 除外ディレクトリ / 機密ファイル / トラバーサル
+    assert "[ERROR]" in temp_project.syntax_check(target_paths=["ok.py", "missing.py"])
+    assert "[ERROR]" in temp_project.syntax_check(target_paths=[])
+    assert "[ERROR]" in temp_project.syntax_check(target_paths="ok.py")  # type: ignore[arg-type]
+    assert "[ERROR]" in temp_project.syntax_check(target_paths=[123])  # type: ignore[list-item]
+    (temp_project.project_path / ".venv").mkdir(exist_ok=True)
+    assert "[ERROR]" in temp_project.syntax_check(target_paths=[".venv"])
+    (temp_project.project_path / ".env").write_text("SECRET=DUMMY_VAL\n", encoding="utf-8")
+    assert "SECURITY_ALERT" in temp_project.syntax_check(target_paths=["ok.py", ".env"])
+    assert "SECURITY_ALERT" in temp_project.syntax_check(target_paths=["../outside.py"])
 
 
 def test_search_text_line_number_target_paths_and_case_sensitivity(temp_project):

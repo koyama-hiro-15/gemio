@@ -747,3 +747,12 @@
     - `tests/test_project_base.py`: `append_file` の基本動作・改行補完（LF/CRLF/先頭改行/空ファイル/`ensure_newline=False`）・エラー・セキュリティ境界・NORMAL/EDIT/TRUST 承認・サーキットブレーカー・Abort 再送出・ツールセット登録の単体テスト4件を追加。
     - `tests/test_project_developer.py`: `DEVELOPER_PROJECT_INSTRUCTION` への `append_file` / `project_write` 記載検証を追加。
     - `manuals/06_SKILLS_AND_TOOLS_MANUAL.md`・`manuals/07_ARCHITECTURE_REFERENCE.md`・`docs/PROJECT_SUMMARY.md` を同期し、全 525 テスト PASS（初回 `pytest -n 4` で既存 523 件 PASS、テスト修正後に対象 5 モジュール 67 件 PASS）を確認。
+- **2026年12月30日**: `Project.syntax_check` の複数指定対応（`target_paths` 統一型）（`v0.5.0` 据え置き）
+  - **背景・目的**:
+    - 実装＋テストなど複数 Python ファイルを修正した際、逐次呼び出しによる往復ターン浪費や表示の冗長化が生じていたため、`search_text` / `count_lines` と同じ `target_paths` 統一型へ刷新し、非開発者モードでのディレクトリ／プロジェクト全体の一括構文検証も可能にした。
+  - **実装内容**:
+    - `src/gemio/project/base.py`: `MAX_SYNTAX_CHECK_FILES = 200`・`MAX_SYNTAX_CHECK_FILE_BYTES = 10 * 1024 * 1024`・`SYNTAX_CHECK_EXTENSIONS = (".py", ".pyi")` および静的ヘルパー `_check_single_python_syntax()` を追加。`syntax_check(self, target_paths: list[str] | None = None)` へ刷新し、`_validate_and_resolve_target_paths` / `_iter_target_files` を共通利用。ディレクトリ走査時は `.py`/`.pyi` のみ、明示指定ファイルは拡張子不問で検査し、非 UTF-8 / NUL バイト / サイズ超過も `failed_files`・`errors` へ計上。戻り値をサマリー型（`result`, `checked_files`, `passed_files`, `failed_files`, `errors`、0件時・上限超過時のみ `notice`）へ変更。
+    - `src/gemio/project/prompts.py`: `PROJECT_SYSTEM_INSTRUCTION` の `syntax_check` ルールに「複数ファイル修正時は `target_paths` でまとめて指定可能」を補足。
+  - **テスト・ドキュメント同期**:
+    - `tests/test_project_base.py`: 既存 `test_syntax_check_valid_and_invalid_python` を新仕様へ更新し、ディレクトリ／拡張子／重複排除／0件通知および異常ファイル／上限省略通知／Fail-Fast／セキュリティ境界のテスト2件を追加。
+    - `manuals/07_ARCHITECTURE_REFERENCE.md`・`docs/PROJECT_SUMMARY.md` を同期し、全 527 テスト PASS を確認。
