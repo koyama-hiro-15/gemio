@@ -34,6 +34,7 @@ classifiers = [
 ]
 dependencies = [
     "google-genai",
+    "mcp",
     "openai",
     "rich",
     "textual",
