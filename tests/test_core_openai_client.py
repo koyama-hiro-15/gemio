@@ -32,6 +32,7 @@ from gemio.core.openai_client import (
     DEFAULT_OPENAI_TIMEOUT,
     OpenAICompatClient,
 )
+from gemio.core.tools import attach_explicit_tool_schema
 
 
 def _make_httpx_response(status_code: int) -> httpx.Response:
@@ -1340,3 +1341,57 @@ def test_openai_client_list_available_models_empty_and_broken_iteration_and_cach
         assert [m.model_id for m in (client.get_cached_models() or [])] == ["model-b"]
         assert client.get_cached_model_info("model-b") is not None
 
+
+
+def test_openai_client_to_openai_kwargs_converts_explicit_tool_schemas_in_mixed_tools():
+    """
+    _to_openai_kwargs() が通常関数と明示スキーマ付き関数の混在 tools を
+    OpenAI tools 形式へ正しく変換し、返却辞書が元スキーマを汚染しないこと
+    """
+
+    def plain_tool(value: str) -> str:
+        """通常ツール"""
+        return value
+
+    def mcp_tool(**kwargs):
+        return kwargs
+
+    explicit_schema = {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string"},
+            "limit": {"type": "integer"},
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    }
+    attach_explicit_tool_schema(
+        mcp_tool,
+        name="mcp__demo__search",
+        description="デモ検索ツール",
+        parameters_json_schema=explicit_schema,
+    )
+
+    kwargs = OpenAICompatClient._to_openai_kwargs(
+        [ChatMessage.user("hello")],
+        GenerationConfig(tools=(plain_tool, mcp_tool)),
+        model="gpt-4o",
+    )
+    tools = kwargs["tools"]
+    assert len(tools) == 2
+
+    plain_fn = tools[0]["function"]
+    assert plain_fn["name"] == "plain_tool"
+    assert plain_fn["parameters"]["properties"]["value"] == {"type": "string"}
+    assert plain_fn["parameters"]["required"] == ["value"]
+
+    explicit_fn = tools[1]["function"]
+    assert explicit_fn["name"] == "mcp__demo__search"
+    assert explicit_fn["description"] == "デモ検索ツール"
+    assert explicit_fn["parameters"] == explicit_schema
+
+    # 返却辞書を変更しても元スキーマを汚染しないこと
+    explicit_fn["parameters"]["properties"]["query"]["type"] = "integer"
+    explicit_fn["parameters"]["properties"]["injected"] = {"type": "string"}
+    assert explicit_schema["properties"]["query"]["type"] == "string"
+    assert "injected" not in explicit_schema["properties"]

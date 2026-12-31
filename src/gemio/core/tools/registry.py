@@ -4,6 +4,7 @@
 """
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 import inspect
 import re
@@ -21,8 +22,9 @@ from gemio.core.tools.context import (
 )
 from gemio.core.tools.guard import ToolExecutionGuard
 from gemio.core.tools.policy import ApprovalRequirement, ToolPolicy
+from gemio.core.tools.schema import get_explicit_tool_schema
 
-TrustOrigin = Literal["builtin", "user_global", "project_local"]
+TrustOrigin = Literal["builtin", "user_global", "project_local", "mcp"]
 
 #: ツール実行エラーの概要メッセージに含める最大文字数（巨大な例外メッセージのトークン肥大を防止）。
 TOOL_ERROR_DETAIL_MAX_CHARS = 300
@@ -55,14 +57,100 @@ def _truncate_param_detail(text: str, *, limit: int = PARAM_DETAIL_MAX_CHARS) ->
     return text[:limit] + "...(省略)"
 
 
+def _extract_required_arg_names(raw_required: Any) -> list[str]:
+    """JSON Schema の `required` から文字列の必須引数名リストを安全に抽出します。"""
+    if isinstance(raw_required, (str, bytes, bytearray)):
+        return []
+    if isinstance(raw_required, (Sequence, set, frozenset)):
+        return [item for item in raw_required if isinstance(item, str)]
+    return []
+
+
+def _summarize_json_schema_type(prop_schema: Any) -> str:
+    """JSON Schema のプロパティ定義から AI 向けの短い型表現を生成します。"""
+    if not isinstance(prop_schema, dict):
+        return "any"
+
+    raw_type = prop_schema.get("type")
+    if isinstance(raw_type, list):
+        type_names = [str(item) for item in raw_type if isinstance(item, str)]
+        type_text = " | ".join(type_names) if type_names else "any"
+    elif isinstance(raw_type, str) and raw_type.strip():
+        type_text = raw_type.strip()
+    elif isinstance(prop_schema.get("anyOf"), list) or isinstance(
+        prop_schema.get("oneOf"), list
+    ):
+        branches = prop_schema.get("anyOf")
+        if not isinstance(branches, list):
+            branches = prop_schema.get("oneOf")
+        branch_types = [_summarize_json_schema_type(branch) for branch in branches]
+        type_text = " | ".join(branch_types) if branch_types else "any"
+    elif isinstance(prop_schema.get("enum"), list):
+        type_text = "enum"
+    else:
+        type_text = "any"
+
+    if raw_type == "array" and isinstance(prop_schema.get("items"), dict):
+        item_type = _summarize_json_schema_type(prop_schema["items"])
+        type_text = f"array[{item_type}]"
+    return type_text
+
+
+def _describe_explicit_tool_schema_signature(
+    parameters_json_schema: dict[str, Any],
+) -> str:
+    """明示的 JSON Schema から AI 向けの「受け付ける引数仕様」説明行一覧を構築します。"""
+    raw_properties = parameters_json_schema.get("properties")
+    properties = raw_properties if isinstance(raw_properties, dict) else {}
+    required_names = set(
+        _extract_required_arg_names(parameters_json_schema.get("required"))
+    )
+    additional_properties = parameters_json_schema.get("additionalProperties")
+
+    lines: list[str] = []
+    prop_items = list(properties.items())
+    if prop_items:
+        for idx, (prop_name, prop_schema) in enumerate(prop_items):
+            if idx >= MAX_SIGNATURE_PARAM_LINES:
+                lines.append(f"  - ほか {len(prop_items) - idx} 個のパラメータ（省略）")
+                break
+            type_text = _truncate_param_detail(
+                _summarize_json_schema_type(prop_schema)
+            )
+            requirement = "必須" if prop_name in required_names else "任意"
+            lines.append(f"  - {prop_name}: {type_text}（{requirement}）")
+
+        if additional_properties is False:
+            lines.append("  - 上記以外の追加キー引数は受け付けません")
+        elif additional_properties is True or isinstance(additional_properties, dict):
+            lines.append("  - 上記以外の追加キー引数も受け付けます")
+    else:
+        if additional_properties is True or isinstance(additional_properties, dict):
+            lines.append("  - 任意の追加キー引数を受け付けます")
+        else:
+            lines.append("  (引数なし: 空の引数辞書 `{}` で呼び出してください)")
+
+    return "\n".join(lines)
+
+
 def describe_callable_signature(func: Callable) -> str:
     """
     ツール関数のシグネチャから AI へ提示する「受け付ける引数仕様」説明行的な一覧を構築します。
+
+    明示的 JSON Schema（`get_explicit_tool_schema(func)`）が付与されている場合は
+    `parameters_json_schema` の `properties` / `required` / `additionalProperties` から
+    説明行を生成し、通常の Python 関数の場合は `inspect.signature()` を使用します。
 
     Returns:
         `- <名前>: <型注釈>（必須 / 任意・既定値=...）` 各行からなる文字列。
         シグネチャ取得が困難な特殊 callable の場合は取得不可を示す案内文字列を返します。
     """
+    explicit_schema = get_explicit_tool_schema(func)
+    if explicit_schema is not None:
+        return _describe_explicit_tool_schema_signature(
+            explicit_schema.parameters_json_schema
+        )
+
     try:
         sig = inspect.signature(func)
     except (TypeError, ValueError):
@@ -100,21 +188,79 @@ def describe_callable_signature(func: Callable) -> str:
     return "\n".join(lines)
 
 
+def _validate_explicit_tool_call_arguments(
+    tool_name: str,
+    target_fn: Callable,
+    parameters_json_schema: dict[str, Any],
+    call_args: dict[str, Any],
+) -> str | None:
+    """明示的 JSON Schema に基づく軽量な引数事前検証を実行します。"""
+    reasons: list[str] = []
+
+    required_names = _extract_required_arg_names(
+        parameters_json_schema.get("required")
+    )
+    missing_names = [name for name in required_names if name not in call_args]
+    if missing_names:
+        missing_text = ", ".join(f"'{name}'" for name in missing_names)
+        reasons.append(f"必須引数が欠落しています: {missing_text}")
+
+    raw_properties = parameters_json_schema.get("properties")
+    properties = raw_properties if isinstance(raw_properties, dict) else {}
+    if (
+        parameters_json_schema.get("additionalProperties") is False
+        and isinstance(raw_properties, dict)
+    ):
+        unknown_names = [str(key) for key in call_args if key not in properties]
+        if unknown_names:
+            unknown_text = ", ".join(f"'{name}'" for name in unknown_names)
+            reasons.append(f"未知の引数が指定されています: {unknown_text}")
+
+    if not reasons:
+        return None
+
+    reason = (
+        _safe_detail_line(" / ".join(reasons))
+        or "引数が入力スキーマと一致しませんでした"
+    )
+    spec_desc = describe_callable_signature(target_fn)
+    return (
+        f"[ERROR] ツール '{tool_name}' は引数が入力スキーマと一致しなかったため実行されませんでした。\n"
+        f"引数誤りの理由: {reason}\n"
+        f"受け付ける引数仕様:\n{spec_desc}\n"
+        "上記の仕様に従って引数を修正し、正しい引数で再呼び出ししてください。"
+    )
+
+
 def validate_tool_call_arguments(
     tool_name: str,
     target_fn: Callable,
     call_args: dict[str, Any],
 ) -> str | None:
     """
-    ツール実行前に `inspect.signature(target_fn).bind(**call_args)` による引数バインド検証を行います。
+    ツール実行前に引数の事前検証を行います。
+
+    明示的 JSON Schema（`get_explicit_tool_schema(target_fn)`）が付与されている場合は
+    `parameters_json_schema` に基づく必須引数欠落・未知引数チェックを行い、
+    通常の Python 関数の場合は `inspect.signature(target_fn).bind(**call_args)` による
+    引数バインド検証を行います。
 
     ツール本体の実行・承認確認・クォータ消費より前で呼ばれることを想定しており、
-    引数がシグネチャと一致しない場合はツールを実際に実行せずに [ERROR] 説明文字列を返します。
+    引数が一致しない場合はツールを実際に実行せずに [ERROR] 説明文字列を返します。
 
     Returns:
         引数誤りの説明文字列（`[ERROR]` 始まり）。引数が正しい場合、または
         `inspect.signature()` が取得できず検証を安全にスキップした場合（特殊 callable）は None。
     """
+    explicit_schema = get_explicit_tool_schema(target_fn)
+    if explicit_schema is not None:
+        return _validate_explicit_tool_call_arguments(
+            tool_name,
+            target_fn,
+            explicit_schema.parameters_json_schema,
+            call_args,
+        )
+
     try:
         sig = inspect.signature(target_fn)
     except (TypeError, ValueError):

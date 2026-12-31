@@ -1,17 +1,24 @@
+import copy
 from enum import Enum
 import json
 from pathlib import Path
 from typing import Any, Literal, Optional, Sequence
+
+import pytest
 
 from examples.tools.tavily_search import TOOLSET as TAVILY_TOOLSET
 from gemio.core.skills.loader import SkillSpec
 from gemio.core.skills.manager import SkillManager
 from gemio.core.tools import (
     DynamicToolsetProvider,
+    ExplicitToolSchema,
     ToolRegistry,
+    attach_explicit_tool_schema,
     callable_to_openai_tool_schema,
     callables_to_openai_tools,
     get_builtin_toolset,
+    get_explicit_tool_schema,
+    normalize_tool_input_schema,
 )
 from gemio.project.base import Project
 from gemio.project.developer import DeveloperProject
@@ -234,3 +241,177 @@ def test_all_real_gemio_tools_convert_cleanly(tmp_path, monkeypatch):
     }
     assert by_name["tavily_extract"]["parameters"]["required"] == ["urls"]
     assert by_name["tavily_extract"]["parameters"]["properties"]["urls"]["items"] == {"type": "string"}
+
+
+def test_normalize_tool_input_schema_fallbacks_and_preserves_original():
+    """
+    normalize_tool_input_schema が非 dict フォールバック・type/properties 補完を行い、
+    元辞書とネスト構造を変更しないこと
+    """
+    for non_dict in (None, [], "object", 123, ("a",)):
+        assert normalize_tool_input_schema(non_dict) == {
+            "type": "object",
+            "properties": {},
+        }
+
+    assert normalize_tool_input_schema({}) == {
+        "type": "object",
+        "properties": {},
+    }
+    assert normalize_tool_input_schema({"type": "object"}) == {
+        "type": "object",
+        "properties": {},
+    }
+    assert normalize_tool_input_schema({"type": "object", "properties": "bad"}) == {
+        "type": "object",
+        "properties": {},
+    }
+    assert normalize_tool_input_schema(
+        {"properties": {"query": {"type": "string"}}}
+    ) == {
+        "type": "object",
+        "properties": {"query": {"type": "string"}},
+    }
+    # type が object 以外なら properties を勝手に補完しない
+    assert normalize_tool_input_schema({"type": "array"}) == {"type": "array"}
+
+    # 元辞書・ネストを含めて非破壊（ディープコピー）であること
+    original = {
+        "properties": {
+            "filter": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}},
+            }
+        },
+        "required": ["filter"],
+    }
+    snapshot = copy.deepcopy(original)
+    normalized = normalize_tool_input_schema(original)
+    assert original == snapshot
+    assert normalized["type"] == "object"
+    normalized["properties"]["filter"]["properties"]["name"]["type"] = "integer"
+    normalized["properties"]["filter"]["extra"] = True
+    assert original == snapshot
+
+
+def test_attach_and_get_explicit_tool_schema():
+    """attach_explicit_tool_schema / get_explicit_tool_schema が正規化済みメタデータを付与・取得すること"""
+
+    def wrapper(**kwargs):
+        return kwargs
+
+    assert get_explicit_tool_schema(wrapper) is None
+
+    raw_schema = {"properties": {"query": {"type": "string"}}, "required": ["query"]}
+    returned = attach_explicit_tool_schema(
+        wrapper,
+        name="mcp__demo__search",
+        description="検索ツール",
+        parameters_json_schema=raw_schema,
+    )
+    assert returned is wrapper
+
+    schema = get_explicit_tool_schema(wrapper)
+    assert isinstance(schema, ExplicitToolSchema)
+    assert schema.name == "mcp__demo__search"
+    assert schema.description == "検索ツール"
+    assert schema.parameters_json_schema == {
+        "type": "object",
+        "properties": {"query": {"type": "string"}},
+        "required": ["query"],
+    }
+    # 付与時に元辞書を変更していないこと
+    assert raw_schema == {
+        "properties": {"query": {"type": "string"}},
+        "required": ["query"],
+    }
+
+    # frozen データクラスであること
+    with pytest.raises(Exception):
+        schema.name = "changed"  # type: ignore[misc]
+
+    # 属性値が ExplicitToolSchema でない場合は None を返すこと
+    class Dummy:
+        _gemio_explicit_tool_schema = "not-a-schema"
+
+    assert get_explicit_tool_schema(Dummy()) is None
+
+
+def test_explicit_tool_schema_conversion_skips_signature_and_is_isolated():
+    """
+    明示スキーマ付き関数では inspect.signature をスキップしてスキーマを採用し、
+    返却辞書の変更が元スキーマを汚染しないこと
+    """
+
+    class SignatureUnavailableTool:
+        __name__ = "mcp_wrapper"
+
+        @property
+        def __signature__(self):
+            raise TypeError("signature unavailable")
+
+        def __call__(self, **kwargs):
+            return kwargs
+
+    tool = SignatureUnavailableTool()
+    raw_schema = {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string"},
+            "limit": {"type": "integer"},
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    }
+    attach_explicit_tool_schema(
+        tool,
+        name="mcp__demo__search",
+        description="デモ検索ツール",
+        parameters_json_schema=raw_schema,
+    )
+
+    schema = callable_to_openai_tool_schema(tool)
+    assert schema["type"] == "function"
+    fn = schema["function"]
+    assert fn["name"] == "mcp__demo__search"
+    assert fn["description"] == "デモ検索ツール"
+    assert fn["parameters"] == raw_schema
+
+    # 返却辞書を変更しても元スキーマ・付与メタデータが汚染されないこと
+    fn["parameters"]["properties"]["query"]["type"] = "integer"
+    fn["parameters"]["properties"]["injected"] = {"type": "string"}
+    stored = get_explicit_tool_schema(tool)
+    assert stored is not None
+    assert stored.parameters_json_schema == raw_schema
+    assert "injected" not in stored.parameters_json_schema["properties"]
+
+    # description が空の場合は "<name> tool" へフォールバックすること
+    def empty_desc_tool(**kwargs):
+        return kwargs
+
+    attach_explicit_tool_schema(
+        empty_desc_tool,
+        name="empty_desc",
+        description="",
+        parameters_json_schema={},
+    )
+    empty_schema = callable_to_openai_tool_schema(empty_desc_tool)
+    assert empty_schema["function"]["description"] == "empty_desc tool"
+    assert empty_schema["function"]["parameters"] == {
+        "type": "object",
+        "properties": {},
+    }
+
+    # callables_to_openai_tools で通常関数と混在しても正しく変換されること
+    def normal_tool(value: str) -> str:
+        """通常ツール"""
+        return value
+
+    tools = callables_to_openai_tools([normal_tool, tool])
+    assert [t["function"]["name"] for t in tools] == [
+        "normal_tool",
+        "mcp__demo__search",
+    ]
+    assert tools[0]["function"]["parameters"]["properties"]["value"] == {
+        "type": "string"
+    }

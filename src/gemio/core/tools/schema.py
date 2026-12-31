@@ -12,6 +12,8 @@ from collections.abc import (
     MutableSequence,
     Sequence,
 )
+import copy
+from dataclasses import dataclass
 from enum import Enum
 import inspect
 from pathlib import Path, PurePath
@@ -322,11 +324,96 @@ def _parse_google_docstring(func: Callable[..., Any]) -> tuple[str, dict[str, st
     return description, arg_descriptions
 
 
+_EXPLICIT_TOOL_SCHEMA_ATTR = "_gemio_explicit_tool_schema"
+
+
+@dataclass(frozen=True)
+class ExplicitToolSchema:
+    """
+    Python シグネチャに依存せず明示的な JSON Schema を持つツール宣言メタデータ。
+    MCP ツール等の動的生成ラッパー関数へ属性として付与して使用します。
+    """
+
+    name: str
+    description: str
+    parameters_json_schema: dict[str, Any]
+
+
+def normalize_tool_input_schema(raw_schema: Any) -> dict[str, Any]:
+    """
+    任意の入力スキーマを OpenAI / Gemini 互換のオブジェクト JSON Schema へ安全に正規化します。
+
+    元辞書は変更せずディープコピーを返却し、`type` が欠落している場合は `"object"` を補完、
+    `type == "object"` かつ `properties` が欠落または辞書以外の場合は `{}` を補完します。
+    `dict` 以外が渡された場合は `{"type": "object", "properties": {}}` へフォールバックします。
+    """
+    if not isinstance(raw_schema, dict):
+        return {"type": "object", "properties": {}}
+
+    normalized = copy.deepcopy(raw_schema)
+    raw_type = normalized.get("type")
+    if not isinstance(raw_type, str) or not raw_type.strip():
+        normalized["type"] = "object"
+    if normalized.get("type") == "object" and not isinstance(
+        normalized.get("properties"), dict
+    ):
+        normalized["properties"] = {}
+    return normalized
+
+
+def attach_explicit_tool_schema(
+    func: Callable[..., Any],
+    *,
+    name: str,
+    description: str,
+    parameters_json_schema: Any,
+) -> Callable[..., Any]:
+    """
+    ラッパー関数へ明示的 JSON Schema メタデータを専用属性として安全に付与し、`func` を返します。
+    `parameters_json_schema` は `normalize_tool_input_schema()` で正規化したコピーを保持します。
+    """
+    schema = ExplicitToolSchema(
+        name=name,
+        description=description,
+        parameters_json_schema=normalize_tool_input_schema(parameters_json_schema),
+    )
+    try:
+        setattr(func, _EXPLICIT_TOOL_SCHEMA_ATTR, schema)
+    except (AttributeError, TypeError) as err:
+        raise TypeError(
+            "明示的ツールスキーマを付与できない callable です。"
+        ) from err
+    return func
+
+
+def get_explicit_tool_schema(func: Any) -> ExplicitToolSchema | None:
+    """関数へ付与された明示的 JSON Schema メタデータを取得します（未付与時は None）。"""
+    schema = getattr(func, _EXPLICIT_TOOL_SCHEMA_ATTR, None)
+    if isinstance(schema, ExplicitToolSchema):
+        return schema
+    return None
+
+
 def callable_to_openai_tool_schema(func: Callable[..., Any]) -> dict[str, Any]:
     """
     単一の Python 関数（またはバインドメソッド）を OpenAI Chat Completions API の
     `tools` パラメータ形式（`{"type": "function", "function": {...}}`）へ変換します。
+
+    `get_explicit_tool_schema(func)` が存在する場合は `inspect.signature()` をスキップし、
+    明示的 JSON Schema をそのまま採用します（返却辞書はディープコピーで元スキーマを汚染しません）。
     """
+    explicit_schema = get_explicit_tool_schema(func)
+    if explicit_schema is not None:
+        return {
+            "type": "function",
+            "function": {
+                "name": explicit_schema.name,
+                "description": explicit_schema.description
+                or f"{explicit_schema.name} tool",
+                "parameters": copy.deepcopy(explicit_schema.parameters_json_schema),
+            },
+        }
+
     func_name = getattr(func, "__name__", "").strip()
     if not func_name:
         raise ValueError("ツール関数には有効な __name__ 属性が必要です。")
@@ -383,6 +470,10 @@ def callables_to_openai_tools(
 
 
 __all__ = [
+    "ExplicitToolSchema",
+    "attach_explicit_tool_schema",
     "callable_to_openai_tool_schema",
     "callables_to_openai_tools",
+    "get_explicit_tool_schema",
+    "normalize_tool_input_schema",
 ]

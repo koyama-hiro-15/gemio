@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from gemio.core.client import GenAIClient, LLMClient, TokenUsageTracker
+from gemio.core.tools import attach_explicit_tool_schema
 from gemio.core.llm_types import (
     ChatMessage,
     GenerationConfig,
@@ -1162,3 +1163,95 @@ def test_genai_client_sampling_param_400_error_does_not_fallback():
         sent_cfg = mock_sdk.models.generate_content.call_args.kwargs["config"]
         assert sent_cfg["temperature"] == 0.6
         assert "thinking_config" in sent_cfg
+
+
+def test_genai_client_to_genai_config_converts_explicit_tool_schemas():
+    """
+    GenAIClient._to_genai_config() が通常関数のみ・明示スキーマ付き関数のみ・混在の
+    それぞれで tools を後方互換を保って変換すること
+    """
+    from google.genai import types
+
+    with patch("google.genai.Client") as mock_sdk_cls:
+        mock_sdk_cls.return_value = MagicMock()
+        client = GenAIClient(model_name="gemini-4-carbon")
+
+        def plain_tool(value: str) -> str:
+            """通常ツール"""
+            return value
+
+        def mcp_tool(**kwargs):
+            return kwargs
+
+        explicit_schema = {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "limit": {"type": "integer"},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        }
+        attach_explicit_tool_schema(
+            mcp_tool,
+            name="mcp__demo__search",
+            description="デモ検索ツール",
+            parameters_json_schema=explicit_schema,
+        )
+
+        # 1. 通常関数のみ: 従来通り関数リストそのまま
+        cfg_plain = client._to_genai_config(
+            GenerationConfig(tools=(plain_tool,)),
+            model="gemini-4-carbon",
+        )
+        assert cfg_plain["tools"] == [plain_tool]
+
+        # 2. 明示スキーマ付き関数のみ: types.Tool(function_declarations=[...]) へ変換
+        cfg_explicit = client._to_genai_config(
+            GenerationConfig(tools=(mcp_tool,)),
+            model="gemini-4-carbon",
+        )
+        explicit_tools = cfg_explicit["tools"]
+        assert len(explicit_tools) == 1
+        assert isinstance(explicit_tools[0], types.Tool)
+        declarations = explicit_tools[0].function_declarations
+        assert len(declarations) == 1
+        decl = declarations[0]
+        assert isinstance(decl, types.FunctionDeclaration)
+        assert decl.name == "mcp__demo__search"
+        assert decl.description == "デモ検索ツール"
+        assert decl.parameters_json_schema == explicit_schema
+
+        # 3. 混在: 通常関数はそのまま残し、明示スキーマ群は types.Tool として含まれる
+        cfg_mixed = client._to_genai_config(
+            GenerationConfig(tools=(plain_tool, mcp_tool)),
+            model="gemini-4-carbon",
+        )
+        mixed_tools = cfg_mixed["tools"]
+        assert len(mixed_tools) == 2
+        assert mixed_tools[0] is plain_tool
+        assert isinstance(mixed_tools[1], types.Tool)
+        mixed_decls = mixed_tools[1].function_declarations
+        assert [d.name for d in mixed_decls] == ["mcp__demo__search"]
+        assert mixed_decls[0].parameters_json_schema == explicit_schema
+
+        # 4. description 空時は "<name> tool" フォールバック
+        def unnamed_desc_tool(**kwargs):
+            return kwargs
+
+        attach_explicit_tool_schema(
+            unnamed_desc_tool,
+            name="mcp__demo__empty",
+            description="",
+            parameters_json_schema={},
+        )
+        cfg_empty_desc = client._to_genai_config(
+            GenerationConfig(tools=(unnamed_desc_tool,)),
+            model="gemini-4-carbon",
+        )
+        decl_empty = cfg_empty_desc["tools"][0].function_declarations[0]
+        assert decl_empty.description == "mcp__demo__empty tool"
+        assert decl_empty.parameters_json_schema == {
+            "type": "object",
+            "properties": {},
+        }

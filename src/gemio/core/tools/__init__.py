@@ -43,8 +43,12 @@ from gemio.core.tools.registry import (
     extract_tool_summary,
 )
 from gemio.core.tools.schema import (
+    ExplicitToolSchema,
+    attach_explicit_tool_schema,
     callable_to_openai_tool_schema,
     callables_to_openai_tools,
+    get_explicit_tool_schema,
+    normalize_tool_input_schema,
 )
 
 __all__ = [
@@ -80,6 +84,10 @@ __all__ = [
     "load_tool_candidate",
     "load_user_toolsets",
     "load_project_toolsets",
+    "ExplicitToolSchema",
+    "attach_explicit_tool_schema",
     "callable_to_openai_tool_schema",
     "callables_to_openai_tools",
+    "get_explicit_tool_schema",
+    "normalize_tool_input_schema",
 ]

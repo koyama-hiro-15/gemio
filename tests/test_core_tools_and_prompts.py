@@ -14,6 +14,7 @@ from gemio.core.tools import (
     ToolRegistry,
     Toolset,
     agent_tools,
+    attach_explicit_tool_schema,
     extract_tool_summary,
     get_builtin_toolset,
     get_current_datetime,
@@ -772,3 +773,246 @@ def test_meta_tools_receive_uniform_argument_validation():
     act_ok_msg = provider.execute("activate_skill", {"skill_name": "demo-skill"})
     assert "成功" in act_ok_msg
     assert skill_mgr.active_skill_names == ["demo-skill"]
+
+
+def test_explicit_schema_describe_and_validate_arguments():
+    """
+    明示スキーマ付きツールに対する describe_callable_signature() と
+    validate_tool_call_arguments() が properties/required/additionalProperties に
+    基づいて仕様説明・軽量検証を行うこと
+    """
+    from gemio.core.tools.registry import (
+        describe_callable_signature,
+        validate_tool_call_arguments,
+    )
+
+    def search_tool(**kwargs) -> str:
+        return "ok"
+
+    attach_explicit_tool_schema(
+        search_tool,
+        name="search_tool",
+        description="検索ツール",
+        parameters_json_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"},
+                "limit": {"type": "integer"},
+                "tags": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    )
+
+    desc = describe_callable_signature(search_tool)
+    assert "- query: string（必須）" in desc
+    assert "- limit: integer（任意）" in desc
+    assert "- tags: array[string]（任意）" in desc
+    assert "追加キー引数は受け付けません" in desc
+
+    # 正常系
+    assert (
+        validate_tool_call_arguments("search_tool", search_tool, {"query": "x"})
+        is None
+    )
+    assert (
+        validate_tool_call_arguments(
+            "search_tool",
+            search_tool,
+            {"query": "x", "limit": 5, "tags": ["a"]},
+        )
+        is None
+    )
+
+    # 必須引数欠落
+    missing = validate_tool_call_arguments("search_tool", search_tool, {"limit": 5})
+    assert missing is not None
+    assert missing.startswith("[ERROR]")
+    assert "必須引数が欠落しています" in missing
+    assert "'query'" in missing
+    assert "受け付ける引数仕様:" in missing
+    assert "- query: string（必須）" in missing
+    assert "再呼び出し" in missing
+
+    # additionalProperties: False の未知引数拒否
+    unknown = validate_tool_call_arguments(
+        "search_tool", search_tool, {"query": "x", "extra": 1}
+    )
+    assert unknown is not None
+    assert unknown.startswith("[ERROR]")
+    assert "未知の引数が指定されています" in unknown
+    assert "'extra'" in unknown
+    assert "受け付ける引数仕様:" in unknown
+
+    # additionalProperties 未指定 / True は追加引数を許容する
+    def flexible_tool(**kwargs) -> str:
+        return "ok"
+
+    attach_explicit_tool_schema(
+        flexible_tool,
+        name="flexible_tool",
+        description="柔軟ツール",
+        parameters_json_schema={
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+    )
+    assert (
+        validate_tool_call_arguments(
+            "flexible_tool", flexible_tool, {"query": "x", "extra": 1}
+        )
+        is None
+    )
+
+    def flexible_true_tool(**kwargs) -> str:
+        return "ok"
+
+    attach_explicit_tool_schema(
+        flexible_true_tool,
+        name="flexible_true_tool",
+        description="柔軟ツール2",
+        parameters_json_schema={
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+            "additionalProperties": True,
+        },
+    )
+    assert (
+        validate_tool_call_arguments(
+            "flexible_true_tool", flexible_true_tool, {"query": "x", "extra": 1}
+        )
+        is None
+    )
+    assert "追加キー引数も受け付けます" in describe_callable_signature(
+        flexible_true_tool
+    )
+
+    # 出力上限規約: MAX_SIGNATURE_PARAM_LINES を超えるプロパティは省略される
+    many_props = {f"p{i}": {"type": "string"} for i in range(40)}
+
+    def many_tool(**kwargs) -> str:
+        return "ok"
+
+    attach_explicit_tool_schema(
+        many_tool,
+        name="many_tool",
+        description="多引数ツール",
+        parameters_json_schema={
+            "type": "object",
+            "properties": many_props,
+            "required": [],
+        },
+    )
+    assert "個のパラメータ（省略）" in describe_callable_signature(many_tool)
+
+
+def test_explicit_schema_tool_provider_execute_skips_approval_quota_and_body_on_invalid_args():
+    """
+    ToolProvider.execute() 経由で明示スキーマ付きツールの引数が不正な場合、
+    承認コールバック・クォータ消費・ツール本体実行が一切行われず [ERROR] が返ること
+    """
+    from gemio.core.tools import (
+        ApprovalRequirement,
+        CircuitBreaker,
+        ToolExecutionGuard,
+        ToolPolicy,
+    )
+
+    executed: list[str] = []
+    approvals: list[str] = []
+
+    def mcp_echo(**kwargs) -> str:
+        executed.append(str(kwargs.get("query")))
+        return f"echo:{kwargs.get('query')}"
+
+    attach_explicit_tool_schema(
+        mcp_echo,
+        name="mcp_echo",
+        description="MCP エコーツール",
+        parameters_json_schema={
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    )
+
+    guard = ToolExecutionGuard(
+        circuit_breaker=CircuitBreaker(),
+        approval_mode_provider=lambda: "normal",
+        approval_callback=lambda desc: (approvals.append(desc) or True),
+    )
+    registry = ToolRegistry()
+    registry.register_toolset(
+        Toolset.from_callables(
+            name="mcp:demo",
+            description="MCP デモ",
+            funcs=[mcp_echo],
+            default_policy=ToolPolicy(
+                approval=ApprovalRequirement.HIGH_RISK,
+                default_max_calls_per_turn=2,
+            ),
+            trust_origin="mcp",
+        )
+    )
+    provider = StaticToolProvider(registry=registry, guard=guard)
+
+    # 必須引数欠落＋未知引数: 承認・クォータ・本体すべて未実行で [ERROR] と引数仕様を返却
+    missing_res = provider.execute("mcp_echo", {"wrong": 1})
+    assert isinstance(missing_res, str) and missing_res.startswith("[ERROR]")
+    assert "必須引数が欠落しています" in missing_res
+    assert "'query'" in missing_res
+    assert "未知の引数が指定されています" in missing_res
+    assert "'wrong'" in missing_res
+    assert "- query: string（必須）" in missing_res
+    assert approvals == []
+    assert guard.quota_manager.get_counts("mcp_echo") == (0, 0)
+    assert executed == []
+
+    # 未知引数のみ（必須は満たす）でも同様に事前拒否されること
+    unknown_res = provider.execute("mcp_echo", {"query": "hi", "extra": "x"})
+    assert unknown_res.startswith("[ERROR]")
+    assert "未知の引数が指定されています" in unknown_res
+    assert approvals == []
+    assert guard.quota_manager.get_counts("mcp_echo") == (0, 0)
+    assert executed == []
+
+    # 正常引数なら従来通り承認・クォータ消費を経て実行されること
+    ok_res = provider.execute("mcp_echo", {"query": "hi"})
+    assert ok_res == "echo:hi"
+    assert len(approvals) == 1
+    assert guard.quota_manager.get_counts("mcp_echo") == (1, 1)
+    assert executed == ["hi"]
+
+
+def test_toolset_with_mcp_trust_origin_registers_in_registry():
+    """TrustOrigin='mcp' を指定した Toolset が ToolRegistry へ正常登録できること"""
+
+    def mcp_ping(**kwargs) -> str:
+        return "pong"
+
+    attach_explicit_tool_schema(
+        mcp_ping,
+        name="mcp_ping",
+        description="疎通確認",
+        parameters_json_schema={"type": "object", "properties": {}},
+    )
+
+    ts = Toolset.from_callables(
+        name="mcp:demo",
+        description="MCP デモサーバー",
+        funcs=[mcp_ping],
+        trust_origin="mcp",
+    )
+    assert ts.trust_origin == "mcp"
+
+    registry = ToolRegistry()
+    registry.register_toolset(ts)
+    assert registry.get_toolset("mcp:demo") is ts
+    spec = registry.get_tool("mcp_ping")
+    assert spec is not None
+    assert spec.toolset == "mcp:demo"
+    assert spec.func is mcp_ping

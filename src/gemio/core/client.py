@@ -7,6 +7,7 @@ Gemini API 通信基盤（指数バックオフ付き自動リトライ・動的
 `gemio.core.llm_client` に配置し、後方互換のため本モジュールからも再エクスポートします。
 """
 
+import copy
 from dataclasses import replace
 from typing import Any, Callable, Sequence
 
@@ -42,6 +43,7 @@ from gemio.core.models import (
     resolve_model_name,
     sort_model_catalog,
 )
+from gemio.core.tools.schema import get_explicit_tool_schema
 
 try:
     from google.genai import errors
@@ -377,7 +379,33 @@ class GenAIClient(LLMClient):
             sdk_cfg["seed"] = config.seed
 
         if config.tools:
-            sdk_cfg["tools"] = list(config.tools)
+            explicit_declarations: list[types.FunctionDeclaration] = []
+            passthrough_tools: list[Any] = []
+            for tool_fn in config.tools:
+                explicit_schema = get_explicit_tool_schema(tool_fn)
+                if explicit_schema is None:
+                    passthrough_tools.append(tool_fn)
+                    continue
+                explicit_declarations.append(
+                    types.FunctionDeclaration(
+                        name=explicit_schema.name,
+                        description=explicit_schema.description
+                        or f"{explicit_schema.name} tool",
+                        parameters_json_schema=copy.deepcopy(
+                            explicit_schema.parameters_json_schema
+                        ),
+                    )
+                )
+
+            if explicit_declarations:
+                converted_tools: list[Any] = list(passthrough_tools)
+                converted_tools.append(
+                    types.Tool(function_declarations=explicit_declarations)
+                )
+                sdk_cfg["tools"] = converted_tools
+            else:
+                sdk_cfg["tools"] = list(config.tools)
+
             if config.disable_automatic_function_calling:
                 sdk_cfg["automatic_function_calling"] = (
                     types.AutomaticFunctionCallingConfig(disable=True)
