@@ -527,3 +527,72 @@ def test_cli_value_error_does_not_misguide_gemini_key_for_key_name_or_profile(
         err_out = capsys.readouterr().err
         assert "GEMINI_API_KEY にAPIキーを設定してください" not in err_out
         assert "初期化に失敗しました" in err_out
+
+
+# =========================================================================
+# #029 MCP クライアント MVP - CLI オプション統合
+# =========================================================================
+
+
+def test_parse_args_no_mcp_and_mcp_config_options():
+    """`--no-mcp` と `--mcp-config PATH` の既定値・明示指定の解析が正確であること"""
+    default_args = parse_args([])
+    assert default_args.no_mcp is False
+    assert default_args.mcp_config is None
+
+    parsed = parse_args(["--no-mcp", "--mcp-config", "/tmp/custom-mcp.toml"])
+    assert parsed.no_mcp is True
+    assert parsed.mcp_config == "/tmp/custom-mcp.toml"
+
+
+def test_cli_invalid_mcp_config_and_no_mcp_skips_broken_config(tmp_path, capsys):
+    """
+    1. 既定 `~/.gemio/mcp.toml` が壊れている場合、`run_cli()` は終了コード 1 ＋ stderr 出力となること
+    2. 存在しない `--mcp-config PATH` 指定時も終了コード 1 ＋ stderr 出力となること
+    3. `--no-mcp` 指定時は壊れた `mcp.toml` を無視して起動し、MCP 設定が無効化されること
+    """
+    home = tmp_path / "home"
+    gemio_dir = home / ".gemio"
+    gemio_dir.mkdir(parents=True)
+    (gemio_dir / "mcp.toml").write_text("broken [[[ toml", encoding="utf-8")
+
+    # 1. 壊れた既定 mcp.toml（--no-mcp なし）
+    with patch("sys.stdin", _FakeTTYStream(True)), \
+         patch("sys.stdout", _FakeTTYStream(True)), \
+         patch("gemio.tui.GemioApp") as mock_app:
+        assert run_cli([str(tmp_path)], user_home_dir=home) == 1
+        mock_app.assert_not_called()
+    err_broken = capsys.readouterr().err
+    assert "mcp.toml" in err_broken
+
+    # 2. 存在しない --mcp-config パス
+    with patch("sys.stdin", _FakeTTYStream(True)), \
+         patch("sys.stdout", _FakeTTYStream(True)), \
+         patch("gemio.tui.GemioApp") as mock_app:
+        assert (
+            run_cli(
+                [str(tmp_path), "--mcp-config", str(tmp_path / "missing.toml")],
+                user_home_dir=home,
+            )
+            == 1
+        )
+        mock_app.assert_not_called()
+    err_missing = capsys.readouterr().err
+    assert "mcp.toml" in err_missing
+
+    # 3. --no-mcp で壊れた mcp.toml を無視して起動できる
+    created: list[FakeLLMClient] = []
+    mock_app_ok = MagicMock()
+    mock_app_ok.run.return_value = 0
+    mock_app_ok.return_code = 0
+    with patch("sys.stdin", _FakeTTYStream(True)), \
+         patch("sys.stdout", _FakeTTYStream(True)), \
+         _patch_cli_fake_controller(created), \
+         patch("gemio.tui.GemioApp", return_value=mock_app_ok) as mock_app_cls:
+        code = run_cli([str(tmp_path), "--no-mcp"], user_home_dir=home)
+        assert code == 0
+        mock_app_cls.assert_called_once()
+        injected = mock_app_cls.call_args.args[0]
+        assert injected.config.mcp_enabled is False
+        assert injected.config.mcp_config_path is None
+        assert injected.config.mcp_servers == ()

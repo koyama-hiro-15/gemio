@@ -4,7 +4,7 @@
 
 from typing import Any, Callable
 
-from textual import events
+from textual import events, work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
@@ -13,6 +13,15 @@ from textual.widgets import Button, DataTable, Input, Static
 from gemio.core.tools.loader import ProjectToolCandidate
 from gemio.tui.screens.project_tools_trust import ProjectToolsTrustModal
 from gemio.tui.screens.secret_input import SecretInputModal
+
+
+def _mcp_status_value(status: Any, key: str, default: Any = None) -> Any:
+    """再接続コールバックの戻り値（オブジェクト／辞書）から安全に値を取り出します。"""
+    if status is None:
+        return default
+    if isinstance(status, dict):
+        return status.get(key, default)
+    return getattr(status, key, default)
 
 
 class ToolQuotaEditModal(ModalScreen[tuple[bool, int | None, int | None, bool]]):
@@ -114,6 +123,7 @@ class ToolsModal(ModalScreen[bool]):
         get_skipped_tools_callback: Callable[[], list[tuple[ProjectToolCandidate, str]]]
         | None = None,
         load_skipped_tool_callback: Callable[[str], list[Any]] | None = None,
+        reconnect_mcp_callback: Callable[[str], Any] | None = None,
     ) -> None:
         super().__init__()
         self._list_toolsets_callback = list_toolsets_callback
@@ -124,10 +134,12 @@ class ToolsModal(ModalScreen[bool]):
         self._clear_quota_callback = clear_quota_callback
         self._get_skipped_tools_callback = get_skipped_tools_callback
         self._load_skipped_tool_callback = load_skipped_tool_callback
+        self._reconnect_mcp_callback = reconnect_mcp_callback
 
         self._items_by_name: dict[str, dict[str, Any]] = {}
         self._selected_name: str | None = None
         self._changed: bool = False
+        self._reconnect_in_progress: bool = False
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="modal-dialog-large tools-dialog"):
@@ -149,37 +161,46 @@ class ToolsModal(ModalScreen[bool]):
                     markup=False,
                     id="tools-detail",
                 )
-            with Horizontal(classes="tools-actions-row"):
-                yield Button(
-                    "有効/無効 切替",
-                    id="btn-tool-toggle",
-                    variant="primary",
-                    compact=True,
-                )
-                yield Button(
-                    "APIキー設定",
-                    id="btn-tool-secret",
-                    variant="warning",
-                    compact=True,
-                )
-                yield Button(
-                    "キー削除",
-                    id="btn-tool-secret-clear",
-                    variant="default",
-                    compact=True,
-                )
-                yield Button(
-                    "上限設定",
-                    id="btn-tool-quota",
-                    variant="default",
-                    compact=True,
-                )
-                yield Button(
-                    "未承認ツール読込",
-                    id="btn-tool-load-skipped",
-                    variant="warning",
-                    compact=True,
-                )
+            with Vertical(classes="tools-actions-row"):
+                with Horizontal(classes="tools-actions-line"):
+                    yield Button(
+                        "ON/OFF切替",
+                        id="btn-tool-toggle",
+                        variant="primary",
+                        compact=True,
+                    )
+                    yield Button(
+                        "再接続",
+                        id="btn-tool-reconnect",
+                        variant="success",
+                        compact=True,
+                        disabled=True,
+                    )
+                    yield Button(
+                        "APIキー設定",
+                        id="btn-tool-secret",
+                        variant="warning",
+                        compact=True,
+                    )
+                with Horizontal(classes="tools-actions-line"):
+                    yield Button(
+                        "キー削除",
+                        id="btn-tool-secret-clear",
+                        variant="default",
+                        compact=True,
+                    )
+                    yield Button(
+                        "上限設定",
+                        id="btn-tool-quota",
+                        variant="default",
+                        compact=True,
+                    )
+                    yield Button(
+                        "未承認読込",
+                        id="btn-tool-load-skipped",
+                        variant="warning",
+                        compact=True,
+                    )
             with Horizontal(classes="modal-buttons"):
                 yield Button(
                     "閉じる (Esc)",
@@ -200,8 +221,23 @@ class ToolsModal(ModalScreen[bool]):
             "builtin": "標準",
             "user_global": "~/.gemio",
             "project_local": ".gemio",
+            "mcp": "MCP",
         }
         return mapping.get(origin, origin)
+
+    @staticmethod
+    def _state_label(item: dict[str, Any]) -> str:
+        """一覧テーブルの「状態」列表示文字列を返します（MCP 接続状態対応）。"""
+        if item.get("is_mcp"):
+            mcp_state = item.get("mcp_state")
+            if mcp_state == "failed":
+                return "ERR"
+            if mcp_state == "disconnected":
+                return "未接続"
+            if mcp_state == "disabled":
+                return "無効"
+            return "ON" if item["enabled"] else "OFF"
+        return "ON" if item["enabled"] else "OFF"
 
     @staticmethod
     def _approval_label(approval: str) -> str:
@@ -222,7 +258,7 @@ class ToolsModal(ModalScreen[bool]):
         table.clear()
         target_row_idx: int | None = None
         for idx, it in enumerate(items):
-            state_str = "ON" if it["enabled"] else "OFF"
+            state_str = self._state_label(it)
             req_sec = it["required_secrets"]
             miss_sec = it["missing_secrets"]
             if not req_sec:
@@ -277,6 +313,7 @@ class ToolsModal(ModalScreen[bool]):
             detail_w.update("登録されているツールセットはありません。")
             for bid in (
                 "#btn-tool-toggle",
+                "#btn-tool-reconnect",
                 "#btn-tool-secret",
                 "#btn-tool-secret-clear",
                 "#btn-tool-quota",
@@ -284,9 +321,36 @@ class ToolsModal(ModalScreen[bool]):
                 self.query_one(bid, Button).disabled = True
             return
 
+        is_mcp = bool(item.get("is_mcp"))
+        mcp_state = item.get("mcp_state", "disconnected") if is_mcp else ""
         lines = [
             f"[{item['name']}] {'有効 (ON)' if item['enabled'] else '無効 (OFF)'} | 説明: {item['description']}",
         ]
+        if is_mcp:
+            state_label = {
+                "connected": "接続済み",
+                "failed": "接続失敗",
+                "disconnected": "未接続",
+                "disabled": "無効",
+            }.get(mcp_state, mcp_state)
+            server_name = item.get("mcp_server_name", "")
+            lines.append(
+                f"MCP サーバー: {server_name} | 接続状態: {state_label}"
+            )
+            mcp_error = item.get("mcp_error") or ""
+            if mcp_error:
+                lines.append(f"理由: {mcp_error}")
+            missing_secrets = item.get("missing_secrets") or []
+            if missing_secrets:
+                lines.append(
+                    "未設定シークレット: "
+                    f"{', '.join(missing_secrets)}"
+                    "（APIキー設定から登録後に再接続してください）"
+                )
+            if item.get("dev_mode"):
+                lines.append(
+                    "※ホスト側プロセスとして実行されます（Docker コンテナ隔離対象外）"
+                )
         if item["required_secrets"]:
             sec_parts = [
                 f"{k}({'未設定' if k in item['missing_secrets'] else '設定済'})"
@@ -303,7 +367,19 @@ class ToolsModal(ModalScreen[bool]):
             )
         detail_w.update("\n".join(lines))
 
-        self.query_one("#btn-tool-toggle", Button).disabled = False
+        toggle_btn = self.query_one("#btn-tool-toggle", Button)
+        reconnect_btn = self.query_one("#btn-tool-reconnect", Button)
+        if is_mcp:
+            reconnect_btn.disabled = (
+                self._reconnect_mcp_callback is None
+                or self._reconnect_in_progress
+            )
+            toggle_btn.disabled = (
+                mcp_state != "connected" or self._reconnect_in_progress
+            )
+        else:
+            reconnect_btn.disabled = True
+            toggle_btn.disabled = self._reconnect_in_progress
         has_secrets = bool(item["required_secrets"])
         self.query_one("#btn-tool-secret", Button).disabled = not has_secrets
         has_any_set = has_secrets and (
@@ -325,6 +401,71 @@ class ToolsModal(ModalScreen[bool]):
         if event.key == "escape":
             event.stop()
             self.dismiss(self._changed)
+
+    @work(thread=True)
+    def _run_reconnect_worker(self, server_name: str) -> None:
+        """MCP サーバー再接続をワーカースレッドで実行し、結果をメインスレッドへ通知します。"""
+        try:
+            status = self._reconnect_mcp_callback(server_name)
+            self.app.call_from_thread(
+                self._on_reconnect_completed, server_name, status, None
+            )
+        except Exception as err:
+            self.app.call_from_thread(
+                self._on_reconnect_completed, server_name, None, err
+            )
+
+    def _on_reconnect_completed(
+        self,
+        server_name: str,
+        status: Any,
+        error: Exception | None,
+    ) -> None:
+        self._reconnect_in_progress = False
+        if error is not None:
+            self.app.notify(
+                f"MCP サーバー '{server_name}' の再接続に失敗しました。",
+                severity="error",
+            )
+        else:
+            state = _mcp_status_value(status, "state", "")
+            if state == "connected":
+                self.app.notify(
+                    f"MCP サーバー '{server_name}' に再接続しました。"
+                )
+            elif state == "disconnected":
+                missing = _mcp_status_value(status, "missing_secrets", ()) or ()
+                if missing:
+                    self.app.notify(
+                        f"MCP サーバー '{server_name}' は未設定シークレットのため"
+                        f"接続できません: {', '.join(missing)}",
+                        severity="warning",
+                    )
+                else:
+                    self.app.notify(
+                        f"MCP サーバー '{server_name}' は未接続です。",
+                        severity="warning",
+                    )
+            elif state == "disabled":
+                self.app.notify(
+                    f"MCP サーバー '{server_name}' は無効化されています。",
+                    severity="warning",
+                )
+            elif state == "failed":
+                detail = _mcp_status_value(status, "error_message", "") or ""
+                message = (
+                    f"MCP サーバー '{server_name}' の再接続に失敗しました。"
+                )
+                if detail:
+                    message = f"{message} {detail}"
+                self.app.notify(message, severity="error")
+            else:
+                self.app.notify(
+                    f"MCP サーバー '{server_name}' の再接続を実行しました。"
+                )
+        self._changed = True
+        if self.is_mounted:
+            self._reload_table()
 
     def _prompt_secrets_sequentially(
         self,
@@ -394,6 +535,23 @@ class ToolsModal(ModalScreen[bool]):
         if not self._selected_name or self._selected_name not in self._items_by_name:
             return
         item = self._items_by_name[self._selected_name]
+
+        if btn_id == "btn-tool-reconnect":
+            if (
+                item.get("is_mcp")
+                and self._reconnect_mcp_callback is not None
+                and not self._reconnect_in_progress
+            ):
+                server_name = item.get("mcp_server_name") or (
+                    item["name"].split(":", 1)[1]
+                    if ":" in item["name"]
+                    else item["name"]
+                )
+                self._reconnect_in_progress = True
+                self.query_one("#btn-tool-reconnect", Button).disabled = True
+                self.query_one("#btn-tool-toggle", Button).disabled = True
+                self._run_reconnect_worker(server_name)
+            return
 
         if btn_id == "btn-tool-toggle":
             new_state = not item["enabled"]

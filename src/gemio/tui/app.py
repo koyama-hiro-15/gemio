@@ -1039,6 +1039,7 @@ class GemioApp(App[int]):
                 load_skipped_tool_callback=lambda mod: (
                     self.controller.load_skipped_project_tool(mod, trust_and_load=True)
                 ),
+                reconnect_mcp_callback=self.controller.reconnect_mcp_server,
             ),
             callback=self._on_tools_modal_closed,
         )

@@ -32,6 +32,14 @@ from gemio.app.config import (
     validate_project_dir,
 )
 from gemio.app.controller import GemioController
+from gemio.app.mcp_config import (
+    MAX_MCP_CONFIG_FILE_BYTES,
+    MCP_CONFIG_FILENAME,
+    McpConfigCatalog,
+    McpConfigError,
+    get_default_mcp_config_path,
+    load_mcp_config,
+)
 from gemio.app.profiles import (
     ALLOWED_MODEL_FIELDS,
     ALLOWED_PROFILE_FIELDS,
@@ -86,8 +94,12 @@ __all__ = [
     "GemioController",
     "HelpCommand",
     "InteractionHandler",
+    "MAX_MCP_CONFIG_FILE_BYTES",
     "MAX_MODEL_ID_LENGTH",
     "MAX_PROFILES_FILE_BYTES",
+    "MCP_CONFIG_FILENAME",
+    "McpConfigCatalog",
+    "McpConfigError",
     "ModelCommand",
     "PROFILES_FILENAME",
     "PROFILE_NAME_PATTERN",
@@ -107,8 +119,10 @@ __all__ = [
     "TrustStatus",
     "TrustedProjectToolsStore",
     "format_profiles_listing",
+    "get_default_mcp_config_path",
     "get_default_profiles_path",
     "get_default_trust_store_path",
+    "load_mcp_config",
     "load_profile_catalog",
     "parse_slash_command",
     "validate_project_dir",

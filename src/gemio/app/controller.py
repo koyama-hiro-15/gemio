@@ -31,6 +31,12 @@ from gemio.core.llm_client import (
     is_loopback_base_url,
 )
 from gemio.core.llm_types import SamplingConfig
+from gemio.core.mcp import (
+    McpManager,
+    McpServerStatus,
+    McpSessionClient,
+    redact_mcp_error_text,
+)
 from gemio.core.media import (
     MAX_REQUEST_ATTACHMENTS_BYTES,
     MAX_SINGLE_ATTACHMENT_BYTES,
@@ -104,6 +110,7 @@ class GemioController:
         api_key: str | None = None,
         user_home_dir: str | Path | None = None,
         client_factory: Callable[..., LLMClient] | None = None,
+        mcp_session_factory: Callable[..., McpSessionClient] | None = None,
     ) -> None:
         self.config: AppConfig = config
         self.project_path = config.project_path
@@ -119,6 +126,10 @@ class GemioController:
             Path(user_home_dir).resolve() if user_home_dir is not None else None
         )
         self._client_factory: Callable[..., LLMClient] | None = client_factory
+        self._mcp_session_factory: Callable[..., McpSessionClient] | None = (
+            mcp_session_factory
+        )
+        self.mcp_manager: McpManager | None = None
 
         self._interaction_handler: InteractionHandler | None = interaction_handler
         self._approval_callback = approval_callback
@@ -233,6 +244,9 @@ class GemioController:
             else:
                 self._pending_project_tools.append((cand, status))
 
+        # MCP サーバー群の初期化（起動時自動接続、失敗時は非致命警告）
+        self._setup_mcp_tools()
+
         if self.config.dynamic_tools:
             self.tool_provider: ToolProvider = DynamicToolsetProvider(
                 registry=self.tool_registry,
@@ -275,6 +289,116 @@ class GemioController:
                 self.project.get_system_instruction(),
             ],
         )
+
+    def _setup_mcp_tools(self) -> None:
+        """
+        設定済み MCP サーバー群の起動時初期化を行います。
+
+        - `mcp_enabled=False` または `mcp_servers` が空の場合は何もしません。
+        - 全サーバーの `required_secrets` をホスト環境から先行取り込みした上で
+          `McpManager.connect_all()` を実行し、生成された全 `Toolset` を登録します。
+        - 接続失敗・未設定シークレットのサーバーは起動を妨げず、
+          物理パス秘匿済みの警告文を `startup_warnings` へ記録します。
+        """
+        if not (self.config.mcp_enabled and self.config.mcp_servers):
+            return
+
+        secret_keys: list[str] = []
+        for server_cfg in self.config.mcp_servers:
+            for raw_key in server_cfg.required_secrets:
+                key = (raw_key or "").strip()
+                if key and key not in secret_keys:
+                    secret_keys.append(key)
+        if secret_keys:
+            self.secret_store.load_from_env(secret_keys)
+
+        self.mcp_manager = McpManager(
+            self.config.mcp_servers,
+            secret_resolver=self.secret_store.get,
+            session_factory=self._mcp_session_factory,
+        )
+        statuses, toolsets = self.mcp_manager.connect_all()
+        for ts in toolsets:
+            self.tool_registry.register_toolset(ts)
+
+        for status in statuses:
+            if not status.configured_enabled:
+                continue
+            if status.state == "disconnected":
+                detail = redact_mcp_error_text(status.error_message)
+                self.startup_warnings.append(
+                    f"[警告] MCP サーバー '{status.server_name}' は未接続です: {detail}"
+                )
+            elif status.state == "failed":
+                detail = redact_mcp_error_text(status.error_message)
+                self.startup_warnings.append(
+                    f"[警告] MCP サーバー '{status.server_name}' への接続に失敗しました: "
+                    f"{detail}"
+                )
+
+        if self.config.dev_mode and any(
+            status.configured_enabled for status in statuses
+        ):
+            self.startup_warnings.append(
+                "開発者モード（--dev）で起動していますが、MCP サーバーはコンテナ外の"
+                "ホスト側プロセスとして実行されます（無効化する場合は --no-mcp を"
+                "指定してください）。"
+            )
+
+    def _find_mcp_status_for_toolset(
+        self, toolset_name: str
+    ) -> McpServerStatus | None:
+        """ツールセット名（`mcp:<server>`）に対応する MCP 接続状態を返します。"""
+        if self.mcp_manager is None:
+            return None
+        for status in self.mcp_manager.list_statuses():
+            if status.toolset_name == toolset_name:
+                return status
+        return None
+
+    def list_mcp_servers(self) -> list[dict[str, Any]]:
+        """
+        MCP サーバーの接続状態一覧を辞書リストとして返します。
+
+        `mcp_manager` 未初期化時は空リストを返します。`error_message` は
+        物理パス秘匿済みの安全な文字列のみを含みます。
+        """
+        if self.mcp_manager is None:
+            return []
+        items: list[dict[str, Any]] = []
+        for status in self.mcp_manager.list_statuses():
+            error_message = (
+                redact_mcp_error_text(status.error_message)
+                if status.error_message
+                else ""
+            )
+            items.append(
+                {
+                    "server_name": status.server_name,
+                    "toolset_name": status.toolset_name,
+                    "configured_enabled": status.configured_enabled,
+                    "state": status.state,
+                    "tool_count": status.tool_count,
+                    "error_message": error_message,
+                    "missing_secrets": list(status.missing_secrets),
+                    "host_side_process": status.host_side_process,
+                }
+            )
+        return items
+
+    def reconnect_mcp_server(self, server_name: str) -> McpServerStatus:
+        """
+        指定された MCP サーバーを再接続し、ツールレジストリを更新して状態を返します。
+
+        Raises:
+            ValueError: `mcp_manager` が未初期化の場合。
+            KeyError: 未知のサーバー名が指定された場合。
+        """
+        if self.mcp_manager is None:
+            raise ValueError("MCP マネージャが初期化されていません。")
+        status, toolset = self.mcp_manager.reconnect_server(server_name)
+        self.tool_registry.register_toolset(toolset)
+        return status
 
     def _init_ai_agents(self, api_key: str | None = None) -> None:
         prev_client = getattr(self, "ai_client", None)
@@ -587,30 +711,78 @@ class GemioController:
                     }
                 )
 
-            primary_approval = (
-                tools_info[0]["approval"] if tools_info else "read_only"
-            )
-            items.append(
-                {
-                    "name": ts.name,
-                    "description": ts.description,
-                    "enabled": ts.enabled,
-                    "always_active": ts.always_active,
-                    "self_managed_guard": ts.self_managed_guard,
-                    "trust_origin": ts.trust_origin,
-                    "primary_approval": primary_approval,
-                    "required_secrets": list(ts.required_secrets),
-                    "missing_secrets": missing_secrets,
-                    "tools": tools_info,
-                }
-            )
+            if tools_info:
+                primary_approval = tools_info[0]["approval"]
+            elif ts.default_policy is not None:
+                primary_approval = ts.default_policy.approval.value
+            else:
+                primary_approval = "read_only"
+
+            item: dict[str, Any] = {
+                "name": ts.name,
+                "description": ts.description,
+                "enabled": ts.enabled,
+                "always_active": ts.always_active,
+                "self_managed_guard": ts.self_managed_guard,
+                "trust_origin": ts.trust_origin,
+                "primary_approval": primary_approval,
+                "required_secrets": list(ts.required_secrets),
+                "missing_secrets": missing_secrets,
+                "tools": tools_info,
+                "is_mcp": False,
+            }
+            if ts.trust_origin == "mcp":
+                mcp_status = self._find_mcp_status_for_toolset(ts.name)
+                if mcp_status is not None:
+                    server_name = mcp_status.server_name
+                    mcp_state = mcp_status.state
+                    mcp_error = (
+                        redact_mcp_error_text(mcp_status.error_message)
+                        if mcp_status.error_message
+                        else ""
+                    )
+                else:
+                    server_name = (
+                        ts.name.split(":", 1)[1]
+                        if ts.name.startswith("mcp:") and ":" in ts.name
+                        else ts.name
+                    )
+                    mcp_state = "connected" if ts.enabled else "disconnected"
+                    mcp_error = ""
+                item.update(
+                    {
+                        "is_mcp": True,
+                        "mcp_server_name": server_name,
+                        "mcp_state": mcp_state,
+                        "mcp_error": mcp_error,
+                        "host_side_process": True,
+                        "dev_mode": self.config.dev_mode,
+                    }
+                )
+            items.append(item)
         return items
 
     def set_toolset_enabled(self, toolset_name: str, enabled: bool) -> bool:
-        """指定されたツールセットの有効・無効（enabled）を切り替えます。見つからない場合は False。"""
+        """
+        指定されたツールセットの有効・無効（enabled）を切り替えます。
+
+        MCP ツールセットを `enabled=True` へ変更する場合は、現在の接続状態が
+        `connected` であるときのみ許可します（未接続サーバーの接続操作は
+        `reconnect_mcp_server()` に一本化し、状態を変更せず `False` を返します）。
+        見つからない場合は `False` を返します。
+        """
         ts = self.tool_registry.get_toolset(toolset_name.strip())
         if ts is None:
             return False
+        if ts.trust_origin == "mcp" and enabled:
+            mcp_status = self._find_mcp_status_for_toolset(ts.name)
+            current_state = (
+                mcp_status.state
+                if mcp_status is not None
+                else ("connected" if ts.enabled else "disconnected")
+            )
+            if current_state != "connected":
+                return False
         ts.enabled = bool(enabled)
         return True
 
@@ -1420,9 +1592,17 @@ class GemioController:
         return result
 
     def close(self) -> None:
-        """実行中の子プロセスがあれば停止し、APIクライアントのリソースを解放します。"""
+        """
+        実行中の子プロセス・MCP セッションを停止・回収し、
+        API クライアントのリソースを解放します。
+        """
         self.cancel_active_execution()
         self.project.terminate_active_process()
+        if self.mcp_manager is not None:
+            try:
+                self.mcp_manager.close()
+            except Exception:
+                pass
         if self.ai_client is not None:
             try:
                 self.ai_client.close()

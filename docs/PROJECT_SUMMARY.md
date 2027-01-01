@@ -756,3 +756,25 @@
   - **テスト・ドキュメント同期**:
     - `tests/test_project_base.py`: 既存 `test_syntax_check_valid_and_invalid_python` を新仕様へ更新し、ディレクトリ／拡張子／重複排除／0件通知および異常ファイル／上限省略通知／Fail-Fast／セキュリティ境界のテスト2件を追加。
     - `manuals/07_ARCHITECTURE_REFERENCE.md`・`docs/PROJECT_SUMMARY.md` を同期し、全 527 テスト PASS を確認。
+
+- **2027年01月02日**: MCP クライアント機能（MVP）の実装完了（`#029` / Stage 1〜4 完了・`v0.5.0` 据え置き）
+  - **背景・目的**:
+    - 外部サービスやローカル開発ツールを AI エージェントへ接続する標準プロトコル MCP（Model Context Protocol）の既存資産を、Gemio の厳守規約（4 層単方向依存、外部 SDK の 1 ファイル局所化、ローカル物理パス秘匿、平文シークレット非保持、最小 `80×24` 端末互換）を維持したまま安全に利用できるようにするため、`stdio` トランスポート・Tools プリミティブ限定の MCP クライアント MVP を Stage 1〜4 の段階で実装した。
+  - **Stage 1（Core ツール宣言・プロバイダ境界）**:
+    - `core/tools/schema.py` に `ExplicitToolSchema`・`normalize_tool_input_schema()`・`attach_explicit_tool_schema()` / `get_explicit_tool_schema()` を追加し、`callable_to_openai_tool_schema()` が明示 JSON Schema 付きラッパー関数をそのまま出力するよう拡張。
+    - `GenAIClient._to_genai_config()` が明示スキーマ付き関数を `types.FunctionDeclaration(..., parameters_json_schema=...)` へ変換し、`ToolRegistry` の `TrustOrigin` へ `"mcp"` を追加。引数事前検証も明示スキーマの `required` / `additionalProperties` に基づく軽量検証へ対応。
+  - **Stage 2（MCP 設定ローダー・中立基盤）**:
+    - `app/mcp_config.py`（新設）: 標準 `tomllib` のみで `~/.gemio/mcp.toml`（または `--mcp-config PATH`）を厳格検証（シンボリックリンク拒否・1MB 上限・未知キー拒否・平文シークレットおよび生 `env` 直書き禁止・`transport="stdio"` 限定・`approval` / タイムアウト / 環境変数名 / ツール絞り込み / クォータ境界値）。違反時は `McpConfigError` で Fail-Fast。
+    - `core/mcp/{__init__,types,session,manager}.py`（新設・外部 SDK 非依存）: `McpServerConfig` / `McpServerStatus` / `McpToolDescriptor` / `McpToolCallResult`、名前空間正規化（`mcp:<server>` / `mcp__<server>__<tool>`・64 文字超過ハッシュ付与・衝突回避）、最小権限サブプロセス環境変数 `build_sanitized_subprocess_env()`、出力整形・物理パス秘匿 `redact_mcp_error_text()`、抽象セッション契約 `McpSessionClient`、`McpManager`（`connect_all` / `reconnect_server` / `close`、`enabled=False`・必須シークレット未設定・接続失敗の非致命分離、既定 `HIGH_RISK` 承認・Spotlighting・クォータ・サーキットブレーカー強制適用 `Toolset` 生成）。
+  - **Stage 3（公式 `mcp` SDK 境界アダプタ・依存関係・AST ガード）**:
+    - `pyproject.toml` の必須依存へ `mcp` を追加し、`core/mcp/sdk_client.py` に `McpSdkStdioSession` を実装（専用 asyncio ループスレッドブリッジ、`stdio` 接続・`initialize`・`tools/list`・`tools/call`、タイムアウト・`cancel_event` による `AgentExecutionAborted` 再送出、物理パス秘匿、冪等 `close()`）。
+    - `tests/test_architecture_boundaries.py` の外部 SDK 境界ガードを `mcp` ➔ `src/gemio/core/mcp/sdk_client.py` / `tests/test_core_mcp_sdk_client.py` のみに固定し、`core/mcp/{__init__,types,session,manager}.py` と `app/mcp_config.py` の中立非依存を機械検証。
+  - **Stage 4（App / CLI / TUI 統合・テスト・ドキュメント同期）**:
+    - `app/config.py`: `AppConfig` に `mcp_enabled` / `mcp_config_path` / `mcp_servers` を追加。`from_namespace()`（DI `mcp_config_path` 対応）で `--no-mcp` 時は壊れた `mcp.toml` があっても読み込みを完全スキップし、通常時は `load_mcp_config()` の `McpConfigError` を `AppStartupError` へ変換して Fail-Fast。`app/__init__.py` から MCP 設定ローダーの主要シンボルを再エクスポート。
+    - `app/controller.py`: `mcp_session_factory` DI と `self.mcp_manager` を追加し、`_setup_tools_skills_and_prompts()` 内で全 `required_secrets` の先行取り込み ➔ `McpManager` 生成 ➔ `connect_all()` ➔ 全 `Toolset` 登録を実行。失敗・未設定シークレットは物理パス秘匿済み警告として `startup_warnings` へ記録し、`--dev` 時はホスト側プロセス実行の注記を追加。`list_mcp_servers()` / `reconnect_mcp_server()` を新設し、`list_toolsets_status()` の `primary_approval` フォールバックと MCP 固有フィールド（`is_mcp` / `mcp_server_name` / `mcp_state` / `mcp_error` / `host_side_process` / `dev_mode`）、未接続 MCP への `set_toolset_enabled(..., True)` 拒否、`close()` での全 MCP セッション確実回収を実装。
+    - `cli/main.py`: `--no-mcp` と `--mcp-config PATH` を追加。設定検証失敗は既存の `AppStartupError` ハンドリングで終了コード `1` ＋ stderr 出力。
+    - `tui/screens/tools.py` / `tui/app.py` / `tui/styles/app.tcss`: `ToolsModal` に `reconnect_mcp_callback` を追加し、由来 `"MCP"`、状態列（`ON` / `OFF` / `ERR` / `未接続` / `無効`）、MCP 詳細パネル（接続状態・失敗理由・未設定シークレット案内・`--dev` ホスト側実行注記・公開ツール一覧）、`再接続` ボタン（`#btn-tool-reconnect`）を追加。押下時は `@work(thread=True)` で再接続コールバックを実行し `call_from_thread` で通知＋テーブル再描画（二重押下防止付き）。操作行を 2 段構成にして最小 `80×24` でのボタン収まり・操作性を確保。`GemioApp.action_show_tools()` から `controller.reconnect_mcp_server` を渡すよう結線。
+  - **テスト・ドキュメント同期・検証**:
+    - `tests/test_cli_main.py`（`--no-mcp` / `--mcp-config` 解析・不正設定時の終了コード 1・`--no-mcp` による壊れた設定のスキップ）、`tests/test_app_controller_and_commands.py`（`AppConfig` MCP 読込・検証エラー、起動時自動接続・状態一覧・失敗時非致命警告・物理パス秘匿・必須シークレット未設定➔設定➔再接続・未接続時の有効化拒否・`--dev` 警告・`close()` 回収）、`tests/test_tui_modals.py`（`80×24` Pilot での MCP 状態表示・詳細パネル・非同期再接続通知・二重押下防止・操作ボタン収まり）を追加・拡張（すべて `McpSessionClient` フェイクと `mcp_session_factory` DI によるオフライン完結・`mcp` SDK 非依存）。
+    - 設計書 `#029` を `実装完了（現行）` へ更新し、`docs/README.md`・`manuals/07_ARCHITECTURE_REFERENCE.md`・`docs/PROJECT_SUMMARY.md` を最新仕様へ同期。
+    - `PYTHONPATH=src pytest -n 4` で全 22 テストモジュール・**全 708 テスト PASS**（失敗 0・エラー 0、AST 境界ガード含む）を確認。

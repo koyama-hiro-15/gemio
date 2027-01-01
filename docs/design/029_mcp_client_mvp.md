@@ -1,8 +1,8 @@
 # #029 MCP クライアント機能（MVP） 設計書
 
 **作成日:** 2026年12月31日  
-**最終更新日:** 2026年12月31日  
-**ステータス:** 設計完了（実装準備中）  
+**最終更新日:** 2027年01月02日  
+**ステータス:** 実装完了（現行）  
 **対象システム:** `pyproject.toml`, `src/gemio/core/tools/`, `src/gemio/core/mcp/`（新設）, `src/gemio/core/client.py`, `src/gemio/core/openai_client.py`, `src/gemio/app/mcp_config.py`（新設）, `src/gemio/app/config.py`, `src/gemio/app/controller.py`, `src/gemio/cli/main.py`, `src/gemio/tui/screens/tools.py`, `src/gemio/tui/app.py`, `tests/`  
 
 ### 【要約】
@@ -417,3 +417,4 @@ description = "外部ドキュメント検索 MCP"  # 任意
 | :--- | :--- | :--- | :--- |
 | 2026-12-31 | AI Agent | 設計完了（実装準備中） | 初版作成。`stdio` 専用・公式 `mcp` SDK 必須依存（境界 1 ファイル局所化）・`~/.gemio/mcp.toml` 厳格設定・既定 `HIGH_RISK` 承認・`/tools` 統合による MCP クライアント MVP の全体設計および Stage 1〜4 実装計画を策定。 |
 | 2026-12-31 | AI Agent | 設計完了（実装準備中） | §4.1 の `mcp.toml` 記述例を `uvx`（最小構成）＋ `npx`（バージョン固定・詳細オプション例）の 2 パターン併記へ更新。 |
+| 2027-01-02 | AI Agent | 実装完了（現行） | Stage 1〜4（`ExplicitToolSchema`・`core/mcp/` 基盤・`mcp` SDK 1 ファイル境界・`app/mcp_config.py`・`AppConfig`/`GemioController`/CLI `--no-mcp`・`--mcp-config`/`ToolsModal` の MCP 統合と非同期再接続・テスト・ドキュメント同期）の実装完了を反映。全 708 テスト PASS。 |

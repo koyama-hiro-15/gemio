@@ -1,5 +1,6 @@
 import ast
 import struct
+import threading
 from argparse import Namespace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -30,7 +31,15 @@ from gemio.app import (
     parse_slash_command,
     validate_project_dir,
 )
+from gemio.core.mcp import (
+    McpServerConfig,
+    McpServerStatus,
+    McpSessionClient,
+    McpToolCallResult,
+    McpToolDescriptor,
+)
 from gemio.core.models import ModelInfo
+from gemio.core.tools.policy import ApprovalRequirement
 from gemio.project import (
     APPROVAL_MODE_EDIT,
     APPROVAL_MODE_NORMAL,
@@ -2309,3 +2318,452 @@ def test_public_api_exports_attach_command_and_staged_attachment():
     ):
         assert name in gemio.app.__all__
         assert name in gemio.__all__
+
+
+# =========================================================================
+# #029 MCP クライアント MVP - AppConfig / GemioController 統合テスト
+# =========================================================================
+
+
+class _FakeMcpSession(McpSessionClient):
+    """実プロセスを起動しないテスト用の MCP セッション実装。"""
+
+    def __init__(
+        self,
+        config: McpServerConfig,
+        env: dict[str, str],
+        *,
+        descriptors: list[McpToolDescriptor] | None = None,
+        connect_error: Exception | None = None,
+        list_tools_error: Exception | None = None,
+    ) -> None:
+        self.config = config
+        self.env = dict(env)
+        self.descriptors = list(descriptors or [])
+        self.connect_error = connect_error
+        self.list_tools_error = list_tools_error
+        self.connect_calls = 0
+        self.list_tools_calls = 0
+        self.close_calls = 0
+        self.created_thread_id = threading.get_ident()
+
+    def connect(self) -> None:
+        self.connect_calls += 1
+        if self.connect_error is not None:
+            raise self.connect_error
+
+    def list_tools(self) -> list[McpToolDescriptor]:
+        self.list_tools_calls += 1
+        if self.list_tools_error is not None:
+            raise self.list_tools_error
+        return list(self.descriptors)
+
+    def call_tool(
+        self,
+        raw_tool_name: str,
+        arguments: dict[str, object],
+        *,
+        timeout_seconds: float,
+        cancel_event: threading.Event | None = None,
+    ) -> McpToolCallResult:
+        return McpToolCallResult(text="ok")
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+
+def _mcp_descriptor(raw_name: str, description: str = "demo tool") -> McpToolDescriptor:
+    return McpToolDescriptor(
+        raw_name=raw_name,
+        registered_name="",
+        description=description,
+        input_schema={"type": "object", "properties": {}},
+    )
+
+
+def _write_mcp_config(home_dir: Path, content: str) -> Path:
+    gemio_dir = home_dir / ".gemio"
+    gemio_dir.mkdir(parents=True, exist_ok=True)
+    path = gemio_dir / "mcp.toml"
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+_VALID_MCP_TOML = """\
+[servers.demo]
+command = "uvx"
+args = ["mcp-demo"]
+required_secrets = ["MCP_DEMO_KEY"]
+"""
+
+
+def test_app_config_mcp_loading_no_mcp_explicit_path_and_errors(tmp_path):
+    """
+    1. 既定 `~/.gemio/mcp.toml` の読込結果が AppConfig へ反映されること
+    2. `--no-mcp` 指定時は壊れた mcp.toml があっても読み込まず無効化されること
+    3. `--mcp-config PATH` 明示指定（引数・DI 双方）が優先されること
+    4. 空白のみの指定・存在しない明示パス・不正 TOML は AppStartupError となること
+    """
+    home = tmp_path / "home"
+    mcp_path = _write_mcp_config(home, _VALID_MCP_TOML)
+
+    # 1. 既定パスの読込
+    cfg = AppConfig.from_namespace(
+        _ns(tmp_path, no_mcp=False, mcp_config=None),
+        user_home_dir=home,
+    )
+    assert cfg.mcp_enabled is True
+    assert cfg.mcp_config_path == mcp_path
+    assert len(cfg.mcp_servers) == 1
+    demo = cfg.mcp_servers[0]
+    assert demo.name == "demo"
+    assert demo.command == "uvx"
+    assert demo.args == ("mcp-demo",)
+    assert demo.required_secrets == ("MCP_DEMO_KEY",)
+    assert demo.approval == ApprovalRequirement.HIGH_RISK
+
+    # 2. --no-mcp は壊れた mcp.toml を無視して読み込まない
+    broken_home = tmp_path / "broken_home"
+    _write_mcp_config(broken_home, "this is not toml [[[")
+    cfg_no_mcp = AppConfig.from_namespace(
+        _ns(tmp_path, no_mcp=True, mcp_config=None),
+        user_home_dir=broken_home,
+    )
+    assert cfg_no_mcp.mcp_enabled is False
+    assert cfg_no_mcp.mcp_config_path is None
+    assert cfg_no_mcp.mcp_servers == ()
+
+    # 壊れた既定 mcp.toml は --no-mcp なしでは AppStartupError
+    with pytest.raises(AppStartupError) as exc_broken:
+        AppConfig.from_namespace(
+            _ns(tmp_path, no_mcp=False, mcp_config=None),
+            user_home_dir=broken_home,
+        )
+    assert "mcp.toml" in str(exc_broken.value)
+
+    # 3. --mcp-config 明示指定
+    custom_path = tmp_path / "custom_mcp.toml"
+    custom_path.write_text(
+        '[servers.custom]\ncommand = "npx"\nargs = ["-y", "custom-mcp"]\n',
+        encoding="utf-8",
+    )
+    cfg_custom = AppConfig.from_namespace(
+        _ns(tmp_path, no_mcp=False, mcp_config=str(custom_path)),
+        user_home_dir=home,
+    )
+    assert cfg_custom.mcp_config_path == custom_path
+    assert [s.name for s in cfg_custom.mcp_servers] == ["custom"]
+
+    # DI 引数 mcp_config_path は args.mcp_config より優先される
+    cfg_di = AppConfig.from_namespace(
+        _ns(tmp_path, no_mcp=False, mcp_config=str(tmp_path / "ignored.toml")),
+        user_home_dir=home,
+        mcp_config_path=custom_path,
+    )
+    assert cfg_di.mcp_config_path == custom_path
+    assert [s.name for s in cfg_di.mcp_servers] == ["custom"]
+
+    # 4. 空白のみ・存在しない明示パスは AppStartupError
+    with pytest.raises(AppStartupError):
+        AppConfig.from_namespace(
+            _ns(tmp_path, no_mcp=False, mcp_config="   "),
+            user_home_dir=home,
+        )
+    with pytest.raises(AppStartupError):
+        AppConfig.from_namespace(
+            _ns(tmp_path, no_mcp=False, mcp_config=str(tmp_path / "missing.toml")),
+            user_home_dir=home,
+        )
+
+
+def test_controller_mcp_auto_connect_registers_toolset_and_status(tmp_path):
+    """起動時自動接続・Toolset 登録・list_mcp_servers / list_toolsets_status の MCP 拡張を検証"""
+    created: list[_FakeMcpSession] = []
+
+    def factory(cfg: McpServerConfig, env: dict[str, str]) -> _FakeMcpSession:
+        session = _FakeMcpSession(
+            cfg,
+            env,
+            descriptors=[_mcp_descriptor("ping", "ping tool")],
+        )
+        created.append(session)
+        return session
+
+    cfg = AppConfig(
+        project_path=tmp_path,
+        mcp_servers=(
+            McpServerConfig(
+                name="demo",
+                command="uvx",
+                args=("mcp-demo",),
+                approval=ApprovalRequirement.HIGH_RISK,
+            ),
+        ),
+    )
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(),
+        mcp_session_factory=factory,
+    )
+    try:
+        assert ctrl.mcp_manager is not None
+        assert len(created) == 1
+        assert created[0].connect_calls == 1
+
+        ts = ctrl.tool_registry.get_toolset("mcp:demo")
+        assert ts is not None
+        assert ts.enabled is True
+        assert ts.trust_origin == "mcp"
+        assert [spec.name for spec in ts.tools] == ["mcp__demo__ping"]
+
+        servers = ctrl.list_mcp_servers()
+        assert len(servers) == 1
+        status = servers[0]
+        assert status["server_name"] == "demo"
+        assert status["toolset_name"] == "mcp:demo"
+        assert status["configured_enabled"] is True
+        assert status["state"] == "connected"
+        assert status["tool_count"] == 1
+        assert status["error_message"] == ""
+        assert status["missing_secrets"] == []
+        assert status["host_side_process"] is True
+
+        statuses = {item["name"]: item for item in ctrl.list_toolsets_status()}
+        mcp_item = statuses["mcp:demo"]
+        assert mcp_item["is_mcp"] is True
+        assert mcp_item["mcp_server_name"] == "demo"
+        assert mcp_item["mcp_state"] == "connected"
+        assert mcp_item["mcp_error"] == ""
+        assert mcp_item["host_side_process"] is True
+        assert mcp_item["dev_mode"] is False
+        assert mcp_item["primary_approval"] == "high_risk"
+        assert mcp_item["trust_origin"] == "mcp"
+
+        non_mcp = next(
+            item for item in statuses.values() if item["trust_origin"] != "mcp"
+        )
+        assert non_mcp["is_mcp"] is False
+    finally:
+        ctrl.close()
+    assert created[0].close_calls >= 1
+
+
+def test_controller_mcp_connection_failure_is_non_fatal_and_redacts_path(tmp_path):
+    """接続失敗は起動を妨げず、startup_warnings と状態へ物理パス秘匿済みの理由を記録する"""
+    secret_physical_path = "/home/secret_user/work/mcp-server"
+
+    def factory(cfg: McpServerConfig, env: dict[str, str]) -> _FakeMcpSession:
+        return _FakeMcpSession(
+            cfg,
+            env,
+            connect_error=RuntimeError(
+                f"spawn failed: command not found at {secret_physical_path}/uvx"
+            ),
+        )
+
+    cfg = AppConfig(
+        project_path=tmp_path,
+        mcp_servers=(McpServerConfig(name="bad", command="uvx"),),
+    )
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(),
+        mcp_session_factory=factory,
+    )
+    try:
+        ts = ctrl.tool_registry.get_toolset("mcp:bad")
+        assert ts is not None
+        assert ts.enabled is False
+
+        servers = ctrl.list_mcp_servers()
+        assert len(servers) == 1
+        assert servers[0]["state"] == "failed"
+        assert secret_physical_path not in servers[0]["error_message"]
+        assert "(物理パス省略)" in servers[0]["error_message"]
+
+        warnings_text = "\n".join(ctrl.startup_warnings)
+        assert "MCP" in warnings_text
+        assert "bad" in warnings_text
+        assert secret_physical_path not in warnings_text
+        assert "(物理パス省略)" in warnings_text
+
+        statuses = {item["name"]: item for item in ctrl.list_toolsets_status()}
+        mcp_item = statuses["mcp:bad"]
+        assert mcp_item["is_mcp"] is True
+        assert mcp_item["mcp_state"] == "failed"
+        assert mcp_item["primary_approval"] == "high_risk"
+        assert secret_physical_path not in mcp_item["mcp_error"]
+    finally:
+        ctrl.close()
+
+
+def test_controller_mcp_missing_secrets_reconnect_and_set_enabled(tmp_path, monkeypatch):
+    """
+    1. required_secrets 未設定時は disconnected ＋警告記録となり、未接続 MCP の
+       set_toolset_enabled(..., True) は False を返して enabled=False のままであること
+    2. set_tool_secret() 後の reconnect_mcp_server() で接続成功し ToolRegistry が更新されること
+    3. シークレット値が警告・状態一覧へ露出しないこと
+    """
+    monkeypatch.delenv("MCP_DEMO_KEY", raising=False)
+    created: list[_FakeMcpSession] = []
+
+    def factory(cfg: McpServerConfig, env: dict[str, str]) -> _FakeMcpSession:
+        session = _FakeMcpSession(
+            cfg,
+            env,
+            descriptors=[_mcp_descriptor("ping", "ping tool")],
+        )
+        created.append(session)
+        return session
+
+    cfg = AppConfig(
+        project_path=tmp_path,
+        mcp_servers=(
+            McpServerConfig(
+                name="sec",
+                command="uvx",
+                required_secrets=("MCP_DEMO_KEY",),
+            ),
+        ),
+    )
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(),
+        mcp_session_factory=factory,
+    )
+    try:
+        assert created == []
+        ts = ctrl.tool_registry.get_toolset("mcp:sec")
+        assert ts is not None
+        assert ts.enabled is False
+
+        servers = ctrl.list_mcp_servers()
+        assert servers[0]["state"] == "disconnected"
+        assert servers[0]["missing_secrets"] == ["MCP_DEMO_KEY"]
+        assert "必須シークレット" in servers[0]["error_message"]
+        assert any("MCP" in w and "sec" in w for w in ctrl.startup_warnings)
+
+        statuses = {item["name"]: item for item in ctrl.list_toolsets_status()}
+        mcp_item = statuses["mcp:sec"]
+        assert mcp_item["primary_approval"] == "high_risk"
+        assert mcp_item["mcp_state"] == "disconnected"
+        assert mcp_item["missing_secrets"] == ["MCP_DEMO_KEY"]
+        assert "必須シークレット" in mcp_item["mcp_error"]
+
+        # 未接続 MCP への enabled=True は拒否され enabled は False のまま
+        assert ctrl.set_toolset_enabled("mcp:sec", True) is False
+        assert ts.enabled is False
+
+        # シークレット設定後の再接続で接続成功・レジストリ更新
+        dummy_secret = "DUMMY_MCP_KEY_VALUE_SHOULD_NOT_LEAK"
+        ctrl.set_tool_secret("MCP_DEMO_KEY", dummy_secret)
+        status = ctrl.reconnect_mcp_server("sec")
+        assert isinstance(status, McpServerStatus)
+        assert status.state == "connected"
+        assert status.tool_count == 1
+        assert status.toolset_name == "mcp:sec"
+        assert len(created) == 1
+        assert created[0].env["MCP_DEMO_KEY"] == dummy_secret
+
+        updated_ts = ctrl.tool_registry.get_toolset("mcp:sec")
+        assert updated_ts is not None
+        assert updated_ts.enabled is True
+        assert [spec.name for spec in updated_ts.tools] == ["mcp__sec__ping"]
+
+        assert dummy_secret not in "\n".join(ctrl.startup_warnings)
+        assert dummy_secret not in str(ctrl.list_mcp_servers())
+        assert dummy_secret not in str(ctrl.list_toolsets_status())
+
+        # 接続済み MCP は ON/OFF 切替可能
+        assert ctrl.set_toolset_enabled("mcp:sec", False) is True
+        assert updated_ts.enabled is False
+        assert ctrl.set_toolset_enabled("mcp:sec", True) is True
+        assert updated_ts.enabled is True
+    finally:
+        ctrl.close()
+    assert created[0].close_calls >= 1
+
+
+def test_controller_mcp_dev_mode_host_process_warning_and_uninitialized_manager(
+    tmp_path,
+):
+    """
+    1. --dev モードで有効な MCP サーバーがある場合、ホスト側プロセス実行の警告が記録され、
+       list_toolsets_status の dev_mode が True となること
+    2. MCP 未設定コントローラでは list_mcp_servers() が空、reconnect_mcp_server() が ValueError となること
+    """
+
+    def factory(cfg: McpServerConfig, env: dict[str, str]) -> _FakeMcpSession:
+        return _FakeMcpSession(cfg, env, descriptors=[_mcp_descriptor("ping")])
+
+    cfg = AppConfig(
+        project_path=tmp_path,
+        dev_mode=True,
+        mcp_servers=(McpServerConfig(name="demo", command="uvx"),),
+    )
+    with patch.object(DeveloperProject, "_verify_and_setup_sandbox"):
+        ctrl = GemioController(
+            cfg,
+            client_factory=FakeLLMClient.make_factory(),
+            mcp_session_factory=factory,
+        )
+        try:
+            expected_warning = (
+                "開発者モード（--dev）で起動していますが、MCP サーバーはコンテナ外の"
+                "ホスト側プロセスとして実行されます（無効化する場合は --no-mcp を"
+                "指定してください）。"
+            )
+            assert expected_warning in ctrl.startup_warnings
+
+            statuses = {item["name"]: item for item in ctrl.list_toolsets_status()}
+            mcp_item = statuses["mcp:demo"]
+            assert mcp_item["dev_mode"] is True
+            assert mcp_item["host_side_process"] is True
+        finally:
+            ctrl.close()
+
+    plain_ctrl = GemioController(
+        AppConfig(project_path=tmp_path),
+        client_factory=FakeLLMClient.make_factory(),
+    )
+    try:
+        assert plain_ctrl.list_mcp_servers() == []
+        with pytest.raises(ValueError):
+            plain_ctrl.reconnect_mcp_server("demo")
+    finally:
+        plain_ctrl.close()
+
+
+def test_controller_mcp_close_closes_all_sessions(tmp_path):
+    """controller.close() で全 MCP セッションの close() が確実に呼ばれること"""
+    created: list[_FakeMcpSession] = []
+
+    def factory(cfg: McpServerConfig, env: dict[str, str]) -> _FakeMcpSession:
+        session = _FakeMcpSession(
+            cfg,
+            env,
+            descriptors=[_mcp_descriptor(f"ping_{cfg.name}")],
+        )
+        created.append(session)
+        return session
+
+    cfg = AppConfig(
+        project_path=tmp_path,
+        mcp_servers=(
+            McpServerConfig(name="alpha", command="uvx"),
+            McpServerConfig(name="beta", command="uvx"),
+        ),
+    )
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(),
+        mcp_session_factory=factory,
+    )
+    assert len(created) == 2
+    assert all(session.close_calls == 0 for session in created)
+
+    ctrl.close()
+    assert all(session.close_calls >= 1 for session in created)
+
+    # 冪等性: 再度 close() しても例外を出さない
+    ctrl.close()

@@ -106,6 +106,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="[Experimental] 動的ツールセット機能（AIからのツール要求によるオンデマンド有効化）を使用します",
     )
+    parser.add_argument(
+        "--no-mcp",
+        action="store_true",
+        help="~/.gemio/mcp.toml の読み込みおよび MCP サーバー接続を無効化して起動します",
+    )
+    parser.add_argument(
+        "--mcp-config",
+        metavar="PATH",
+        default=None,
+        help="使用する MCP 設定ファイル（TOML）のパスを明示指定します",
+    )
     return parser.parse_args(argv)
 
 

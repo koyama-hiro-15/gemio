@@ -1,7 +1,7 @@
 # 🏗️ Gemio アーキテクチャ & 内部仕様リファレンスマニュアル
 
 **作成日:** 2026年11月14日  
-**最終更新日:** 2026年12月30日  
+**最終更新日:** 2027年01月02日  
 **ステータス:** 運用中  
 **対象システム:** Gemio 全パッケージ (`src/gemio/core/`, `src/gemio/project/`, `src/gemio/app/`, `src/gemio/tui/`, `src/gemio/cli/`, `src/gemio/__init__.py`)  
 
@@ -88,7 +88,7 @@ Gemioは標準の `src` レイアウト（`src/gemio/`）を採用し、責務�
 2. **トップレベル `gemio` の軽量公開維持**:
    `src/gemio/__init__.py` は `core`・`project`・`app` のみを公開し、`tui` や `cli` をインポートしません（`test_architecture_boundaries.py`・`test_cli_main.py` でAST検証）。
 3. **外部SDK依存のプロバイダ別1ファイル局所化と中立モジュールの非依存維持**:
-   プロダクションコード（`src/gemio/`）内で外部LLM SDKをインポートできるのは、プロバイダごとの境界モジュールのみです：`google` ➔ **`src/gemio/core/client.py`**、`openai` ➔ **`src/gemio/core/openai_client.py`**。`core/exceptions.py`、`core/models.py`、`core/llm_types.py`、`core/llm_client.py`、`core/tools/schema.py`、および `core/agent.py`・`core/context/` 等は外部LLM SDKに一切依存しません（`tests/test_architecture_boundaries.py` でAST検証）。また、テスト側の外部SDK依存も各境界テスト（`tests/test_core_client_and_models.py`, `tests/test_core_openai_client.py`）のみに限定しています。
+   プロダクションコード（`src/gemio/`）内で外部LLM SDKをインポートできるのは、プロバイダ／プロトコルごとの境界モジュールのみです：`google` ➔ **`src/gemio/core/client.py`**、`openai` ➔ **`src/gemio/core/openai_client.py`**、`mcp` ➔ **`src/gemio/core/mcp/sdk_client.py`**（`#029`）。`core/exceptions.py`、`core/models.py`、`core/llm_types.py`、`core/llm_client.py`、`core/tools/schema.py`、`core/mcp/{__init__,types,session,manager}.py`、`app/mcp_config.py`、および `core/agent.py`・`core/context/` 等は外部LLM SDKに一切依存しません（`tests/test_architecture_boundaries.py` でAST検証）。また、テスト側の外部SDK依存も各境界テスト（`tests/test_core_client_and_models.py`, `tests/test_core_openai_client.py`, `tests/test_core_mcp_sdk_client.py`）のみに限定しています。
 
 ---
 
@@ -183,7 +183,7 @@ gemio/
 │   │   │   ├── builtin/                 # パッケージ標準組み込みスキル配置用固定ディレクトリ
 │   │   │   ├── loader.py                # SkillSpec, SkillLoader (builtin + ~/.gemio + .gemio), parse_skill_markdown
 │   │   │   └── manager.py               # SkillManager (カタログ生成・activate_skill メタツール)
-│   │   └── tools/                       # ツール・ガバナンス・動的ツールセット管理サブパッケージ
+│   │   ├── tools/                       # ツール・ガバナンス・動的ツールセット管理サブパッケージ
 │   │       ├── __init__.py
 │   │       ├── policy.py                # ApprovalRequirement, ToolPolicy, 承認表示フォーマッタ
 │   │       ├── context.py               # ToolRuntimeContext (ContextVar: cancel/log/scoped secret)
@@ -192,7 +192,13 @@ gemio/
 │   │       ├── registry.py              # ToolSpec, Toolset, ToolRegistry, StaticToolProvider
 │   │       ├── dynamic.py               # [Experimental] DynamicToolsetProvider (request_tools)
 │   │       ├── loader.py                # load_user_toolsets, scan_project_tool_candidates, load_project_toolsets
-│   │       └── schema.py                # Python Callable ➔ OpenAI tools JSON Schema 変換器 (SDK非依存)
+│   │       └── schema.py                # Python Callable ➔ OpenAI tools JSON Schema 変換器・ExplicitToolSchema (SDK非依存)
+│   │   ├── mcp/                         # MCP クライアント中立基盤サブパッケージ (#029)
+│   │   │   ├── __init__.py              # MCP 中立型・抽象契約・マネージャの公開（SDK 非依存）
+│   │   │   ├── types.py                 # McpServerConfig / McpServerStatus / 名前空間正規化 / 最小環境変数 / 出力整形 / 物理パス秘匿
+│   │   │   ├── session.py               # McpSessionClient (同期インターフェース抽象基底クラス)
+│   │   │   ├── manager.py               # McpManager (connect_all / reconnect_server / Toolset 生成 / close)
+│   │   │   └── sdk_client.py            # McpSdkStdioSession ※唯一の mcp SDK 境界モジュール（専用 asyncio スレッドブリッジ）
 │   ├── project/                         # 【プロジェクト・サンドボックス層】
 │   │   ├── __init__.py
 │   │   ├── prompts.py                   # Project / DeveloperProject 固有のシステムインストラクション定数
@@ -200,8 +206,9 @@ gemio/
 │   │   └── developer.py                 # DeveloperProject (Docker検証・診断プローブ・コマンド実行)
 │   ├── app/                             # 【アプリケーション制御層】※UI非依存
 │   │   ├── __init__.py
-│   │   ├── config.py                    # AppConfig (プロファイル選択・4層マージ・サンプリング解決), AppStartupError, validate_project_dir
+│   │   ├── config.py                    # AppConfig (プロファイル選択・4層マージ・サンプリング解決・MCP 設定読込), AppStartupError, validate_project_dir
 │   │   ├── profiles.py                  # ConnectionProfile, ProfileCatalog, load_profile_catalog, format_profiles_listing (tomllib, [models."..."] 検証)
+│   │   ├── mcp_config.py                # ~/.gemio/mcp.toml の厳格読込・検証 (load_mcp_config, McpConfigCatalog, McpConfigError) (#029)
 │   │   ├── state.py                     # SessionSnapshot (不変状態スナップショット), StagedAttachment, AttachmentDirectoryEntry / AttachmentDirectoryListing / AttachmentFileMetadata
 │   │   ├── callbacks.py                 # InteractionHandler プロトコル (承認/質問/上限/シークレット/クォータ)
 │   │   ├── commands.py                  # parse_slash_command & 構造化コマンド群 (/tools, /thinking, /attach 等)
@@ -220,8 +227,11 @@ gemio/
 │       ├── __init__.py
 │       └── main.py                      # parse_args, check_tty_available, run_cli, main
 ├── examples/tools/                      # コア非依存の外部拡張ツールリファレンス (tavily_search.py 等)
-└── tests/                               # 単体・ヘッドレスTUI・AST境界テストスイート（全19モジュール＋helpers）
+└── tests/                               # 単体・ヘッドレスTUI・AST境界テストスイート（全22モジュール＋helpers）
     ├── test_app_profiles.py             # ~/.gemio/profiles.toml の読込・厳格検証・一覧整形の単体テスト (#024)
+    ├── test_app_mcp_config.py           # ~/.gemio/mcp.toml の厳格読込・検証の単体テスト (#029)
+    ├── test_core_mcp.py                 # MCP 中立型・名前空間・環境変数最小化・McpManager の単体テスト (#029)
+    ├── test_core_mcp_sdk_client.py      # 唯一の mcp SDK 境界テスト（McpSdkStdioSession）(#029)
     ├── test_core_media.py               # メディア添付検証・解析（マジックバイト・解像度・アニメーション GIF・15MB 上限）の単体テスト (#028)
     └── helpers/
         ├── fake_client.py               # FakeLLMClient (外部SDK非依存テスト用)
@@ -256,18 +266,22 @@ gemio/
 | **Core** | `core/tools/registry.py` | `ToolRegistry`, `Toolset`, `ToolSpec`, `StaticToolProvider` | ツール定義一元管理、`ToolExecutionGuard` 連携実行、固有指示収集、名前解決、実行前引数バインド検証・未捕捉例外フォールバック整形 |
 | **Core** | `core/tools/dynamic.py` | `DynamicToolsetProvider` | `[Experimental]` `request_tools` によるツールセット/個別ツールのオンデマンド有効化 |
 | **Core** | `core/tools/loader.py` | `load_user_toolsets`, `scan_project_tool_candidates`, `load_project_toolsets` | `~/.gemio/tools/` ロード、`.gemio/tools/` の未実行スキャン（TOFU支援）・パス秘匿ロード |
-| **Core** | `core/tools/schema.py` | `callable_to_openai_tool_schema`, `callables_to_openai_tools` | 外部SDK非依存の Python 関数 ➔ OpenAI `tools` JSON Schema 変換器 |
+| **Core** | `core/tools/schema.py` | `callable_to_openai_tool_schema`, `callables_to_openai_tools`, `ExplicitToolSchema`, `normalize_tool_input_schema`, `attach_explicit_tool_schema`, `get_explicit_tool_schema` | 外部SDK非依存の Python 関数 ➔ OpenAI `tools` JSON Schema 変換器、および動的 JSON Schema 宣言メタデータ `ExplicitToolSchema`（MCP ツール等のラッパー関数へ付与・`#029`） |
+| **Core** | `core/mcp/{__init__,types,session,manager}.py` | `McpServerConfig`, `McpServerStatus`, `McpServerState`, `McpToolDescriptor`, `McpToolCallResult`, `McpSessionClient`, `McpManager`, `normalize_mcp_tool_name`, `build_sanitized_subprocess_env`, `format_mcp_tool_call_result`, `redact_mcp_error_text` | 外部 SDK 非依存の MCP クライアント中立基盤。設定・状態型、ツール登録名正規化（`mcp__<server>__<tool>`・64 文字上限）、最小権限子プロセス環境変数、出力整形・物理パス秘匿、抽象セッション契約、`connect_all` / `reconnect_server` / `close` によるライフサイクル管理とガバナンス強制 `Toolset` 生成（`#029`） |
+| **Core** | `core/mcp/sdk_client.py` | `McpSdkStdioSession` | プロジェクト唯一の `mcp` SDK 境界モジュール。`stdio` トランスポート接続・`tools/list`・`tools/call`（タイムアウト・`cancel_event` 中断・`AgentExecutionAborted` 再送出）・冪等 `close()` を専用 asyncio スレッドブリッジで提供（`#029`） |
 | **Project** | `project/prompts.py` | `PROJECT_SYSTEM_INSTRUCTION`, `DEVELOPER_PROJECT_INSTRUCTION` | `Project` および `DeveloperProject` 固有のツール・承認・探索・サンドボックス規約定数 |
 | **Project** | `project/base.py` | `Project`, `summarize_text_for_display` | パス境界・機密保護、ファイル操作・範囲/一括読み込み・BFS探索・メタデータ・置換ツール、3段階承認、共有サーキットブレーカー、`ask_user` |
 | **Project** | `project/developer.py` | `DeveloperProject`, `SandboxSecurityError`, `scrub_environment`, `is_sensitive_env_key`, `SCRUBBED_ENV_PREFIXES` | コンテナ判定、脱獄構成ブロック、環境変数スクラブ（完全一致・サフィックス・前方一致 `GEMIO_API_KEY_*`）、`/sandbox` 診断、`run_sandbox_command` |
-| **App** | `app/config.py`, `state.py` | `AppConfig`, `SessionSnapshot`, `StagedAttachment`, `AttachmentDirectoryEntry`, `AttachmentDirectoryListing`, `AttachmentFileMetadata` | 起動設定正規化、パス検証、プロファイル選択と 4 層マージ（`profile_name` / `key_name` / `api_key_env` / `thinking_level`）、サンプリング解決（`profile_sampling` / `profile_model_id` / `model_sampling_entries` / `resolve_sampling_for_model()`・`#026`）、UI非依存の不変状態スナップショット（`thinking_level`・添付件数/合計バイト数含む）、および App/TUI 層の添付ステージング・ピッカー用データ型（`local_path` は App/TUI 層専用・`#028`） |
+
+| **App** | `app/config.py`, `state.py` | `AppConfig`, `SessionSnapshot`, `StagedAttachment`, `AttachmentDirectoryEntry`, `AttachmentDirectoryListing`, `AttachmentFileMetadata` | 起動設定正規化、パス検証、プロファイル選択と 4 層マージ（`profile_name` / `key_name` / `api_key_env` / `thinking_level`）、サンプリング解決（`profile_sampling` / `profile_model_id` / `model_sampling_entries` / `resolve_sampling_for_model()`・`#026`）、MCP 設定フィールド（`mcp_enabled` / `mcp_config_path` / `mcp_servers`・`#029`）、UI非依存の不変状態スナップショット（`thinking_level`・添付件数/合計バイト数含む）、および App/TUI 層の添付ステージング・ピッカー用データ型（`local_path` は App/TUI 層専用・`#028`） |
+| **App** | `app/mcp_config.py` | `MCP_CONFIG_FILENAME`, `MAX_MCP_CONFIG_FILE_BYTES`, `McpConfigCatalog`, `McpConfigError`, `get_default_mcp_config_path`, `load_mcp_config` | `~/.gemio/mcp.toml` の厳格読込・検証（標準 `tomllib` のみ・外部 SDK/UI 非依存）。シンボリックリンク拒否・1MB 上限・未知キー拒否・平文シークレットおよび生 `env` 直書き禁止・`transport="stdio"` 限定・各フィールド境界値検証（`#029`） |
 | **App** | `app/profiles.py` | `ConnectionProfile`, `ProfileCatalog`, `ProfileConfigError`, `load_profile_catalog`, `format_profiles_listing`, `get_default_profiles_path`, `ALLOWED_MODEL_FIELDS`, `MAX_MODEL_ID_LENGTH` | `~/.gemio/profiles.toml` の読込・厳格検証（標準 `tomllib` のみ）、`thinking` キーのプロバイダ別検証（`#025`）、`[models."<model_id>"]` の厳格検証と `ConnectionProfile.sampling` / `ProfileCatalog.model_sampling`（`#026`）、平文シークレット拒否、シンボリックリンク/サイズ上限ガード、`--list-profiles` 用整形（値非表示・`thinking=<level>` 表示） |
 | **App** | `app/commands.py` | `parse_slash_command`, `ToolsCommand`, `ClearCommand`, `ThinkingCommand`, `AttachCommand` 等 | 全スラッシュコマンドの構造化パース（`/tools`, `/clear`（オプション廃止・不明引数エラー）, `/thinking` (`/think`), `/attach`（`open` / `add` / `clear`・クォート除去）等） |
 | **App** | `app/secrets.py` | `SecretStore`, `TrustedProjectToolsStore` | メモリ内シークレット保持、プロジェクトツールの TOFU ハッシュ永続記録・検証 |
-| **App** | `app/controller.py`, `callbacks.py` | `GemioController`, `InteractionHandler` | コンポーネント結線（`client_factory` DI対応・`key_name` 結線）、非ループバック平文 HTTP 警告、思考深度の 3 ケース整合制御（`_validate_initial_thinking_level` / `set_thinking_level` / `set_model_and_sync_thinking`・`#025`）、サンプリングの起動時適用・モデル切替時同期・`clear_session()` 維持（`#026`）、拡張ツールガバナンス（TOFU・シークレット・クォータ・ON/OFF）、ターン中断、添付管理（プロジェクト内外パス読み込み・機密ファイル/ディレクトリ自動ブロック・15MB ガード・`local_path` の App/TUI 層隔離・ステージング/ターン参照マップのライフサイクル同期・ファイルピッカー補助 API・`#028`） |
+| **App** | `app/controller.py`, `callbacks.py` | `GemioController`, `InteractionHandler` | コンポーネント結線（`client_factory` / `mcp_session_factory` DI対応・`key_name` 結線）、非ループバック平文 HTTP 警告、思考深度の 3 ケース整合制御（`_validate_initial_thinking_level` / `set_thinking_level` / `set_model_and_sync_thinking`・`#025`）、サンプリングの起動時適用・モデル切替時同期・`clear_session()` 維持（`#026`）、拡張ツールガバナンス（TOFU・シークレット・クォータ・ON/OFF）、ターン中断、添付管理（プロジェクト内外パス読み込み・機密ファイル/ディレクトリ自動ブロック・15MB ガード・`local_path` の App/TUI 層隔離・ステージング/ターン参照マップのライフサイクル同期・ファイルピッカー補助 API・`#028`）、MCP 統合（起動時自動接続・`startup_warnings`・`list_mcp_servers()` / `list_toolsets_status()` 拡張・`reconnect_mcp_server()`・`close()` での全セッション回収・`#029`） |
 | **TUI** | `tui/app.py`, `bridge.py` | `GemioApp`, `ThreadModalBridge` | Textual メインアプリ、Worker管理、ワーカースレッド⇄ModalScreen間の同期確認ブリッジ、`/model` → `ModelSelectModal`・`/thinking`（引数なし）/`#hdr-thinking` クリック → `ThinkingSelectModal` の起動と結果反映（`#027`）、`/attach` → `AttachModal` 起動・添付バー同期・添付バッジ外部プレビュー（`#028`） |
-| **TUI** | `tui/widgets/*`, `screens/*` | `StatusHeader`, `TurnWidget`, `WelcomeBanner`, `AttachmentBar`, `AttachModal`, `ModelSelectModal`, `ThinkingSelectModal`, 17種 `ModalScreen` | ユーザー生テキスト表示＋AI Markdown描画、`StatusHeader` のモデル名・思考深度の独立隣接バッジ（`#hdr-model` / `#hdr-thinking`・自動伸縮切り替え・ツールチップ）、`WelcomeBanner` の `Profile` / `KeyEnv` / `Thinking` 表示、`AttachmentBar`（0件時非表示・サマリ・`[IMG]`/`[PDF]` チップ・個別解除/全解除・空本文＋添付のみ送信）、`AttachModal`（ファイルピッカー・`[↑ 上へ]`/`[Project]`/`[Home]`/パス入力・絞り込み・メタデータ表示・外部プレビュー・`80×24` 互換）、`UserMessageCard` の添付バッジ表示とクリック外部プレビュー（`#028`）、`ModelSelectModal`（ファジー検索・入力欄主導操作・固定高さ・表示上限 100 件・`[一覧更新]`・`str \| None` 返却・`ModelSelectResult` 廃止）、独立した `ThinkingSelectModal`（プリセット選択・`str \| None` 返却）、`ToolsModal`, `ProjectToolsTrustModal`, `ToolQuotaModal`, `SecretInputModal` 等 |
-| **CLI** | `cli/main.py` | `parse_args`, `check_tty_available`, `run_cli`, `main`, `_run_list_profiles` | CLI引数解析（`--key-name`, `-p`/`--profile`, `--list-profiles`, `--thinking`）、TTY・パス・サンドボックスのプリフライト検証、`--list-profiles` の非 TTY 実行、`GemioApp` 起動と終了コード管理 |
+| **TUI** | `tui/widgets/*`, `screens/*` | `StatusHeader`, `TurnWidget`, `WelcomeBanner`, `AttachmentBar`, `AttachModal`, `ModelSelectModal`, `ThinkingSelectModal`, 17種 `ModalScreen` | ユーザー生テキスト表示＋AI Markdown描画、`StatusHeader` のモデル名・思考深度の独立隣接バッジ（`#hdr-model` / `#hdr-thinking`・自動伸縮切り替え・ツールチップ）、`WelcomeBanner` の `Profile` / `KeyEnv` / `Thinking` 表示、`AttachmentBar`（0件時非表示・サマリ・`[IMG]`/`[PDF]` チップ・個別解除/全解除・空本文＋添付のみ送信）、`AttachModal`（ファイルピッカー・`[↑ 上へ]`/`[Project]`/`[Home]`/パス入力・絞り込み・メタデータ表示・外部プレビュー・`80×24` 互換）、`UserMessageCard` の添付バッジ表示とクリック外部プレビュー（`#028`）、`ModelSelectModal`（ファジー検索・入力欄主導操作・固定高さ・表示上限 100 件・`[一覧更新]`・`str \| None` 返却・`ModelSelectResult` 廃止）、独立した `ThinkingSelectModal`（プリセット選択・`str \| None` 返却）、`ToolsModal`（MCP 由来 `MCP` 表示・接続状態 `ON`/`OFF`/`ERR`/`未接続`/`無効`・MCP 詳細パネル・`再接続` ボタン `@work(thread=True)` 実行・`80×24` 2 段操作行・`#029`）、`ProjectToolsTrustModal`, `ToolQuotaModal`, `SecretInputModal` 等 |
+| **CLI** | `cli/main.py` | `parse_args`, `check_tty_available`, `run_cli`, `main`, `_run_list_profiles` | CLI引数解析（`--key-name`, `-p`/`--profile`, `--list-profiles`, `--thinking`, `--no-mcp`, `--mcp-config PATH`・`#029`）、TTY・パス・サンドボックス・MCP 設定のプリフライト検証（`AppStartupError` 時は終了コード 1）、`--list-profiles` の非 TTY 実行、`GemioApp` 起動と終了コード管理 |
 
 ---
 
@@ -367,6 +381,22 @@ gemio/
   * `get_cached_models()` は未取得時 `None`・取得済みはコピーを返し、`get_cached_model_info(model)` はキャッシュ参照のみ（通信なし）を行います。`get_model_info(model=None, *, force_refresh=False)` は通常キャッシュを返し、`force_refresh=True` 時は `list_available_models(force_refresh=True)` で再取得した後にキャッシュ値を返します（個別 `models.retrieve` は互換サーバー非対応が多いため呼び出しません）。
 * **Thinking / トークン計測の現行仕様**: `supports_thinking()` は `False` 固定、`count_tokens()` は `None` 固定を維持します。
 
+#### MCP クライアント中立基盤 & SDK 境界 (`src/gemio/core/mcp/`, `#029`)
+外部 SDK 非依存の中立モジュール群（`types.py`, `session.py`, `manager.py`, `__init__.py`）と、唯一の `mcp` SDK 境界モジュール（`sdk_client.py`）で構成されます。
+* **中立型・ユーティリティ (`core/mcp/types.py`)**:
+  * `McpServerConfig`（不変データクラス）: `name` / `transport="stdio"` / `command` / `args` / `enabled` / `approval`（既定 `HIGH_RISK`） / `timeout_seconds` / `connect_timeout_seconds` / `pass_env` / `required_secrets` / `allowed_tools` / `disabled_tools` / `max_output_chars` / `max_calls_per_turn` / `max_calls_per_session` / `description`。平文シークレット値は保持しません。
+  * `McpToolDescriptor`, `McpToolCallResult`, `McpServerStatus`（`host_side_process=True` 既定・`error_message` は物理パス秘匿済み）、`McpServerState = Literal["connected", "failed", "disabled", "disconnected"]`。
+  * `normalize_mcp_tool_name()`: ツールセット名 `mcp:<server>`、ツール登録名 `mcp__<server>__<sanitized_raw_name>`（64 文字超過・衝突時は `_<sha256(raw_name)[:8]>` 付与）。
+  * `build_sanitized_subprocess_env()`: OS 実行最小ホワイトリスト＋`pass_env`＋`required_secrets` のみを子プロセスへ渡し、`GEMINI_API_KEY` / `OPENAI_API_KEY` / `GEMIO_API_KEY_*` 等は明示指定がない限り含めません。
+  * `format_mcp_tool_call_result()`（非テキストコンテンツは種類名のみ注記・`(出力なし)`・`[ERROR]` 整形）と `redact_mcp_error_text()`（POSIX / Windows 絶対パスを `(物理パス省略)` へ秘匿・空白正規化・長さ上限）。
+* **抽象セッション契約 (`core/mcp/session.py`)**: `McpSessionClient(ABC)` が `connect()` / `list_tools()` / `call_tool(..., timeout_seconds, cancel_event)` / `close()` の同期インターフェースを定義します。
+* **`McpManager` (`core/mcp/manager.py`)**:
+  * `connect_all()`: 設定順に接続し `(statuses, toolsets)` を返します。`enabled=False` は `disabled`、`required_secrets` 未設定は `disconnected`（`MISSING_SECRETS_ERROR_MESSAGE`・`missing_secrets` 記録）、接続・`tools/list` 失敗は即座にセッションを `close()` して `failed`（物理パス秘匿済み）とし、他サーバーへの接続を継続します。
+  * `reconnect_server(server_name)`: 既存セッションを破棄し最新のシークレット解決値で再接続します。
+  * 生成する `Toolset` は `trust_origin="mcp"`・`self_managed_guard=False`・`default_policy` に `approval=cfg.approval` / `triggers_circuit_breaker=True` / `blocked_when_rejection_pending=True` / `sanitize_output=True` / `wrap_as_untrusted_external=True` / `untrusted_source_label=f"mcp:{name}"` / `max_output_chars` / クォータ既定を強制設定し、ラッパー関数へ `attach_explicit_tool_schema()` を付与します。
+  * `close()`: 全アクティブセッションをロック下で確実に `close()` します（冪等）。
+* **`McpSdkStdioSession` (`core/mcp/sdk_client.py`)**: `mcp` SDK をインポートする唯一の境界モジュール。専用バックグラウンド asyncio ループスレッドと `asyncio.run_coroutine_threadsafe()` で同期 API をブリッジし、`stdio` 接続・`initialize`・`tools/list`・`tools/call`（タイムアウト・`cancel_event` 監視・`AgentExecutionAborted` 再送出）・タイムアウト付き冪等 `close()` を提供します。
+
 ---
 
 ### 3.2 コンテキスト・セッション管理 (`core/context/`)
@@ -435,7 +465,7 @@ gemio/
   * `ToolRuntimeContext`（`ContextVar`）により API スキーマを汚さず `check_cancelled()`, `emit_log()`, スコープ限定 `get_secret()` を提供し、`ChatAgent` の `cancel_event` も既存 `execute(name, args, executor)` シグネチャ互換のまま継承されます。
   * `load_user_toolsets()` が `~/.gemio/tools/*.py` をロードし、`scan_project_tool_candidates()` が `<project_root>/.gemio/tools/*.py` を `exec_module()` なしで SHA-256 事前スキャンします。
   * `Toolset.enabled = False` のツールセットは `StaticToolProvider`・`DynamicToolsetProvider` 双方で有効ツール・固有プロンプト・カタログから除外され、呼び出し時は `[ERROR]` 案内を返します。
-  * `core/tools/schema.py` は外部 SDK 非依存で Python 関数（型注釈および Google スタイル Docstring）を OpenAI `tools` JSON Schema 形式（`callable_to_openai_tool_schema` / `callables_to_openai_tools`）へ変換します。
+  * `core/tools/schema.py` は外部 SDK 非依存で Python 関数（型注釈および Google スタイル Docstring）を OpenAI `tools` JSON Schema 形式（`callable_to_openai_tool_schema` / `callables_to_openai_tools`）へ変換します。`#029` で `ExplicitToolSchema`（`name` / `description` / `parameters_json_schema`）と `normalize_tool_input_schema()` / `attach_explicit_tool_schema()` / `get_explicit_tool_schema()` を追加し、MCP ツールのような動的 JSON Schema 付きラッパー関数では `inspect.signature()` をスキップして明示スキーマをそのまま出力します（`GenAIClient._to_genai_config()` も明示スキーマ付き関数を `types.FunctionDeclaration(..., parameters_json_schema=...)` へ変換）。
 
 ---
 
@@ -518,7 +548,7 @@ gemio/
 
 ### 5.1 `gemio.app`（UI非依存のアプリケーション制御・コマンド解析層）
 `src/gemio/app/` は Textual を一切インポートせず、スラッシュコマンド実行と TUI メニュー・ショートカット操作の双方が共通利用するビジネスロジック層です。
-* **`AppConfig` (`config.py`)**: 起動オプションの正規化、パス検証（`AppStartupError`）、プロバイダ判定（`--base-url` 単独指定時は自動 `openai`、OpenAI 時は `--model` 必須）、`--trust`/`--edit` の初期承認モード解決を行います。`#024` で `profile_name` / `key_name` フィールドと `api_key_env` プロパティ（`key_name_to_env_var()` 由来）を追加し、`from_namespace()` に **プロファイル選択ロジック**（`-p`/`--profile` 明示時は該当プロファイル必須、未指定時は `--provider`/`--base-url` 明示がなければ `default_profile` を適用）と **4 層マージ**（CLI 明示引数 > 適用プロファイル > 環境変数フォールバック > 組み込み既定値）、`validate_base_url()` / `normalize_api_key_name()` 検証、`key_name` 指定時の `resolve_api_key_by_name()` による **Fail-Fast 存在検証**（取得値は破棄し保持しない）を実装しています。`ProfileConfigError` / `ValueError` はすべて `AppStartupError` へ変換されます。`#025` で `thinking_level: str = DEFAULT_THINKING_LEVEL` を追加し、`from_namespace()` で **CLI `--thinking` > プロファイル `thinking` > 既定値 `auto`** のマージ後に、確定した `provider` に対して `normalize_thinking_level()` で最終検証します（`--base-url` と `--thinking none` の同時指定は `provider="openai"` として受理、Gemini で `--thinking none` は `AppStartupError`）。`#026` で `profile_sampling: SamplingConfig` / `profile_model_id: str | None` / `model_sampling_entries: tuple[tuple[str, SamplingConfig], ...]` を追加し、`from_namespace()` はカタログを 1 回だけ読み込んでプロファイル選択と `[models."..."]` 取り込みの双方に利用します（`--provider` / `--base-url` 明示時も `[models."..."]` は取り込む）。`resolve_sampling_for_model(model_id)` が **プロファイル > モデル別 > 未指定** のマージを一元化し、プロファイル上書きは `profile_model_id`（起動時の初期解決済みモデル）と一致する場合のみ適用します。
+* **`AppConfig` (`config.py`)**: 起動オプションの正規化、パス検証（`AppStartupError`）、プロバイダ判定（`--base-url` 単独指定時は自動 `openai`、OpenAI 時は `--model` 必須）、`--trust`/`--edit` の初期承認モード解決を行います。`#024` で `profile_name` / `key_name` フィールドと `api_key_env` プロパティ（`key_name_to_env_var()` 由来）を追加し、`from_namespace()` に **プロファイル選択ロジック**（`-p`/`--profile` 明示時は該当プロファイル必須、未指定時は `--provider`/`--base-url` 明示がなければ `default_profile` を適用）と **4 層マージ**（CLI 明示引数 > 適用プロファイル > 環境変数フォールバック > 組み込み既定値）、`validate_base_url()` / `normalize_api_key_name()` 検証、`key_name` 指定時の `resolve_api_key_by_name()` による **Fail-Fast 存在検証**（取得値は破棄し保持しない）を実装しています。`ProfileConfigError` / `ValueError` はすべて `AppStartupError` へ変換されます。`#025` で `thinking_level: str = DEFAULT_THINKING_LEVEL` を追加し、`from_namespace()` で **CLI `--thinking` > プロファイル `thinking` > 既定値 `auto`** のマージ後に、確定した `provider` に対して `normalize_thinking_level()` で最終検証します（`--base-url` と `--thinking none` の同時指定は `provider="openai"` として受理、Gemini で `--thinking none` は `AppStartupError`）。`#026` で `profile_sampling: SamplingConfig` / `profile_model_id: str | None` / `model_sampling_entries: tuple[tuple[str, SamplingConfig], ...]` を追加し、`from_namespace()` はカタログを 1 回だけ読み込んでプロファイル選択と `[models."..."]` 取り込みの双方に利用します（`--provider` / `--base-url` 明示時も `[models."..."]` は取り込む）。`resolve_sampling_for_model(model_id)` が **プロファイル > モデル別 > 未指定** のマージを一元化し、プロファイル上書きは `profile_model_id`（起動時の初期解決済みモデル）と一致する場合のみ適用します。`#029` で `mcp_enabled: bool = True` / `mcp_config_path: Path | None = None` / `mcp_servers: tuple[McpServerConfig, ...] = ()` を追加し、`from_namespace()`（テスト用 DI `mcp_config_path` 引数対応）で `--no-mcp` 時は `mcp.toml` を読み込まず無効化、通常時は `load_mcp_config()` を実行して `McpConfigError` を `AppStartupError` へ変換します。
 * **`ConnectionProfile` / `ProfileCatalog` / `load_profile_catalog()` / `format_profiles_listing()` (`profiles.py`, `#024`)**: 外部 SDK・UI 非依存の純粋な設定読込・検証モジュールで、`src/gemio/app/__init__.py` から公開されています。標準ライブラリ `tomllib` のみで `~/.gemio/profiles.toml`（`get_default_profiles_path()`）を読み込み、トップレベル許可キー（`default_profile`, `profiles`, `models`）・プロファイル名形式（`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`）・プロファイル内許可キー（`provider`, `base_url`, `model`, `key_name`, `thinking`, `description` ＋サンプリング 7 キー）を厳格検証します。`#025` で `ConnectionProfile.thinking: str | None` を追加し、`thinking` 指定時は実効プロバイダ（`provider` 明示 > `base_url` 有無による自動判定）に対して `normalize_thinking_level()` を適用して不正値・Gemini での `none`/`max` を `ProfileConfigError` として拒否します。平文シークレットキー（`FORBIDDEN_SECRET_FIELDS`）の明示拒否、未知キー検知、シンボリックリンク拒否、1 MiB（`MAX_PROFILES_FILE_BYTES`）超過拒否、`default_profile` 存在検証を備え、違反時は `ProfileConfigError(ValueError)` を送出します。`format_profiles_listing()` は各 `api_key_env` の**設定有無のみ**を表示し、環境変数の値は絶対に読み取り・表示しません。`#025` で `thinking` が設定されている場合は詳細行へ `thinking=<level>` を併記します。`#026` でトップレベル許可キーに `models` を追加し、`ALLOWED_MODEL_FIELDS = SAMPLING_PARAM_FIELDS`・`MAX_MODEL_ID_LENGTH = 256` を定義しました。`ConnectionProfile.sampling: SamplingConfig` と `ProfileCatalog.model_sampling: dict[str, SamplingConfig]` を追加し、`[models."<model_id>"]` に対してテーブル型・モデル ID（前後空白除去後の非空・制御文字禁止・256 文字以内・重複禁止）・平文機密キー拒否・未知キー拒否・7 パラメータの厳格バリデーションを実施します。`format_profiles_listing()` の出力にサンプリングパラメータは表示しません。
 * **`SessionSnapshot` (`state.py`)**: UI ヘッダー・WelcomeBanner・モーダルが参照する不変スナップショット（`provider_name`, `base_url` に加え、`#024` で `profile_name` / `key_name` / `api_key_env`、`#025` で `thinking_level: str = DEFAULT_THINKING_LEVEL` を追加）を定義します。
 * **添付ステージング・ピッカー用データ型 (`state.py`, `#028`)**: `StagedAttachment`（`attachment_id` / `media` / `local_path`。`local_path` は App/TUI 層の外部プレビュー専用であり Core 層へは `media` のみ渡します）、`AttachmentDirectoryEntry` / `AttachmentDirectoryListing` / `AttachmentFileMetadata` を定義します。`SessionSnapshot` には `staged_attachment_count` / `staged_attachment_bytes` を追加しています。
@@ -536,6 +566,7 @@ gemio/
   * **サンプリング設定の同期 (`#026`)**: `__init__` で `self.sampling = config.resolve_sampling_for_model(self.current_model)` を初期化して `ChatAgent(..., sampling=self.sampling)` へ渡します。`set_model_and_sync_thinking()`（およびラッパー `set_model()`）はモデル切替後に `self.sampling` を再解決して `chat_agent.set_sampling(self.sampling)` で同期します（別モデル切替時は旧プロファイル上書き解除、初期モデル復帰時は再適用）。`clear_session()`（`/clear`）では `self.sampling` および `chat_agent.sampling` を維持します。
   * **添付管理 (`#028`)**: `stage_attachment_from_path(raw_path)` は `~` 展開・相対パスはプロジェクトルート基準・絶対パスはそのまま解決（プロジェクト外許可）を行い、機密ファイル・機密ディレクトリ（`Project._is_secret_file` / `_is_secret_dir`）を実体解決後パスにも適用してブロックします。`stat().st_size` で 15MB 超を読み込み前に拒否し、`build_media_attachment()` で検証後、履歴＋ステージング合計が 15MB を超える場合は `AttachmentSizeLimitError` を送出します。エラー・警告メッセージにローカル物理パスを含めません。`get_staged_attachments()` / `staged_attachment_bytes` / `unstage_attachment()` / `clear_staged_attachments()` / `get_turn_attachments()` を提供し、ファイルピッカー補助として `is_path_blocked_for_attachment()` / `list_attachment_directory()` / `inspect_attachment_file_metadata()`（先頭 64 KiB のみ読込）を備えます。`run_chat_turn()` はステージングの `media` のみを Core 層へ渡し、正常完了またはツール実行後中断時にステージングをクリアして `turn_id` へ紐づけ、サイズ上限エラー・初回 API エラー中断時はステージングを維持します。`clear_session()`・`rewind_turns()`・`compact_context()` でステージング／ターン添付参照マップを同期整理します。
   * `resolve_pending_project_tool()`, `load_skipped_project_tool()`, `list_toolsets_status()`, `set_toolset_enabled()`, `set_tool_secret()`, `clear_tool_secret()`, `set_tool_quota_override()`, `clear_tool_quota_override()` のツール管理 API を提供します。
+  * **MCP 統合 (`#029`)**: `_setup_tools_skills_and_prompts()` 内で、組み込み・外部・プロジェクトローカルツールの後に `_setup_mcp_tools()` を実行します。`mcp_enabled=True` かつ `mcp_servers` が非空の場合、全サーバーの `required_secrets` を `SecretStore.load_from_env()` で先行取り込みした上で `McpManager(..., secret_resolver=self.secret_store.get, session_factory=mcp_session_factory)` を生成し、`connect_all()` の全 `Toolset` を登録します。`configured_enabled=True` かつ `failed` / `disconnected` のサーバーは物理パス秘匿済みの警告文を `startup_warnings` へ追加し、`--dev` モードでは有効な MCP サーバーがある場合にホスト側プロセス実行の注記を追加します。`list_mcp_servers()`（状態辞書一覧）、`reconnect_mcp_server(server_name)`（再接続＋`ToolRegistry` 更新、未初期化時は `ValueError`）、`list_toolsets_status()`（MCP エントリへ `is_mcp` / `mcp_server_name` / `mcp_state` / `mcp_error` / `host_side_process` / `dev_mode` 付加、非 MCP は `is_mcp=False`、`primary_approval` は空 `tools` 時に `default_policy.approval.value` へフォールバック）、`set_toolset_enabled()`（未接続 MCP への `enabled=True` は状態を変更せず `False`）、`close()`（`mcp_manager.close()` を `try/except` で確実に実行）を提供します。
   * `cancel_active_execution()` により `cancel_event.set()` と `project.terminate_active_process()` を同時実行し、**アプリ自体を落とさず進行中ターンと子プロセスのみを安全に停止**します。
 
 ---
@@ -560,6 +591,7 @@ gemio/
   * 重い AI 通信・`/sandbox` 診断はすべて `@work(thread=True)` ワーカースレッド上で実行します。
   * ワーカースレッドからの承認要求・`ask_user`・上限確認・未設定シークレット入力・ツールクォータ追加確認時は、`ThreadModalBridge` が `app.call_from_thread` ＋ `threading.Event` でメインスレッドに `ApprovalModal` / `AskUserModal` / `IterationLimitModal` / `SecretInputModal` / `ToolQuotaModal` をプッシュし、メインイベントループを一切ブロックせずにユーザーの応答を返します。
   * `/tools` からは `ToolsModal`（＋ `ToolQuotaEditModal` / `SecretInputModal` / `ProjectToolsTrustModal`）を開き、ツールセット一覧・ON/OFF・シークレット設定・回数上限上書き・スキップツールの後追い読み込みを行えます。
+  * **`ToolsModal` の MCP 統合 (`#029`)**: 由来列に `"mcp": "MCP"` を追加し、状態列を MCP 接続状態へ対応（`connected`＋`enabled` ➔ `ON` / `OFF`、`failed` ➔ `ERR`、`disconnected` ➔ `未接続`、`disabled` ➔ `無効`）します。詳細パネルには接続状態・失敗理由（`mcp_error` は物理パス秘匿済み）・未設定シークレット案内・`dev_mode=True` 時の「※ホスト側プロセスとして実行されます（Docker コンテナ隔離対象外）」注記・公開ツール一覧を表示します。操作行 `.tools-actions-row` は `80×24` で溢れないよう 2 段（`.tools-actions-line`）構成とし、`再接続` ボタン（`#btn-tool-reconnect`）を追加します。MCP 選択時かつ `reconnect_mcp_callback` 指定時のみ有効で、未接続 MCP では `#btn-tool-toggle` を無効化します。押下時は `@work(thread=True)` で `reconnect_mcp_callback(server_name)` を実行し、完了後に `self.app.call_from_thread(...)` で通知（成功 / 未設定シークレット / 失敗 / 無効化）と `_reload_table()` を行います（実行中の二重押下防止付き）。`GemioApp.action_show_tools()` は `reconnect_mcp_callback=self.controller.reconnect_mcp_server` を渡します。
 * **ファイル添付 UI (`#028`)**:
   * **`AttachModal` (`screens/attach.py`, `tui/__init__.py` から公開)**: `ModalScreen[Path | None]`。初期ディレクトリはプロジェクトルートで、`[↑ 上へ]` / `[Project]` / `[Home]` ナビゲーション、パス直接入力（ディレクトリ移動）・ファイル名絞り込み（`#attach-path-input`）、`OptionList`（`[DIR]` / `[IMG]` / `[PDF]` 表記、機密・除外ディレクトリ非表示）、選択ファイルのメタデータ表示（`inspect_attachment_file_metadata()` 利用）、`[添付]` / `[外部プレビュー]`（`open_local_file_externally()`）/ `[閉じる (Esc)]` を備え、最小 `80×24` で見切れず `Esc` で閉じられます。
   * **`GemioApp` (`app.py`) / `GemioCommandProvider` (`commands_palette.py`) / `HelpModal` (`screens/help.py`)**: `AttachCommand` の `open` / `add` / `clear` を処理し、`action_attach_file()` で `AttachModal` を起動、添付追加・解除・全解除・`AttachmentPreviewRequested` 外部プレビュー・エラー時（`AttachmentSizeLimitError` 含む）通知を行います。コマンドパレットに `Attach: ファイル（画像・PDF）を添付 (/attach)` を登録し、ヘルプに `/attach` の使い方を記載しています。
@@ -580,6 +612,8 @@ gemio/
   * `except ValueError` の Gemini API キー未設定案内は、`--key-name` / `--profile` 経由の失敗時に誤案内しないよう条件を分岐しています。
 * **`#025` で追加したオプション**:
   * `parse_args()` に `--thinking LEVEL`（`metavar="LEVEL"`, `default=None`）を追加。未指定時はプロファイル `thinking` → 既定値 `auto` の順で解決され、不正値・Gemini での `none`/`max` は `AppStartupError` を経て終了コード `1` となります。
+* **`#029` で追加したオプション**:
+  * `parse_args()` に `--no-mcp`（`action="store_true"`: `~/.gemio/mcp.toml` の読み込みおよび MCP サーバー接続を無効化）と `--mcp-config PATH`（`metavar="PATH"`, `default=None`: 使用する MCP 設定ファイル TOML を明示指定）を追加。`AppConfig.from_namespace()` は `--no-mcp` 時に壊れた `mcp.toml` があっても読み込みを完全スキップし、`--mcp-config` の空白のみ・未存在・不正 TOML・スキーマ違反は `McpConfigError` ➔ `AppStartupError` として `run_cli()` の既存ハンドリングにより終了コード `1` ＋ stderr 出力となります。
 
 ---
 
@@ -635,6 +669,9 @@ PromptSubmitted ➔ GemioApp._start_chat_worker()
   * `gemio.core`: `GEMIO_API_KEY_PREFIX`, `API_KEY_NAME_PATTERN`, `normalize_api_key_name`, `key_name_to_env_var`, `resolve_api_key_by_name`, `validate_base_url`, `is_loopback_base_url`
   * `gemio.app`: `ConnectionProfile`, `ProfileCatalog`, `ProfileConfigError`, `load_profile_catalog`, `format_profiles_listing`, `get_default_profiles_path`, `PROFILES_FILENAME`, `PROFILE_NAME_PATTERN`, `MAX_PROFILES_FILE_BYTES`, `ALLOWED_PROFILE_FIELDS`, `ALLOWED_TOP_LEVEL_FIELDS`, `FORBIDDEN_SECRET_FIELDS`
   * ※ トップレベル `gemio` の `__all__` には含めず、`gemio.core` / `gemio.app` の公開 API として提供します（トップレベル軽量公開の方針を維持）。
+* **MCP 設定ローダー (`#029`、`gemio.app` から公開)**:
+  * `gemio.app`: `MCP_CONFIG_FILENAME`, `MAX_MCP_CONFIG_FILE_BYTES`, `McpConfigCatalog`, `McpConfigError`, `get_default_mcp_config_path`, `load_mcp_config`
+  * `gemio.core.mcp`: `McpServerConfig`, `McpServerStatus`, `McpServerState`, `McpToolDescriptor`, `McpToolCallResult`, `McpSessionClient`, `McpManager`, `MISSING_SECRETS_ERROR_MESSAGE`, `MAX_MCP_TOOL_NAME_LENGTH`, `REDACTED_PATH_PLACEHOLDER`, `normalize_mcp_tool_name`, `make_mcp_toolset_name`, `build_sanitized_subprocess_env`, `format_mcp_tool_call_result`, `redact_mcp_error_text` 等の中立 API（`mcp` SDK 非依存）
 
 ---
 
@@ -736,3 +773,4 @@ finally:
 | 2026-12-30 | AI Agent | 運用中 | `Project.search_text` / `Project.count_lines` の対象指定を統合パスリスト `target_paths: list[str] | None = None` へ統一（`target_dir` / `file_pattern` / `file_paths` / `_matches_file_pattern` を廃止し、共通ヘルパー `_validate_and_resolve_target_paths` / `_iter_target_files` による Fail-Fast 事前検証・重複排除・BFS 走査へ統合）。 |
 | 2026-12-30 | AI Agent | 運用中 | `project_write` ツールセットに既存ファイル末尾への追記専用ツール `Project.append_file(file_path, content, ensure_newline=True)` を追加し、`DEVELOPER_PROJECT_INSTRUCTION` の専用ツール優先ルール追記とともに §4.1 へ反映。 |
 | 2026-12-30 | AI Agent | 運用中 | `Project.syntax_check` を `target_paths: list[str] | None = None` 統一型へ刷新（`_validate_and_resolve_target_paths` / `_iter_target_files` 共通利用、ディレクトリ走査は `.py`/`.pyi`・明示指定は拡張子不問、異常ファイルも `failed_files`/`errors` 計上、上限 200 件・0件時 `notice`、サマリー型戻り値）し、§4.1 へ反映。 |
+| 2027-01-02 | AI Agent | 運用中 | `#029`（MCP クライアント機能（MVP））完了に伴い、新設モジュール `core/mcp/{__init__,types,session,manager,sdk_client}.py`・`app/mcp_config.py`・テスト3モジュールをディレクトリツリーと責務一覧表へ追加。§1.1 の外部 SDK 1 ファイル境界へ `mcp` ➔ `core/mcp/sdk_client.py` を追加。§3.1 へ MCP 中立基盤・`McpManager`・`McpSdkStdioSession` 仕様、§3.4 へ `ExplicitToolSchema`、§5.1 へ `AppConfig`/`GemioController` の MCP 統合、§5.2 へ `ToolsModal` の MCP 表示・非同期再接続・`80×24` 2 段操作行、§5.3 へ CLI `--no-mcp` / `--mcp-config`、§7.1 へ `gemio.app` MCP 設定ローダー公開 API を同期。全 708 テスト PASS。 |

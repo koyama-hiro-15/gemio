@@ -1,3 +1,4 @@
+import threading
 import time
 from unittest.mock import MagicMock, patch
 
@@ -6,6 +7,12 @@ from textual.command import CommandPalette
 from textual.widgets import DataTable, Input
 
 from gemio.app import AppConfig, GemioController
+from gemio.core.mcp import (
+    McpServerConfig,
+    McpSessionClient,
+    McpToolCallResult,
+    McpToolDescriptor,
+)
 from gemio.core.models import ModelInfo
 from gemio.project import (
     APPROVAL_MODE_EDIT,
@@ -2050,3 +2057,402 @@ async def test_attach_modal_external_preview_failure_home_esc_and_command_palett
         assert any("homepic.png" in text for text in home_texts)
         await pilot.press("escape")
         await pilot.pause()
+
+
+# =========================================================================
+# #029 MCP クライアント MVP - ToolsModal 統合（80x24 Pilot 検証）
+# =========================================================================
+
+
+class _FakeMcpSession(McpSessionClient):
+    """実プロセスを起動しない TUI テスト用の MCP セッション実装。"""
+
+    def __init__(
+        self,
+        config: McpServerConfig,
+        env: dict[str, str],
+        *,
+        descriptors: list[McpToolDescriptor] | None = None,
+        connect_error: Exception | None = None,
+    ) -> None:
+        self.config = config
+        self.env = dict(env)
+        self.descriptors = list(descriptors or [])
+        self.connect_error = connect_error
+        self.connect_calls = 0
+        self.close_calls = 0
+        self.created_thread_id = threading.get_ident()
+
+    def connect(self) -> None:
+        self.connect_calls += 1
+        if self.connect_error is not None:
+            raise self.connect_error
+
+    def list_tools(self) -> list[McpToolDescriptor]:
+        return list(self.descriptors)
+
+    def call_tool(
+        self,
+        raw_tool_name: str,
+        arguments: dict[str, object],
+        *,
+        timeout_seconds: float,
+        cancel_event: threading.Event | None = None,
+    ) -> McpToolCallResult:
+        return McpToolCallResult(text="ok")
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+
+def _mcp_descriptor(raw_name: str, description: str = "demo tool") -> McpToolDescriptor:
+    return McpToolDescriptor(
+        raw_name=raw_name,
+        registered_name="",
+        description=description,
+        input_schema={"type": "object", "properties": {}},
+    )
+
+
+async def test_tools_modal_mcp_states_detail_and_80x24_buttons(tmp_path, monkeypatch):
+    """
+    1. 80x24 Pilot で ToolsModal を開き、MCP ツールセットの由来が "MCP"、状態列が
+       ON / OFF / ERR / 未接続 / 無効 と表示されること
+    2. 詳細パネルに接続状態・失敗理由（物理パス秘匿済み）・未設定シークレット案内・
+       公開ツール一覧が表示されること
+    3. 非 MCP 選択時は `#btn-tool-reconnect` が無効、MCP 選択時は有効であり、
+       未接続 MCP では `#btn-tool-toggle` が無効になること
+    4. 80x24 画面で操作行の全ボタンがダイアログ内に収まりはみ出さないこと
+    """
+    from textual.widgets import Button, Static
+
+    monkeypatch.delenv("MCP_MISSING_KEY", raising=False)
+    secret_path = "/home/private_user/mcp_bin/server"
+
+    def factory(cfg: McpServerConfig, env: dict[str, str]) -> _FakeMcpSession:
+        if cfg.name == "bad":
+            return _FakeMcpSession(
+                cfg,
+                env,
+                connect_error=RuntimeError(f"boom at {secret_path}"),
+            )
+        if cfg.name == "missing":
+            return _FakeMcpSession(
+                cfg,
+                env,
+                descriptors=[_mcp_descriptor("secret_tool", "secret tool")],
+            )
+        return _FakeMcpSession(
+            cfg,
+            env,
+            descriptors=[_mcp_descriptor("ping", "ping tool")],
+        )
+
+    cfg = AppConfig(
+        project_path=tmp_path,
+        mcp_servers=(
+            McpServerConfig(name="ok", command="uvx"),
+            McpServerConfig(name="off", command="uvx"),
+            McpServerConfig(name="bad", command="uvx"),
+            McpServerConfig(
+                name="missing",
+                command="uvx",
+                required_secrets=("MCP_MISSING_KEY",),
+            ),
+            McpServerConfig(name="disabled", command="uvx", enabled=False),
+        ),
+    )
+    ctrl = GemioController(
+        cfg,
+        client_factory=FakeLLMClient.make_factory(),
+        mcp_session_factory=factory,
+    )
+    assert ctrl.set_toolset_enabled("mcp:off", False) is True
+
+    app = GemioApp(ctrl)
+    try:
+        async with app.run_test(size=(80, 24)) as pilot:
+            app.composer.editor.insert("/tools")
+            await pilot.press("ctrl+j")
+            await pilot.pause()
+            assert isinstance(app.screen, ToolsModal)
+            modal = app.screen
+
+            table = modal.query_one("#tools-table", DataTable)
+            row_indices = {
+                str(rk.value): i for i, rk in enumerate(table.rows.keys())
+            }
+
+            def cell(server_name: str, col: int) -> str:
+                idx = row_indices[f"mcp:{server_name}"]
+                return str(table.get_row_at(idx)[col])
+
+            assert cell("ok", 0) == "ON"
+            assert cell("off", 0) == "OFF"
+            assert cell("bad", 0) == "ERR"
+            assert cell("missing", 0) == "未接続"
+            assert cell("disabled", 0) == "無効"
+            for server_name in ("ok", "off", "bad", "missing", "disabled"):
+                assert cell(server_name, 2) == "MCP"
+
+            # 失敗サーバー詳細（物理パス秘匿済み）
+            table.move_cursor(row=row_indices["mcp:bad"])
+            await pilot.pause()
+            detail = str(modal.query_one("#tools-detail", Static).render())
+            assert "接続失敗" in detail
+            assert "boom" in detail
+            assert secret_path not in detail
+            assert "(物理パス省略)" in detail
+            assert "mcp__bad__" not in detail
+
+            # 未設定シークレットサーバー詳細
+            table.move_cursor(row=row_indices["mcp:missing"])
+            await pilot.pause()
+            detail = str(modal.query_one("#tools-detail", Static).render())
+            assert "未接続" in detail
+            assert "未設定シークレット" in detail
+            assert "MCP_MISSING_KEY" in detail
+
+            # 接続済みサーバー詳細（公開ツール一覧）
+            table.move_cursor(row=row_indices["mcp:ok"])
+            await pilot.pause()
+            detail = str(modal.query_one("#tools-detail", Static).render())
+            assert "接続済み" in detail
+            assert "mcp__ok__ping" in detail
+            assert modal.query_one("#btn-tool-reconnect", Button).disabled is False
+            assert modal.query_one("#btn-tool-toggle", Button).disabled is False
+
+            # 未接続 MCP ではトグル無効・再接続有効
+            table.move_cursor(row=row_indices["mcp:bad"])
+            await pilot.pause()
+            assert modal.query_one("#btn-tool-reconnect", Button).disabled is False
+            assert modal.query_one("#btn-tool-toggle", Button).disabled is True
+
+            # 非 MCP 選択時は再接続無効
+            non_mcp_idx = next(
+                i
+                for i, rk in enumerate(table.rows.keys())
+                if not str(rk.value).startswith("mcp:")
+            )
+            table.move_cursor(row=non_mcp_idx)
+            await pilot.pause()
+            assert modal.query_one("#btn-tool-reconnect", Button).disabled is True
+
+            # 80x24 で操作行の表示中ボタンがはみ出さず収まる
+            dlg = modal.query_one(".tools-dialog")
+            actions_row = modal.query_one(".tools-actions-row")
+            buttons = list(actions_row.query(Button))
+            assert len(buttons) == 6
+            assert modal.query_one("#btn-tool-reconnect", Button) in buttons
+            visible_buttons = [btn for btn in buttons if btn.display]
+            assert len(visible_buttons) >= 5
+            for btn in visible_buttons:
+                assert btn.region.width > 0
+                assert actions_row.region.contains_region(btn.region), (
+                    f"{btn.id} が操作行からはみ出しています"
+                )
+                assert dlg.region.contains_region(btn.region), (
+                    f"{btn.id} がダイアログからはみ出しています"
+                )
+
+            await pilot.press("escape")
+            await pilot.pause()
+    finally:
+        ctrl.close()
+
+
+async def test_tools_modal_mcp_reconnect_worker_notification_and_dev_note(tmp_path):
+    """
+    1. --dev モード時の MCP 詳細パネルにホスト側プロセス実行の注記が表示されること
+    2. 失敗状態の MCP サーバーで [再接続] を押下すると、@work(thread=True) により
+       別スレッドで再接続コールバックが実行され、通知表示とテーブル更新が行われること
+    """
+    from textual.widgets import Button, Static
+
+    thread_ids: list[int] = []
+    attempts: list[str] = []
+
+    def factory(cfg: McpServerConfig, env: dict[str, str]) -> _FakeMcpSession:
+        attempts.append(cfg.name)
+        thread_ids.append(threading.get_ident())
+        if len(attempts) == 1:
+            return _FakeMcpSession(
+                cfg,
+                env,
+                connect_error=RuntimeError("initial failure"),
+            )
+        return _FakeMcpSession(
+            cfg,
+            env,
+            descriptors=[_mcp_descriptor("ping", "ping tool")],
+        )
+
+    cfg = AppConfig(
+        project_path=tmp_path,
+        dev_mode=True,
+        mcp_servers=(McpServerConfig(name="demo", command="uvx"),),
+    )
+    with patch.object(DeveloperProject, "_verify_and_setup_sandbox"):
+        ctrl = GemioController(
+            cfg,
+            client_factory=FakeLLMClient.make_factory(),
+            mcp_session_factory=factory,
+        )
+        app = GemioApp(ctrl)
+        try:
+            async with app.run_test(size=(80, 24)) as pilot:
+                app.composer.editor.insert("/tools")
+                await pilot.press("ctrl+j")
+                await pilot.pause()
+                assert isinstance(app.screen, ToolsModal)
+                modal = app.screen
+                table = modal.query_one("#tools-table", DataTable)
+                row_idx = next(
+                    i
+                    for i, rk in enumerate(table.rows.keys())
+                    if rk.value == "mcp:demo"
+                )
+                table.move_cursor(row=row_idx)
+                await pilot.pause()
+
+                detail = str(modal.query_one("#tools-detail", Static).render())
+                assert "接続失敗" in detail
+                assert "ホスト側プロセスとして実行されます" in detail
+                assert "Docker コンテナ隔離対象外" in detail
+                assert modal.query_one("#btn-tool-reconnect", Button).disabled is False
+                assert modal.query_one("#btn-tool-toggle", Button).disabled is True
+
+                main_thread_id = threading.get_ident()
+                with patch.object(app, "notify", wraps=app.notify) as spy:
+                    await pilot.click("#btn-tool-reconnect")
+                    await _wait_for_condition(
+                        pilot,
+                        lambda: str(table.get_row_at(row_idx)[0]) == "ON",
+                        desc="mcp reconnect completed",
+                    )
+                    await pilot.pause()
+
+                records = _notify_records(spy)
+                assert any(
+                    "再接続" in msg and sev == "information"
+                    for msg, sev in records
+                )
+                # 2回目のセッション生成はワーカースレッド上で実行されている
+                assert len(thread_ids) == 2
+                assert thread_ids[1] != main_thread_id
+                assert modal.query_one("#btn-tool-reconnect", Button).disabled is False
+                assert modal.query_one("#btn-tool-toggle", Button).disabled is False
+
+                await pilot.press("escape")
+                await pilot.pause()
+        finally:
+            ctrl.close()
+
+
+async def test_tools_modal_mcp_reconnect_prevents_double_press(tmp_path):
+    """
+    [再接続] 実行中はボタンが無効化され、二重押下しても再接続コールバックが
+    1 回しか呼ばれないこと（ワーカー完了後にテーブルと状態が更新されること）
+    """
+    from textual.widgets import Button
+
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    item: dict[str, object] = {
+        "name": "mcp:demo",
+        "description": "MCP demo",
+        "enabled": False,
+        "always_active": False,
+        "self_managed_guard": False,
+        "trust_origin": "mcp",
+        "primary_approval": "high_risk",
+        "required_secrets": [],
+        "missing_secrets": [],
+        "tools": [],
+        "is_mcp": True,
+        "mcp_server_name": "demo",
+        "mcp_state": "failed",
+        "mcp_error": "boom",
+        "host_side_process": True,
+        "dev_mode": False,
+    }
+
+    def reconnect(server_name: str) -> dict[str, object]:
+        calls.append(server_name)
+        started.set()
+        release.wait(timeout=5)
+        item["mcp_state"] = "connected"
+        item["enabled"] = True
+        return {"state": "connected"}
+
+    ctrl = GemioController(
+        AppConfig(project_path=tmp_path),
+        client_factory=FakeLLMClient.make_factory(),
+    )
+    app = GemioApp(ctrl)
+    try:
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            modal = ToolsModal(
+                list_toolsets_callback=lambda: [dict(item)],
+                toggle_toolset_callback=lambda name, enabled: True,
+                set_secret_callback=lambda name, value: None,
+                clear_secret_callback=lambda name: False,
+                set_quota_callback=lambda name, t, s: None,
+                clear_quota_callback=lambda name: None,
+                get_skipped_tools_callback=lambda: [
+                    (MagicMock(module_name="demo"), "new")
+                ],
+                reconnect_mcp_callback=reconnect,
+            )
+            app.push_screen(modal)
+            await pilot.pause()
+
+            # 未承認読込ボタンを含む 6 ボタンすべてが 80x24 で収まる
+            actions_row = modal.query_one(".tools-actions-row")
+            dlg = modal.query_one(".tools-dialog")
+            visible_buttons = [
+                btn for btn in actions_row.query(Button) if btn.display
+            ]
+            assert len(visible_buttons) == 6
+            for btn in visible_buttons:
+                assert btn.region.width > 0
+                assert actions_row.region.contains_region(btn.region), (
+                    f"{btn.id} が操作行からはみ出しています"
+                )
+                assert dlg.region.contains_region(btn.region), (
+                    f"{btn.id} がダイアログからはみ出しています"
+                )
+
+            reconnect_btn = modal.query_one("#btn-tool-reconnect", Button)
+            assert reconnect_btn.disabled is False
+
+            await pilot.click("#btn-tool-reconnect")
+            await _wait_for_condition(
+                pilot, started.is_set, desc="reconnect worker started"
+            )
+            assert reconnect_btn.disabled is True
+            # 実行中の二重押下
+            await pilot.click("#btn-tool-reconnect")
+            await pilot.pause()
+            assert calls == ["demo"]
+
+            release.set()
+            await _wait_for_condition(
+                pilot,
+                lambda: str(
+                    modal.query_one("#tools-table", DataTable).get_row_at(0)[0]
+                )
+                == "ON",
+                desc="reconnect result reflected",
+            )
+            await pilot.pause()
+            assert calls == ["demo"]
+            assert reconnect_btn.disabled is False
+
+            await pilot.press("escape")
+            await pilot.pause()
+    finally:
+        ctrl.close()

@@ -14,12 +14,14 @@ import os
 from pathlib import Path
 from typing import Any
 
+from gemio.app.mcp_config import McpConfigError, load_mcp_config
 from gemio.app.profiles import (
     ConnectionProfile,
     ProfileCatalog,
     ProfileConfigError,
     load_profile_catalog,
 )
+from gemio.core.mcp.types import McpServerConfig
 from gemio.core.llm_client import (
     key_name_to_env_var,
     normalize_api_key_name,
@@ -90,6 +92,9 @@ class AppConfig:
     profile_sampling: SamplingConfig = field(default_factory=SamplingConfig)
     profile_model_id: str | None = None
     model_sampling_entries: tuple[tuple[str, SamplingConfig], ...] = ()
+    mcp_enabled: bool = True
+    mcp_config_path: Path | None = None
+    mcp_servers: tuple[McpServerConfig, ...] = ()
 
     @property
     def resolved_initial_model(self) -> str:
@@ -110,6 +115,7 @@ class AppConfig:
         *,
         user_home_dir: str | Path | None = None,
         profiles_path: str | Path | None = None,
+        mcp_config_path: str | Path | None = None,
     ) -> "AppConfig":
         """
         argparse.Namespace 等の引数オブジェクトから検証済み AppConfig を構築します。
@@ -134,6 +140,8 @@ class AppConfig:
                 `profile` 等を持つ引数オブジェクト。
             user_home_dir: ホームディレクトリの上書き指定（テスト用 DI）。
             profiles_path: プロファイル設定ファイルパスの明示指定（テスト用 DI）。
+            mcp_config_path: MCP 設定ファイルパスの上書き指定（テスト用 DI）。
+                `--mcp-config` 引数より優先されます。
 
         Returns:
             検証・正規化済みの `AppConfig`。
@@ -144,6 +152,42 @@ class AppConfig:
         """
         raw_dir = getattr(args, "project_dir", ".")
         validated_path = validate_project_dir(raw_dir)
+
+        # --- MCP 設定の読込（Fail-Fast、--no-mcp 時は完全スキップ） --------
+        no_mcp = bool(getattr(args, "no_mcp", False))
+        raw_mcp_config = (
+            mcp_config_path
+            if mcp_config_path is not None
+            else getattr(args, "mcp_config", None)
+        )
+        if isinstance(raw_mcp_config, str):
+            cleaned_mcp_config = raw_mcp_config.strip()
+            if not cleaned_mcp_config:
+                raise AppStartupError(
+                    "エラー: --mcp-config には MCP 設定ファイル（TOML）のパスを"
+                    "指定してください。"
+                )
+            raw_mcp_config = cleaned_mcp_config
+
+        if no_mcp:
+            mcp_enabled = False
+            mcp_catalog_path: Path | None = None
+            mcp_servers: tuple[McpServerConfig, ...] = ()
+        else:
+            try:
+                mcp_catalog = load_mcp_config(
+                    home_dir=user_home_dir,
+                    config_path=raw_mcp_config,
+                )
+            except McpConfigError as err:
+                raise AppStartupError(f"エラー: {err}") from None
+            mcp_enabled = True
+            mcp_catalog_path = (
+                mcp_catalog.source_path
+                if (mcp_catalog.exists or raw_mcp_config is not None)
+                else None
+            )
+            mcp_servers = mcp_catalog.servers
 
         # --- CLI 生引数の抽出 ---------------------------------------------
         raw_profile = getattr(args, "profile", None)
@@ -298,6 +342,9 @@ class AppConfig:
             profile_sampling=profile_sampling,
             profile_model_id=profile_model_id,
             model_sampling_entries=model_sampling_entries,
+            mcp_enabled=mcp_enabled,
+            mcp_config_path=mcp_catalog_path,
+            mcp_servers=mcp_servers,
         )
 
     @staticmethod
