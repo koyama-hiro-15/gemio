@@ -9,16 +9,18 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_GEMIO_DIR = REPO_ROOT / "src" / "gemio"
 TESTS_DIR = REPO_ROOT / "tests"
 
-EXTERNAL_LLM_SDK_ROOTS = {"google", "openai", "anthropic"}
+EXTERNAL_LLM_SDK_ROOTS = {"google", "openai", "anthropic", "mcp"}
 UI_FRAMEWORK_ROOTS = {"textual", "rich", "prompt_toolkit"}
 
 ALLOWED_PROD_SDK_IMPORTS: dict[str, set[str]] = {
     "google": {"src/gemio/core/client.py"},
     "openai": {"src/gemio/core/openai_client.py"},
+    "mcp": {"src/gemio/core/mcp/sdk_client.py"},
 }
 ALLOWED_TEST_SDK_IMPORTS: dict[str, set[str]] = {
     "google": {"tests/test_core_client_and_models.py"},
     "openai": {"tests/test_core_openai_client.py"},
+    "mcp": {"tests/test_core_mcp_sdk_client.py"},
 }
 
 
@@ -114,9 +116,9 @@ def _collect_patch_targets(file_path: Path) -> list[str]:
 
 def test_production_sdk_dependencies_are_isolated_to_boundary_clients():
     """
-    プロダクションコード（src/gemio/）内で外部 LLM SDK を import しているファイルが
-    プロバイダごとの許可境界モジュール（google -> core/client.py, openai -> core/openai_client.py）のみであり、
-    未許可 SDK も混入していないこと
+    プロダクションコード（src/gemio/）内で外部 SDK を import しているファイルが
+    許可境界モジュール（google -> core/client.py, openai -> core/openai_client.py,
+    mcp -> core/mcp/sdk_client.py）のみであり、未許可 SDK も混入していないこと
     """
     sdk_importing_files: dict[str, set[str]] = {sdk: set() for sdk in ALLOWED_PROD_SDK_IMPORTS}
     unallowed_sdk_violations: dict[str, set[str]] = {}
@@ -153,6 +155,11 @@ def test_core_neutral_modules_have_no_external_sdk_or_ui_dependencies():
         "src/gemio/core/llm_client.py",
         "src/gemio/core/utils.py",
         "src/gemio/core/tools/schema.py",
+        "src/gemio/core/mcp/__init__.py",
+        "src/gemio/core/mcp/types.py",
+        "src/gemio/core/mcp/session.py",
+        "src/gemio/core/mcp/manager.py",
+        "src/gemio/app/mcp_config.py",
     )
     for rel in neutral_files:
         roots = _collect_imported_roots(REPO_ROOT / rel)
@@ -194,8 +201,8 @@ def test_layered_unidirectional_dependencies_and_ui_isolation():
 
 def test_tests_sdk_imports_and_mocks_are_restricted_to_boundary_tests():
     """
-    tests/ 配下で google / openai パッケージを import またはモックを行っているファイルが
-    各プロバイダの SDK 境界テストのみであること
+    tests/ 配下で外部 SDK（google / openai / mcp）を import またはモックを行っているファイルが
+    各 SDK の境界テストのみであること
     """
     sdk_importing_tests: dict[str, set[str]] = {sdk: set() for sdk in ALLOWED_TEST_SDK_IMPORTS}
     all_allowed_boundary_tests = set().union(*ALLOWED_TEST_SDK_IMPORTS.values())
@@ -222,6 +229,10 @@ def test_tests_sdk_imports_and_mocks_are_restricted_to_boundary_tests():
                     "gemio.core.client.genai",
                     "openai.",
                     "gemio.core.openai_client.openai",
+                    "mcp.",
+                    "gemio.core.mcp.sdk_client.stdio_client",
+                    "gemio.core.mcp.sdk_client.ClientSession",
+                    "gemio.core.mcp.sdk_client.McpSdkStdioSession",
                 )
             )
             or ".genai." in tgt
@@ -235,6 +246,9 @@ def test_tests_sdk_imports_and_mocks_are_restricted_to_boundary_tests():
                 if (
                     "gemio.core.client.genai" in node.value
                     or "gemio.core.openai_client.openai" in node.value
+                    or "gemio.core.mcp.sdk_client.stdio_client" in node.value
+                    or "gemio.core.mcp.sdk_client.ClientSession" in node.value
+                    or "gemio.core.mcp.sdk_client.McpSdkStdioSession" in node.value
                 ):
                     forbidden_sdk_literals.add(rel)
 
@@ -243,7 +257,7 @@ def test_tests_sdk_imports_and_mocks_are_restricted_to_boundary_tests():
             f"テスト内の {sdk} SDK import が許可境界外に存在または不足しています: {sdk_importing_tests[sdk]}"
         )
     assert forbidden_patch_violations == {}, (
-        f"非境界テストに google/openai の patch モックが残存しています: {forbidden_patch_violations}"
+        f"非境界テストに google/openai/mcp の patch モックが残存しています: {forbidden_patch_violations}"
     )
     assert forbidden_sdk_literals == set(), (
         f"非境界テストに SDK 参照文字列が残存しています: {forbidden_sdk_literals}"
